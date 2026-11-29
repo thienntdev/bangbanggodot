@@ -78,7 +78,7 @@ func (h *AuthHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		OK:        true,
 		AuthToken: authToken,
 		Account: map[string]interface{}{
-			"username": char.Name,
+			"username": req.Username,
 			"name":     char.Name,
 		},
 		ResumeToken: resumeToken,

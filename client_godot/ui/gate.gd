@@ -130,7 +130,7 @@ var lobby_wait: Node = null
 
 
 
-var auto_enter: bool = true
+var auto_enter: bool = false
 var _auto_sent: bool = false
 var _show_servers: bool = false
 const LOBBY_STATUS: String = "Đang tải..."
@@ -853,6 +853,13 @@ func _characters() -> void :
 		if high >= 45.0:
 			_fwords("Server: %s" % _server_name(), ARIAL_BOLD, 12, Color.WHITE, "l", at + Vector2(82, 29), 206)
 		_hit(id, rect, false)
+	if count < 6:
+		var btn_at: Vector2 = o + Vector2(240, 393)
+		var btn_rect: Rect2 = Rect2(btn_at * _f, Vector2(140, 32) * _f)
+		draw_rect(btn_rect, Color("1f74c8") * _glow("new_char"), true)
+		draw_rect(btn_rect, Color("9fd6ff"), false, maxf(1.0, _f))
+		_fwords("+ Tạo nhân vật", ARIAL_BOLD, 13, Color.WHITE, "c", btn_at + Vector2(0, 7), 140)
+		_hit("new_char", btn_rect, false)
 
 
 
@@ -953,6 +960,10 @@ func _activate(id: String) -> void :
 			client.select_server(_server_id())
 		elif state == "characters":
 			_enter_character()
+	elif id == "new_char":
+		if state == "characters" and not client.creating:
+			client.creating = true
+			client._create_sent = false
 	elif id.begins_with("region:"):
 		if state == "characters" and id != "region:0":
 			say("Chọn nhân vật để vào game.")

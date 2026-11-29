@@ -7,6 +7,7 @@ extends RefCounted
 const Atlas = preload("guide_atlas.gd")
 
 const META: String = "gda_guide"
+const SEEN_FILE: String = "user://guide_seen.cfg"
 const NEW: int = 1
 const GOING: int = 2
 const COMPLETE: int = 3
@@ -44,6 +45,7 @@ var award: int = 0
 var closing: String = ""
 var _oid: int = -1
 var _away: bool = true
+var _seen_loaded: bool = false
 
 
 func sync() -> void :
@@ -67,6 +69,58 @@ func sync() -> void :
 		loaded.clear()
 		award = 0
 		closing = ""
+		_seen_loaded = false
+		_load_seen()
+	elif not _seen_loaded and client.option_ready:
+		_load_seen()
+
+
+func _load_seen() -> void :
+	if _oid <= 0:
+		return
+	var loaded_from_db: bool = false
+	if client != null and client.option_ready:
+		_seen_loaded = true
+		var db_seen: Dictionary = client.guide_seen
+		if not db_seen.is_empty():
+			loaded_from_db = true
+			var sd: Variant = db_seen.get("directs", {})
+			if sd is Dictionary:
+				for k: Variant in (sd as Dictionary):
+					directs[int(k)] = bool(sd[k])
+			var sg: Variant = db_seen.get("guided", {})
+			if sg is Dictionary:
+				for qk: Variant in (sg as Dictionary):
+					var qid: int = int(qk)
+					if sg[qk] is Dictionary:
+						guided[qid] = {}
+						for sk: Variant in (sg[qk] as Dictionary):
+							guided[qid][int(sk)] = int(sg[qk][sk])
+	if not loaded_from_db:
+		var cfg: ConfigFile = ConfigFile.new()
+		if cfg.load(SEEN_FILE) == OK:
+			var sec: String = str(_oid)
+			var saved_directs: Variant = cfg.get_value(sec, "directs", {})
+			if saved_directs is Dictionary:
+				directs = (saved_directs as Dictionary).duplicate()
+			var saved_guided: Variant = cfg.get_value(sec, "guided", {})
+			if saved_guided is Dictionary:
+				guided = (saved_guided as Dictionary).duplicate(true)
+			if client != null and client.option_ready and (not directs.is_empty() or not guided.is_empty()):
+				_save_seen()
+
+
+func _save_seen() -> void :
+	if _oid <= 0:
+		return
+	if client != null and client.option_ready:
+		client.save_guide_seen({"directs": directs, "guided": guided})
+	var cfg: ConfigFile = ConfigFile.new()
+	cfg.load(SEEN_FILE)
+	var sec: String = str(_oid)
+	cfg.set_value(sec, "directs", directs)
+	cfg.set_value(sec, "guided", guided)
+	cfg.save(SEEN_FILE)
 
 
 static func row(quest: int, state: int, step: int) -> Dictionary:
@@ -101,6 +155,7 @@ func set_guide_quest(quest: int, state: int, step: int) -> void :
 	if state == GOING and row(quest, GOING, (step + 1) & 4294967295).is_empty():
 		if not last_going.is_empty() and int(last_going["quest"]) == quest:
 			last_going = {}
+	_save_seen()
 
 
 
@@ -141,7 +196,7 @@ func _before(a: int, b: int) -> bool:
 
 func check() -> void :
 	sync()
-	if direct_open or client == null:
+	if direct_open or client == null or not client.option_ready:
 		return
 	var list: Array = quest_list()
 	if str(client.state) != "battle":
@@ -325,6 +380,7 @@ func next_step(found: Dictionary) -> void :
 
 func _show_direct_guide(id: int) -> void :
 	directs[id] = true
+	_save_seen()
 	show_direct(id)
 
 

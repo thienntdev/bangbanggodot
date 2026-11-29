@@ -396,6 +396,15 @@ func _operate(rec: Dictionary) -> void :
 
 
 func _use_rec(rec: Dictionary, amount: int) -> bool:
+	if int(rec.get("type", 0)) == 46:
+		var row: Array = pack.bag.get("items", {}).get(str(int(rec.get("id", 0))), [])
+		var tank_id: int = int(row[9]) if row.size() > 9 else int(rec.get("reuse", 0))
+		if tank_id >= 10000000:
+			for tank: Variant in client.tanks.values():
+				if tank is Dictionary and int(tank.get("m_tpltId", 0)) == tank_id and int(tank.get("m_contType", -1)) == GarageModel.OWN and int(tank.get("m_existTime", 0)) == 0:
+					var tank_name: String = str(pack.lobby.get("tanks", {}).get(str(tank_id), str(rec.get("name", tank_id))))
+					say("Bạn đã có tank %s rồi." % tank_name)
+					return true
 	if int(rec.get("type", 0)) == BagModel.DROP:
 		var full: String = BagModel.drop_full(client.bags, pack.bag, client.character)
 		if not full.is_empty():

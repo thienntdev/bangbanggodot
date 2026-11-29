@@ -1,5 +1,7 @@
 package protocol
 
+import "fmt"
+
 // Messages contains encoders for all server→client messages needed
 // for the login flow, following the schemas in protocol_schema.gd.
 
@@ -203,8 +205,8 @@ type CharCurrency struct {
 
 func writeCharCurrency(w *Writer, c *CharCurrency) {
 	w.PutI32(c.Cash)
-	w.PutI32(c.Golden)
-	w.PutI32(c.Silver)
+	w.PutI32(c.Silver) // m_iGolden on client = "Bạc" = server Silver
+	w.PutI32(c.Golden) // m_iSilver on client = "Xu Khóa" = server Golden
 	w.PutI32(c.Honor)
 	w.PutI32(c.Crystal)
 	w.PutI32(c.PresentPoint)
@@ -460,11 +462,16 @@ func EncodeNotifyBossSnapshot(activityID int32, hp int32, maxHP int32, harm int3
 
 // PlayerBriefData holds data for encoding a PLAYER_BRIEF.
 type PlayerBriefData struct {
-	AcctID   uint32
-	CharUUID string
-	Name     string
-	Level    uint8
-	AvatarID uint32
+	AcctID     uint32
+	CharUUID   string
+	Name       string
+	Level      uint8
+	AvatarID   uint32
+	VipLevel   uint8
+	EloSection uint8
+	Elo        int16
+	DecorateID uint32
+	HonorID    uint32
 }
 
 // EncodeNotifyPlayerList builds message 1703 with a list of online players.
@@ -474,23 +481,31 @@ func EncodeNotifyPlayerList(listType uint8, players []PlayerBriefData) []byte {
 	w.PutU8(0) // page
 	w.PutU16(uint16(len(players)))
 	for _, p := range players {
-		w.PutU32(p.AcctID)     // nAcctId
-		w.PutUTF8(p.CharUUID) // szCharUuid
-		w.PutUTF8(p.Name)     // szName
-		w.PutU8(p.Level)      // bLevel
-		w.PutU8(1)            // bSex
-		w.PutU8(6)            // nVipLevel
-		w.PutU8(1)            // eloSectionId
-		w.PutU8(1)            // preEloSectionId
-		w.PutU32(p.AvatarID)  // nAvatar
-		w.PutU32(0)           // nDecorateId
-		w.PutU16(0)           // nGraduate
-		w.PutI16(1200)        // iElo
-		w.PutU32(0)           // nHonorId
-		w.PutU32(0)           // nBoosterAttack
-		w.PutU32(0)           // nMilitaryStar
-		w.PutU32(0)           // nTeamPlace
-		w.PutUTF8("")         // szTeamName
+		eloSec := p.EloSection
+		if eloSec == 0 {
+			eloSec = 1
+		}
+		elo := p.Elo
+		if elo == 0 {
+			elo = 1000
+		}
+		w.PutU32(p.AcctID)       // nAcctId
+		w.PutUTF8(p.CharUUID)    // szCharUuid
+		w.PutUTF8(p.Name)        // szName
+		w.PutU8(p.Level)         // bLevel
+		w.PutU8(1)               // bSex
+		w.PutU8(p.VipLevel)      // nVipLevel
+		w.PutU8(eloSec)          // eloSectionId
+		w.PutU8(eloSec)          // preEloSectionId
+		w.PutU32(p.AvatarID)     // nAvatar
+		w.PutU32(p.DecorateID)   // nDecorateId
+		w.PutU16(0)              // nGraduate
+		w.PutI16(elo)            // iElo
+		w.PutU32(p.HonorID)      // nHonorId
+		w.PutU32(0)              // nBoosterAttack
+		w.PutU32(0)              // nMilitaryStar
+		w.PutU32(0)              // nTeamPlace
+		w.PutUTF8("")            // szTeamName
 	}
 	return BuildFrame(MsgNotifyPlayerList, 0, w.Bytes())
 }
@@ -533,30 +548,39 @@ func EncodeNotifyHallDisplayList(site int32, roomType uint8, rooms []RoomInfoDat
 }
 
 // EncodeRoomCharBrief builds ROOM_CHAR_BRIEF for room members.
-func EncodeRoomCharBrief(charID uint32, charUUID, name string, level uint8, avatarID uint32, activeTankID uint32, tankLevel uint8, externalID uint32, camp uint8) []byte {
+func EncodeRoomCharBrief(brief PlayerBriefData, activeTankID uint32, tankLevel uint8, externalID uint32, camp uint8) []byte {
 	w := NewWriter()
 	// ROOM_CHAR_BRIEF:
 	w.PutU8(0) // bReady = 0 (not ready by default)
 	w.PutU8(0) // bBattle = 0
 
+	eloSec := brief.EloSection
+	if eloSec == 0 {
+		eloSec = 1
+	}
+	elo := brief.Elo
+	if elo == 0 {
+		elo = 1000
+	}
+
 	// CHAR_BRIEF -> 1. PLAYER_BRIEF:
-	w.PutU32(charID)
-	w.PutUTF8(charUUID)
-	w.PutUTF8(name)
-	w.PutU8(level)
-	w.PutU8(1)        // bSex (1: male)
-	w.PutU8(6)        // nVipLevel
-	w.PutU8(1)        // eloSectionId
-	w.PutU8(1)        // preEloSectionId
-	w.PutU32(avatarID) // nAvatar
-	w.PutU32(0)       // nDecorateId
-	w.PutU16(0)       // nGraduate
-	w.PutI16(1200)    // iElo
-	w.PutU32(0)       // nHonorId
-	w.PutU32(0)       // nBoosterAttack
-	w.PutU32(0)       // nMilitaryStar
-	w.PutU32(0)       // nTeamPlace
-	w.PutUTF8("")     // szTeamName
+	w.PutU32(brief.AcctID)
+	w.PutUTF8(brief.CharUUID)
+	w.PutUTF8(brief.Name)
+	w.PutU8(brief.Level)
+	w.PutU8(1)                // bSex (1: male)
+	w.PutU8(brief.VipLevel)   // nVipLevel
+	w.PutU8(eloSec)           // eloSectionId
+	w.PutU8(eloSec)           // preEloSectionId
+	w.PutU32(brief.AvatarID)  // nAvatar
+	w.PutU32(brief.DecorateID)// nDecorateId
+	w.PutU16(0)               // nGraduate
+	w.PutI16(elo)             // iElo
+	w.PutU32(brief.HonorID)   // nHonorId
+	w.PutU32(0)               // nBoosterAttack
+	w.PutU32(0)               // nMilitaryStar
+	w.PutU32(0)               // nTeamPlace
+	w.PutUTF8("")             // szTeamName
 
 	// 2. OTHER_BRIEF:
 	w.PutU32(activeTankID)
@@ -1348,19 +1372,23 @@ func putTankSettleInfo(w *Writer, p *SettlementPlayer, winner uint8) {
 	w.PutU32(p.TankID)  // m_tankTpltId
 
 	// m_iStatData: array of i32
-	// [0]=deaths, [1]=kills, [2]=score, [3]=assists, [4]=0, [5]=0, [6]=damage
-	statData := []int32{p.Deaths, p.Kills, p.Kills, p.Assists, 0, 0, p.Damage}
+	// [0]=deaths, [1]=kills, [2]=score, [3]=assists, [4..9]=0/damage, [10]=char exp, [11]=silver coins
+	statData := []int32{
+		p.Deaths, p.Kills, p.Kills, p.Assists,
+		0, 0, p.Damage, 0, 0, 0,
+		p.ExpGained, p.SilverGained,
+	}
 	w.PutU16(uint16(len(statData)))
 	for _, v := range statData {
 		w.PutI32(v)
 	}
 
-	w.PutI16(0) // m_iTeamMerit
-	w.PutI16(0) // m_iOldElo
-	w.PutI16(0) // m_iNewElo
-	w.PutI16(0) // m_iTankGains
-	w.PutI32(0) // m_iNewTankGains
-	w.PutU8(0)  // m_bAward
+	w.PutI16(0)              // m_iTeamMerit
+	w.PutI16(p.OldElo)       // m_iOldElo
+	w.PutI16(p.NewElo)       // m_iNewElo
+	w.PutI16(0)              // m_iTankGains
+	w.PutI32(0)              // m_iNewTankGains
+	w.PutU8(0)               // m_bAward
 
 	var isWin uint8
 	if p.Camp == winner {
@@ -1368,16 +1396,32 @@ func putTankSettleInfo(w *Writer, p *SettlementPlayer, winner uint8) {
 	}
 	w.PutU8(isWin) // m_isWin
 
-	w.PutU8(0) // m_iRobotType
-	w.PutU8(0) // m_eloSectionId
-	w.PutU8(1) // m_battleLevel
-	w.PutU8(1) // m_roomCount
-	w.PutU8(p.Camp) // m_camp
+	w.PutU8(0)              // m_iRobotType
+	w.PutU8(p.EloSectionID) // m_eloSectionId
+	w.PutU8(1)              // m_battleLevel
+	w.PutU8(1)              // m_roomCount
+	w.PutU8(p.Camp)         // m_camp
 
-	// m_expVec, m_coinVec, m_tankExpVec: empty arrays
-	w.PutU16(0) // m_expVec
-	w.PutU16(0) // m_coinVec
-	w.PutU16(0) // m_tankExpVec
+	// m_expVec: SettleGroup{m_type: i32, m_value: i32} (type 0 = ST_BASE)
+	if p.ExpGained > 0 {
+		w.PutU16(1)
+		w.PutI32(0)
+		w.PutI32(p.ExpGained)
+	} else {
+		w.PutU16(0)
+	}
+
+	// m_coinVec: SettleGroup{m_type: i32, m_value: i32} (type 0 = ST_BASE)
+	if p.SilverGained > 0 {
+		w.PutU16(1)
+		w.PutI32(0)
+		w.PutI32(p.SilverGained)
+	} else {
+		w.PutU16(0)
+	}
+
+	// m_tankExpVec: empty array
+	w.PutU16(0)
 
 	// m_itemVec: empty array
 	w.PutU16(0)
@@ -1388,6 +1432,24 @@ func putTankSettleInfo(w *Writer, p *SettlementPlayer, winner uint8) {
 	w.PutU8(0) // m_iDeadEval
 	w.PutU8(0) // m_iTimeEval
 	w.PutU8(0) // m_iBoosterEval
+}
+
+// EncodeNotifyAddLevel builds message 1019 (CharMessage.NotifyAddLevel).
+func EncodeNotifyAddLevel(charID, level uint32, typ uint8) []byte {
+	w := NewWriter()
+	w.PutU32(charID)
+	w.PutU32(level)
+	w.PutU8(typ)
+	return BuildFrame(MsgNotifyAddLevel, 0, w.Bytes())
+}
+
+// EncodeNotifyCharExpUpdate builds message 1020 (CharMessage.NotifyCharExp).
+func EncodeNotifyCharExpUpdate(exp uint32, addExp int32, typ uint8) []byte {
+	w := NewWriter()
+	w.PutU32(exp)
+	w.PutI32(addExp)
+	w.PutU8(typ)
+	return BuildFrame(MsgNotifyCharExpUpdate, 0, w.Bytes())
 }
 
 // HonorAwards holds end-of-match honor player IDs (account IDs).
@@ -1402,14 +1464,19 @@ type HonorAwards struct {
 
 // SettlementPlayer holds per-player end-of-match stats.
 type SettlementPlayer struct {
-	AcctID  uint32
-	Kills   int32
-	Deaths  int32
-	Assists int32
-	Damage  int32
-	Camp    uint8
-	TankID  uint32
-	MVP     uint8
+	AcctID       uint32
+	Kills        int32
+	Deaths       int32
+	Assists      int32
+	Damage       int32
+	Camp         uint8
+	TankID       uint32
+	MVP          uint8
+	ExpGained    int32
+	SilverGained int32
+	OldElo       int16
+	NewElo       int16
+	EloSectionID uint8
 }
 
 // EncodeNotifyCampKillNum builds message 1710 (NotifyCampKillNum).
@@ -1564,4 +1631,98 @@ func EncodeNotifySceneStat(entries []SceneStatEntry) []byte {
 		w.PutU8(e.BattleLevel)
 	}
 	return BuildFrame(MsgNotifySceneStat, 0, w.Bytes())
+}
+
+// ConvertInfoReq represents one convert entry in RequestConvertItem (155).
+type ConvertInfoReq struct {
+	ConvertID    uint32
+	ConvertCount uint32
+}
+
+// GoodsCoinValReq represents one coin override entry in RequestConvertItem (155).
+type GoodsCoinValReq struct {
+	CoinType uint32
+	Value    int32
+}
+
+// RequestConvertItem represents C→S 155 (ItemMessage.RequestConvertItem).
+type RequestConvertItem struct {
+	Converts []ConvertInfoReq
+	Coins    []GoodsCoinValReq
+}
+
+// DecodeRequestConvertItem decodes C→S 155 (ItemMessage.RequestConvertItem).
+func DecodeRequestConvertItem(body []byte) (*RequestConvertItem, error) {
+	r := NewReader(body)
+	convLen, err := r.GetU16()
+	if err != nil {
+		return nil, err
+	}
+	if convLen > 64 {
+		return nil, fmt.Errorf("too many convert entries: %d", convLen)
+	}
+	req := &RequestConvertItem{
+		Converts: make([]ConvertInfoReq, convLen),
+	}
+	for i := uint16(0); i < convLen; i++ {
+		id, err := r.GetU32()
+		if err != nil {
+			return nil, err
+		}
+		cnt, err := r.GetU32()
+		if err != nil {
+			return nil, err
+		}
+		req.Converts[i] = ConvertInfoReq{ConvertID: id, ConvertCount: cnt}
+	}
+	coinLen, err := r.GetU16()
+	if err != nil {
+		return nil, err
+	}
+	if coinLen > 16 {
+		return nil, fmt.Errorf("too many coin entries: %d", coinLen)
+	}
+	req.Coins = make([]GoodsCoinValReq, coinLen)
+	for i := uint16(0); i < coinLen; i++ {
+		ct, err := r.GetU32()
+		if err != nil {
+			return nil, err
+		}
+		val, err := r.GetI32()
+		if err != nil {
+			return nil, err
+		}
+		req.Coins[i] = GoodsCoinValReq{CoinType: ct, Value: val}
+	}
+	return req, nil
+}
+
+// EncodeSystemTip encodes S→C 3502 (ChatMessage.SystemBulletinNotify) as a floating notice tip (pos=2).
+func EncodeSystemTip(text string) []byte {
+	w := NewWriter()
+	w.PutU32(2) // m_nPos: bit 2 = noticed.emit(tip)
+	w.PutUTF8("ffd700")
+	w.PutUTF8(text)
+	w.PutUTF8("")
+	w.PutU32(0)
+	return BuildFrame(MsgSystemBulletinNotify, 0, w.Bytes())
+}
+
+// DecodeRequestRoomInvite decodes C→S 717 (RoomMessage.RequestRoomInvite).
+func DecodeRequestRoomInvite(body []byte) (string, error) {
+	r := NewReader(body)
+	return r.GetUTF8()
+}
+
+// EncodeNotifyRoomInvite encodes S→C 1715 (RoomMessage.NotifyRoomInvite).
+func EncodeNotifyRoomInvite(starterName string, roomID uint32, roomType uint8, password uint32, starterID, mapID, battleMode uint32) []byte {
+	w := NewWriter()
+	w.PutUTF8(starterName)
+	w.PutU32(roomID)
+	w.PutU8(roomType)
+	w.PutU32(password)
+	w.PutU32(starterID)
+	w.PutU32(mapID)
+	w.PutU32(battleMode)
+	return BuildFrame(MsgNotifyRoomInvite, 0, w.Bytes())
 }

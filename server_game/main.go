@@ -1,13 +1,20 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
+
+	"database/sql"
 
 	"bangbang-server/game"
 	"bangbang-server/handler"
@@ -80,6 +87,7 @@ func main() {
 	talentMgr := game.NewTalentManager()
 	crystalMgr := game.NewCrystalManager()
 	mailMgr := game.NewMailManager()
+	mailMgr.SetDB(store.DB())
 	pveMgr := game.NewPveManager()
 
 	// --- Shop Catalog path ---
@@ -97,8 +105,31 @@ func main() {
 	if err := itemCatalog.LoadBagJSON(filepath.Join(absStatic, "godot", "a", "l", "bag.json")); err != nil {
 		log.Printf("[catalog] ⚠️ Could not load bag.json: %v", err)
 	}
+	if err := itemCatalog.LoadHelperJSON(filepath.Join(absStatic, "godot", "a", "l", "helper.json")); err != nil {
+		log.Printf("[catalog] ⚠️ Could not load helper.json: %v", err)
+	}
+	if err := itemCatalog.LoadFairJSON(filepath.Join(absStatic, "godot", "a", "l", "fair.json")); err != nil {
+		log.Printf("[catalog] ⚠️ Could not load fair.json: %v", err)
+	}
 	if err := itemCatalog.LoadEventsJSON(filepath.Join(absStatic, "godot", "a", "l", "events.json")); err != nil {
 		log.Printf("[catalog] ⚠️ Could not load events.json: %v", err)
+	}
+	if err := itemCatalog.LoadConvertXML(filepath.Join(absStatic, "xml", "ItemConvertTemplate_table.xml")); err != nil {
+		log.Printf("[catalog] ⚠️ Could not load ItemConvertTemplate_table.xml: %v", err)
+	}
+
+	// --- Quest Catalog (load quest.json template data) ---
+	questCatalog := game.NewQuestCatalog()
+	questJSONPath := filepath.Join(absStatic, "godot", "a", "l", "quest.json")
+	if err := questCatalog.LoadJSON(questJSONPath); err != nil {
+		log.Printf("[quest] ⚠️ Could not load quest.json: %v (quests will use legacy hardcoded data)", err)
+	} else {
+		// Upgrade quest manager with catalog + DB
+		var questDB *sql.DB
+		if store != nil {
+			questDB = store.GetDB()
+		}
+		questMgr.SetCatalogAndDB(questCatalog, questDB)
 	}
 
 	authHandler := &handler.AuthHandler{Store: store}
@@ -112,13 +143,44 @@ func main() {
 	// --- Shop Catalog API ---
 	shopHandler := handler.NewShopHandler(catalogPath)
 	mux.Handle("/goodsshopquery.php", shopHandler)
+	mux.Handle("/goodsshopquickquery.php", shopHandler)
 	mux.Handle("/cshopquery.php", shopHandler)
+	mux.Handle("/cTankRelateGoods.php", shopHandler)
+
+	// --- Award / Giftcode API ---
+	awardHandler := handler.GetGlobalAwardManager()
+	if store != nil {
+		awardHandler.SetDB(store.GetDB())
+		game.GetGlobalSocialManager().SetDB(store.GetDB())
+		game.GetGlobalGuildManager().SetDB(store.GetDB())
+	}
+	mux.HandleFunc("/cGuildInfo.php", func(w http.ResponseWriter, r *http.Request) {
+		gn := strings.TrimSpace(r.URL.Query().Get("gn"))
+		g := game.GetGlobalGuildManager().FindByName(gn)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if g == nil {
+			_, _ = w.Write([]byte(`{"nGuildId":0}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"nGuildId":   g.ID,
+			"strName":    g.Name,
+			"nLevel":     g.Level,
+			"leaderUuid": g.LeaderUUID,
+			"strNotice":  g.Notice,
+			"nActiveNum": len(g.Members),
+			"iCoin":      g.Coin,
+		})
+	})
+	mux.Handle("/awardquery.php", awardHandler)
+	mux.Handle("/getuseraward.php", awardHandler)
 
 	// --- Observe Character Profile & Rank API ---
 	observeHandler := handler.NewObserveHandler(store)
 	mux.Handle("/observechar.php", observeHandler)
 	mux.Handle("/ccharrankquery.php", observeHandler)
 	mux.Handle("/ctoppowertanklist.php", observeHandler)
+	handler.RegisterExtraPhpRoutes(mux, store)
 
 	// --- WebSocket endpoints ---
 	mux.HandleFunc("/ws/login", func(w http.ResponseWriter, r *http.Request) {
@@ -134,16 +196,55 @@ func main() {
 	// --- Static file server for game assets ---
 	log.Printf("[static] serving %s", absStatic)
 	game.InitTankConfigs(absStatic)
-	mux.Handle("/godot/", http.StripPrefix("/godot/", http.FileServer(http.Dir(filepath.Join(absStatic, "godot")))))
+	godotDir := filepath.Join(absStatic, "godot")
+	godotFS := http.FileServer(http.Dir(godotDir))
+	mux.HandleFunc("/godot/", func(w http.ResponseWriter, r *http.Request) {
+		rel := strings.TrimPrefix(r.URL.Path, "/godot/")
+		// Versioned bucket requests (/godot/av/<hash>/<rel>) fall back to /godot/a/<rel>
+		// if the versioned file is not present on disk.
+		if strings.HasPrefix(rel, "av/") {
+			if _, err := os.Stat(filepath.Join(godotDir, filepath.FromSlash(rel))); os.IsNotExist(err) {
+				rest := strings.TrimPrefix(rel, "av/")
+				if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+					fallbackRel := "a/" + rest[idx+1:]
+					r2 := r.Clone(r.Context())
+					r2.URL.Path = "/" + fallbackRel
+					godotFS.ServeHTTP(w, r2)
+					return
+				}
+			}
+		}
+		http.StripPrefix("/godot/", godotFS).ServeHTTP(w, r)
+	})
 	mux.Handle("/", http.FileServer(http.Dir(absStatic)))
 
 	// --- CORS middleware ---
 	corsHandler := corsMiddleware(mux)
 
-	log.Printf("🚀 Server starting on %s", *addr)
-	if err := http.ListenAndServe(*addr, corsHandler); err != nil {
-		log.Fatalf("server error: %v", err)
+	srv := &http.Server{
+		Addr:    *addr,
+		Handler: corsHandler,
 	}
+
+	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+
+	go func() {
+		log.Printf("🚀 Server starting on %s", *addr)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	<-sigCtx.Done()
+	log.Println("[shutdown] Signal received, saving all player progress before exit...")
+	store.SaveAll()
+	shutCtx, cancelShut := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShut()
+	if err := srv.Shutdown(shutCtx); err != nil {
+		log.Printf("[shutdown] HTTP shutdown error: %v", err)
+	}
+	log.Println("[shutdown] Server stopped cleanly.")
 }
 
 func wsHandle(w http.ResponseWriter, r *http.Request, store *game.Store, roomMgr *game.RoomManager, onlineMgr *game.OnlineTracker, broadcast *game.Broadcaster, questMgr *game.QuestManager, signMgr *game.SignInManager, talentMgr *game.TalentManager, crystalMgr *game.CrystalManager, mailMgr *game.MailManager, pveMgr *game.PveManager, itemCatalog *game.ItemCatalog, role string) {

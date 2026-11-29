@@ -23,6 +23,7 @@ const Atlas = preload("quickbuy_atlas.gd")
 const ShopRecommend = preload("shop_recommend.gd")
 const FriendPick = preload("friend_pick.gd")
 const Mysterious = preload("mysterious_store.gd")
+const RewardFly = preload("reward_fly.gd")
 
 signal closed
 signal gold_access_asked
@@ -101,6 +102,7 @@ var _present: bool = false
 var _friend: LineEdit
 var _pick = FriendPick.new()
 var _gift: Dictionary = {}
+var _flies: Array = []
 
 func chat_busy() -> bool:
 	return _open
@@ -459,7 +461,7 @@ func _confirm() -> void :
 		sent = client.buy_goods_vec(int(_ask.kind), gid, coin, _single_price(coin), maxi(1, _amount()), bill.list)
 	_close()
 	if sent:
-		_pending = {"gid": gid, "name": name, "at": _time}
+		_pending = {"gid": gid, "tid": int(_rec.get("tid", 0)), "name": name, "at": _time}
 	else:
 		say("Chưa mua được lúc này.")
 
@@ -496,9 +498,12 @@ func _on_bought(ok: bool, goods: int) -> void :
 		return
 	var name: String = str(_pending.name)
 	var asked: float = float(_pending.at)
+	var tid: int = int(_pending.get("tid", 0))
 	_pending = {}
 	if ok:
 		say(BOUGHT)
+		if tid > 0:
+			_flies.append_array(RewardFly.begin(self, {"items": [[tid, 1]]}))
 		if not client.bag_loaded:
 			client.request_bags()
 	elif _told_at < asked:
@@ -523,7 +528,7 @@ func _tick(_delta: float) -> void :
 				_rep_next = maxf(_rep_next + REPEAT_STEP, _time - REPEAT_STEP)
 		else:
 			_rep_id = ""
-	if not _open and not _asking and not _wait_bag and _pending.is_empty() and _gift.is_empty() and _time - _toast_at > 2.7 and visible:
+	if not _open and not _asking and not _wait_bag and _pending.is_empty() and _gift.is_empty() and _flies.is_empty() and _time - _toast_at > 2.7 and visible:
 		visible = false
 
 func _step(id: String) -> void :
@@ -540,6 +545,7 @@ func _paint() -> void :
 		FriendPick.cells(self)
 	if not _open or _rec.is_empty():
 		_hide_edits()
+		_flies = RewardFly.paint(self, _flies)
 		return
 	var at: Vector2 = _window(398.0, 498.0)
 	_fmid("shop_title_confirmpaygood", at + Vector2(0, 19), 398.0)

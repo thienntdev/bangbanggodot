@@ -312,13 +312,25 @@ func (c *WSConn) startBattle(room *game.Room) {
 			if activeTank == nil && len(char.Tanks) > 0 {
 				activeTank = &char.Tanks[0]
 			}
+			var stthLvl uint8
 			if activeTank != nil {
 				tankLvl = activeTank.TankLevel
+				stthLvl = activeTank.StthLevel
 				activeTankID = activeTank.TankID
 			}
+			_ = stthLvl
 		}
 
-		tankCfg := game.GetTankConfig(activeTankID)
+		var stthLvlBattle uint8
+		if char := c.store.GetCharacter(mid); char != nil {
+			for i := range char.Tanks {
+				if char.Tanks[i].TankID == activeTankID {
+					stthLvlBattle = char.Tanks[i].StthLevel
+					break
+				}
+			}
+		}
+		tankCfg := game.GetTankConfigWithUpgrade(activeTankID, tankLvl, stthLvlBattle)
 		tankSkills := tankCfg.SkillArray()
 		c.roomMgr.SetMemberTank(room.ID, mid, activeTankID)
 		c.roomMgr.SetMemberSkills(room.ID, mid, tankSkills)
@@ -433,6 +445,11 @@ func (c *WSConn) startBattle(room *game.Room) {
 
 // battleTickLoop runs the game loop at 50ms intervals, processing bullet collisions, HP, deaths, and timer.
 func (c *WSConn) battleTickLoop(room *game.Room) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[battle] PANIC in battleTickLoop room %d: %v", room.ID, r)
+		}
+	}()
 	bs := room.Battle
 	if bs == nil {
 		return
@@ -576,16 +593,18 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			char := c.store.GetCharacter(resp.CharID)
 			name := fmt.Sprintf("Player_%d", resp.CharID)
 			var tankLvl uint8 = 1
+			var stthLvl uint8
 			if char != nil {
 				name = char.Name
 				for i := range char.Tanks {
 					if char.Tanks[i].ExtFlag&2 != 0 {
 						tankLvl = char.Tanks[i].TankLevel
+						stthLvl = char.Tanks[i].StthLevel
 						break
 					}
 				}
 			}
-			tankCfg := game.GetTankConfig(tankID)
+			tankCfg := game.GetTankConfigWithUpgrade(tankID, tankLvl, stthLvl)
 			hp := state.MaxHP
 			if state != nil {
 				hp = state.HP
@@ -745,17 +764,122 @@ func (c *WSConn) sendSettlement(room *game.Room, bs *game.BattleState) {
 		}
 	}
 
-	settlementFrame := protocol.EncodeNotifySettlement(0, room.MapID, elapsed, room.Type, winner, 0, scores, players, protocol.HonorAwards{})
-	c.broadcast.SendToAll(members, 0, settlementFrame)
-
-	// === Post-battle quest progress update ===
+	// Compute post-battle honors (Killer, Assister, KDA/MVP, Destroyer, VictoryMvp, DefeatMvp)
+	var honors protocol.HonorAwards
+	var bestKills, bestAssists, bestDmg int32
+	var bestKDA, bestWinScore, bestLoseScore float64 = -1, -1, -1
 	for _, sp := range players {
+		if sp.Kills > bestKills {
+			bestKills = sp.Kills
+			honors.Killer = sp.AcctID
+		}
+		if sp.Assists > bestAssists {
+			bestAssists = sp.Assists
+			honors.Assister = sp.AcctID
+		}
+		if sp.Damage > bestDmg {
+			bestDmg = sp.Damage
+			honors.Destroyer = sp.AcctID
+		}
+		deaths := float64(sp.Deaths)
+		if deaths < 1 {
+			deaths = 1
+		}
+		kda := float64(sp.Kills*2+sp.Assists) / deaths
+		if kda > bestKDA && (sp.Kills > 0 || sp.Assists > 0) {
+			bestKDA = kda
+			honors.KDA = sp.AcctID
+		}
+		score := float64(sp.Kills*3+sp.Assists*2) + float64(sp.Damage)/1000.0
+		if winner != 0 && sp.Camp == winner {
+			if score > bestWinScore {
+				bestWinScore = score
+				honors.VictoryMvp = sp.AcctID
+			}
+		} else if winner != 0 {
+			if score > bestLoseScore {
+				bestLoseScore = score
+				honors.DefeatMvp = sp.AcctID
+			}
+		}
+	}
+
+	// Custom room (room.Type == 1): no stats, Elo, FightScore, EXP, Silver, honors, or quest progress granted.
+	if room.Type == 1 {
+		settlementFrame := protocol.EncodeNotifySettlement(0, room.MapID, elapsed, room.Type, winner, 0, scores, players, honors)
+		c.broadcast.SendToAll(members, 0, settlementFrame)
+		log.Printf("[battle] custom room %d finished: skipping stats/quest rewards", room.ID)
+		return
+	}
+
+	// Compute average Elo per camp for opponent-weighted Elo calculation
+	campEloSum := map[uint8]int64{}
+	campCount := map[uint8]int64{}
+	for _, sp := range players {
+		_, pElo := c.store.GetCharStatsSnapshot(sp.AcctID)
+		campEloSum[sp.Camp] += int64(pElo)
+		campCount[sp.Camp]++
+	}
+	avgCampElo := func(camp uint8) int32 {
+		if campCount[camp] == 0 {
+			return game.BaseFightScore
+		}
+		return int32(campEloSum[camp] / campCount[camp])
+	}
+
+	// === Post-battle character/tank stats, EXP, Silver & quest progress update ===
+	for i := range players {
+		sp := &players[i]
+		won := sp.Camp == winner && winner != 0
+		var enemyCamp uint8 = 2
+		if sp.Camp == 2 {
+			enemyCamp = 1
+		}
+		_, oldElo := c.store.GetCharStatsSnapshot(sp.AcctID)
+		c.store.RecordBattleResult(
+			sp.AcctID, sp.TankID, room.Type, avgCampElo(enemyCamp), won,
+			sp.Kills, sp.Assists,
+			honors.Killer == sp.AcctID,
+			honors.Assister == sp.AcctID,
+			honors.KDA == sp.AcctID,
+			honors.Destroyer == sp.AcctID,
+			false,
+		)
+		_, newElo := c.store.GetCharStatsSnapshot(sp.AcctID)
+		sp.OldElo = int16(oldElo)
+		sp.NewElo = int16(newElo)
+		sp.EloSectionID = uint8(game.EloSectionID(newElo))
+
+		// Compute character EXP & Silver reward for non-custom matches
+		var baseExp, baseSilver int32 = 60, 50
+		if won {
+			baseExp, baseSilver = 120, 100
+		} else if winner == 0 {
+			baseExp, baseSilver = 80, 70
+		}
+		expGain := baseExp + sp.Kills*15 + sp.Assists*8
+		silverGain := baseSilver + sp.Kills*10 + sp.Assists*5
+		sp.ExpGained = expGain
+		sp.SilverGained = silverGain
+
+		newLvl, newExp, leveledUp := c.store.AddCharExp(sp.AcctID, expGain)
+		c.store.AddCurrency(sp.AcctID, 0, 0, silverGain)
+		if ch := c.store.GetCharacter(sp.AcctID); ch != nil {
+			c.broadcast.SendTo(sp.AcctID, protocol.EncodeNotifyCharExpUpdate(uint32(newExp), expGain, 1))
+			if leveledUp {
+				c.broadcast.SendTo(sp.AcctID, protocol.EncodeNotifyAddLevel(sp.AcctID, uint32(newLvl), 1))
+			}
+			cur := protocol.CharCurrency{Cash: ch.Cash, Golden: ch.Golden, Silver: ch.Silver}
+			c.broadcast.SendTo(sp.AcctID, protocol.EncodeNotifyCharCurrency(&cur))
+		}
+
 		var wins uint32
-		if sp.Camp == winner && winner != 0 {
+		if won {
 			wins = 1
 		}
 		updated := c.questMgr.UpdateBattleProgress(sp.AcctID,
-			uint32(sp.Kills), uint32(sp.Damage), 1, wins)
+			uint32(sp.Kills), uint32(sp.Damage), 1, wins,
+			int(room.MapID), int(room.Type))
 		if len(updated) > 0 {
 			for _, q := range updated {
 				frame := protocol.EncodeNotifyQuestUpdate(protocol.QuestData{
@@ -766,4 +890,7 @@ func (c *WSConn) sendSettlement(room *game.Room, bs *game.BattleState) {
 			}
 		}
 	}
+
+	settlementFrame := protocol.EncodeNotifySettlement(0, room.MapID, elapsed, room.Type, winner, 0, scores, players, honors)
+	c.broadcast.SendToAll(members, 0, settlementFrame)
 }

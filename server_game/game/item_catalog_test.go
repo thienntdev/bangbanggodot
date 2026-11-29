@@ -109,20 +109,20 @@ func TestValidateCanOpenBox_DuplicateAndBagFull(t *testing.T) {
 		t.Fatalf("expected allowed, got %v", err)
 	}
 
-	// 2. Owns permanent helper 4431007 → rejected
+	// 2. Owns permanent helper 4431007 → allowed (pets can occupy additional slots)
 	store.mu.Lock()
 	ch.Items = append(ch.Items, PlayerItem{ContType: 5, SlotNo: 0, TemplateID: 4431007, Count: 1, LifeTime: 0})
 	store.mu.Unlock()
-	if err := cat.ValidateCanOpenBox(store, 1, 2005025); err == nil {
-		t.Fatalf("expected already_owned error for helper 4431007")
+	if err := cat.ValidateCanOpenBox(store, 1, 2005025); err != nil {
+		t.Fatalf("expected allowed for helper 4431007 when slots remain, got %v", err)
 	}
 
-	// 3. Owns permanent tank 10000052 → rejected
+	// 3. Owns permanent tank 10000052 → allowed (GrantBoxRewards converts duplicate tank to Tank Card)
 	store.mu.Lock()
 	ch.Tanks = append(ch.Tanks, PlayerTank{TankID: 10000052, ExistTime: 0})
 	store.mu.Unlock()
-	if err := cat.ValidateCanOpenBox(store, 1, 2009302); err == nil {
-		t.Fatalf("expected already_owned error for tank 10000052")
+	if err := cat.ValidateCanOpenBox(store, 1, 2009302); err != nil {
+		t.Fatalf("expected allowed for tank 10000052 (converts to tank card), got %v", err)
 	}
 
 	// 4. Container 3 full (135 slots) and 3000148 not present → rejected

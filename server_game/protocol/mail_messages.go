@@ -55,13 +55,15 @@ func EncodeNotifyMailList(mails []MailBriefInfo) []byte {
 }
 
 // EncodeNotifyMailInsideInfo encodes S→C 1232.
-// Simplified: no items or tank instance (empty arrays).
-func EncodeNotifyMailInsideInfo(uuid, text string, cashNum int32) []byte {
+func EncodeNotifyMailInsideInfo(uuid, text string, cashNum int32, items ...ItemInstance) []byte {
 	w := NewWriter()
 	w.PutUTF8(uuid)
 	w.PutUTF8(text)
 	w.PutI32(cashNum)
-	w.PutU16(0) // 0 items
+	w.PutU16(uint16(len(items)))
+	for i := range items {
+		writeItemInstance(w, &items[i])
+	}
 	// Empty TankInstance (minimum fields): write empty utf8 + all zero fields
 	w.PutUTF8("")     // m_tankUuid
 	w.PutU32(0)       // m_tpltId

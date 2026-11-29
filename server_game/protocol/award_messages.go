@@ -91,6 +91,15 @@ func EncodeNotifySettleAward(opType uint32, info *SettleAwardInfo, isShow uint8,
 	return BuildFrame(MsgNotifySettleAward, 0, w.Bytes())
 }
 
+// EncodeDrawAwardResult encodes S→C 1018 (AwardMessage.DrawAwardResult).
+func EncodeDrawAwardResult(awardID uint32, isOk uint8, sysTip uint32) []byte {
+	w := NewWriter()
+	w.PutU32(awardID)
+	w.PutU8(isOk)
+	w.PutU32(sysTip)
+	return BuildFrame(MsgDrawAwardResult, 0, w.Bytes())
+}
+
 // EncodeNotifyItemFailed encodes S→C 1113 (NotifyClientUseItemFailedMessage).
 func EncodeNotifyItemFailed(contType uint32, slotNo int16) []byte {
 	w := NewWriter()

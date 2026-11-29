@@ -72,3 +72,12 @@ func (b *Broadcaster) SendToAll(charIDs []uint32, except uint32, frame []byte) {
 		}
 	}
 }
+
+// BroadcastAll sends a frame to every online connection.
+func (b *Broadcaster) BroadcastAll(frame []byte) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, s := range b.conns {
+		s.Send(frame)
+	}
+}

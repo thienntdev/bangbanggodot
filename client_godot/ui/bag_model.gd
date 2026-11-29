@@ -141,19 +141,19 @@ static func entry(cat: String, inst: Dictionary, data: Dictionary, char: Diction
 	var id: int = int(inst.get("m_templateId", 0))
 	var row: Array = data.get("items", {}).get(str(id), [])
 	var known: bool = row.size() >= 10
-	var key: String = str(row[2]) if known else ""
+	var more: Array = [] if known else data.get("more", {}).get(str(id), [])
+	var is_more: bool = not known and more.size() >= 4
+	var key: String = str(row[2]) if known else (str(more[1]) if is_more else "")
 	var cont: int = int(CONT.get(cat, 0))
 	var count: int = maxi(1, int(inst.get("m_count", 1)))
 	var unit: int = int(row[7]) if known else 0
 
-
-
 	var uuid: String = str(inst.get("m_itemUuid", ""))
 	var rec: Dictionary = {"key": "%d:%s" % [cont, uuid if not uuid.is_empty() else "t%d" % id], "cat": cat, "cont": cont, 
 		"slot": int(inst.get("m_slotNo", -1)), "id": id, "count": count, 
-		"name": _named(row, "Vật phẩm %d" % id), "desc": clean(str(row[1])) if known else "", 
-		"icon": "", "art": "", "quality": int(row[3]) if known else 0, "type": int(row[4]) if known else 0, 
-		"reuse": int(row[9]) if known else 0, "stack": int(row[6]) if known else 1, 
+		"name": _named(row, clean(str(more[0])) if is_more else "Vật phẩm %d" % id), "desc": clean(str(row[1])) if known else (clean(str(more[3])) if is_more else ""), 
+		"icon": "", "art": "", "quality": int(row[3]) if known else (int(more[2]) if is_more else 0), "type": int(row[4]) if known else 0, 
+		"reuse": int(row[9]) if known else 0, "stack": int(row[6]) if known else (9999 if is_more else 1), 
 		"price": unit * count if unit > 1 else 0, "coin": coin_name(int(row[8]) if known else 0), 
 		"life": int(inst.get("m_lifeTime", 0)), "flag": int(inst.get("m_extFlag", 0)), "bind": (int(inst.get("m_extFlag", 0)) & SYS_BIND) != 0}
 	if not key.is_empty():

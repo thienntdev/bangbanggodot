@@ -48,8 +48,8 @@ const CHAT_KEEP: int = 80
 const CHAT_LABELS: Dictionary = {1: "Mật", 2: "Sảnh", 4: "Đội", 8: "Phòng", 16: "Phe", 32: "Phòng", 64: "Phe", 128: "Thế giới", 256: "Loa", 1024: "Bang", 2048: "Toàn máy chủ"}
 
 
-const FRIEND_RESULTS: Dictionary = {0: "Không tìm thấy người chơi", 1: "Đã gửi lời mời kết bạn", 2: "Danh sách chờ đã đầy", 
-	3: "Người này đã chặn bạn", 4: "Người này không nhận kết bạn", 5: "Đã gửi trước đó", 6: "Đã là bạn bè", 
+const FRIEND_RESULTS: Dictionary = {0: "Không tìm thấy người chơi", 1: "Đã gửi lời mời kết bạn", 2: "Danh sách chờ đã đầy",
+	3: "Người này đã chặn bạn", 4: "Người này không nhận kết bạn", 5: "Đã gửi trước đó", 6: "Đã là bạn bè",
 	7: "Không thể tự kết bạn với mình", 8: "Người này nằm trong danh sách chặn của bạn", 9: "Danh sách bạn bè đã đầy"}
 const RELATION_ATTENTION: int = 1
 const RELATION_BLACK: int = 2
@@ -93,13 +93,10 @@ const MASTER_SEND: Array = [708, 709, 710, 711, 712, 713, 716]
 var battle: BattleState = BattleState.new()
 
 
-
 var room_observers: Dictionary = {}
 
 
 var pair_scene: Dictionary = {}
-
-
 
 
 var pairing: Dictionary = {}
@@ -114,8 +111,6 @@ var _quick_wait_until: int = -100000
 var _quick_armed: bool = false
 
 
-
-
 var _pair_again_at: int = -100000
 const PAIR_AGAIN_WINDOW: int = 15000
 
@@ -123,12 +118,8 @@ const PAIR_AGAIN_WINDOW: int = 15000
 var _quick_type: int = 0
 
 
-
-
 var _pair_left_at: int = -100000
 const PAIR_LEFT_WINDOW: int = 3000
-
-
 
 
 var room_hold: Dictionary = {}
@@ -143,7 +134,6 @@ const ROOM_HOLD_WAIT: int = 1500
 const ROOM_HOLD_BACK: int = 3000
 const ROOM_SNAP_FRESH: int = 1500
 var _stop_sent_at: int = -100000
-
 
 
 var _kt2_stop_at: int = -100000
@@ -164,9 +154,7 @@ const PAIR_GAVE_UP: String = "Chờ ghép trận quá lâu, đã tự hủy ph�
 const PAIR_ROBOT_WAIT: int = 5000
 
 
-
 var weekly_tanks: Dictionary = {}
-
 
 
 var room_invite: Dictionary = {}
@@ -223,12 +211,11 @@ var _create_sent: bool = false
 
 const CHAR_NAME_LIMIT: int = 15
 
-const CREATE_FAIL: Dictionary = {0: "Tên nhân vật vô hiệu", 1: "Tên nhân vật tồn tại", 2: "Location vô hiệu", 
-	3: "Chứa từ không hợp lệ", 4: "Tên nhân vật quá dài, tối đa %d ký tự" % CHAR_NAME_LIMIT, 5: "Lỗi server tạm thời", 
+const CREATE_FAIL: Dictionary = {0: "Tên nhân vật vô hiệu", 1: "Tên nhân vật tồn tại", 2: "Location vô hiệu",
+	3: "Chứa từ không hợp lệ", 4: "Tên nhân vật quá dài, tối đa %d ký tự" % CHAR_NAME_LIMIT, 5: "Lỗi server tạm thời",
 	8: "Server này đã tắt chức năng tạo nhân vật mới.", 9: "Tên nhân vật quá ngắn, tối thiểu phải 4 ký tự"}
 var character: Dictionary = {}
 var currency: Dictionary = {}
-
 
 
 var buy_life: Dictionary = {}
@@ -253,6 +240,7 @@ var battle_helper: String = ""
 var smart_slots: Array[int] = [1, 2, 3, 4, 10, 13]
 var option_ready: bool = false
 var _key_board_set: Array = []
+var guide_seen: Dictionary = {}
 
 
 const KEY_DEFAULT: Array[int] = [82, 69, 32, 81, 1000, 1001, 71, 70, 90, 88, 67, 66, 72]
@@ -277,7 +265,6 @@ var _bag_asked: float = -10.0
 var _bag_tries: int = 0
 
 
-
 var _bags_stale: bool = false
 var account_id: int = 0
 var account_oid: int = 0
@@ -291,8 +278,6 @@ var _pwd_auto_at: float = -100.0
 var ping_count: int = 0
 const BG_PUMP_JS: String = "(function(){if(window.__bbPump)return;var w=new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},50)'],{type:'text/javascript'})));w.onmessage=function(){var cb=window.__bbPumpCb;if(cb)cb();};window.__bbPump=w;})()"
 var _bg_pump: JavaScriptObject = null
-
-
 
 
 const BG_LOOP_JS: String = "(function(){if(window.__bbLoop)return;var W=window,D=document,raf=W.requestAnimationFrame.bind(W),caf=W.cancelAnimationFrame.bind(W);var n=0,jobs=new Map(),wk=null,on=false;var st={ms:50,ticks:0,runs:0,hid:0,shown:0,err:0,hidden:D.hidden};function run(id){var j=jobs.get(id);if(!j)return;jobs.delete(id);caf(j.n);st.runs++;try{j.f(performance.now())}catch(e){st.err++;setTimeout(function(){throw e})}}W.requestAnimationFrame=function(f){var id=++n,j={f:f,n:0};jobs.set(id,j);j.n=raf(function(t){var k=jobs.get(id);if(k){jobs.delete(id);k.f(t)}});if(D.hidden)wake();return id};W.cancelAnimationFrame=function(id){var j=jobs.get(id);if(j){jobs.delete(id);caf(j.n)}};function wake(){if(on)return;on=true;if(!wk){wk=new Worker(URL.createObjectURL(new Blob(['var t=0;onmessage=function(e){clearInterval(t);t=0;if(e.data>0)t=setInterval(function(){postMessage(0)},e.data)}'],{type:'text/javascript'})));wk.onmessage=tick}wk.postMessage(st.ms)}function sleep(){if(!on)return;on=false;wk.postMessage(0)}function tick(){if(!D.hidden){sleep();return}st.ticks++;var ids=[];jobs.forEach(function(_,id){ids.push(id)});for(var i=0;i<ids.length;i++)run(ids[i])}D.addEventListener('visibilitychange',function(){st.hidden=D.hidden;if(D.hidden){st.hid++;wake()}else{st.shown++;sleep()}var cb=W.__bbVisCb;if(cb)cb(D.hidden)});if(D.hidden)wake();W.__bbLoop=st;})()"
@@ -370,8 +355,6 @@ var guild_applies: Array = []
 var guild_inviters: Dictionary = {}
 
 
-
-
 var guild_team_invite: Dictionary = {}
 var guild_team_invite_rev: int = 0
 var guild_req_join: int = 0
@@ -426,12 +409,10 @@ var team_match: Dictionary = {}
 var _team_polled_at: int = -100000
 var _team_armed: bool = false
 
-const LEAGUE_TIPS: Array = ["Báo danh thành công", "Không có cấp này", "Không có Team này", "Chưa mở báo danh", "Đã đóng báo danh", 
-	"Báo danh đủ", "Lv team không đủ", "Danh Vọng team không đủ", "Thứ tự trong Chiến Xếp Hạng Team chưa đủ", "Team không đủ thành viên", 
+const LEAGUE_TIPS: Array = ["Báo danh thành công", "Không có cấp này", "Không có Team này", "Chưa mở báo danh", "Đã đóng báo danh",
+	"Báo danh đủ", "Lv team không đủ", "Danh Vọng team không đủ", "Thứ tự trong Chiến Xếp Hạng Team chưa đủ", "Team không đủ thành viên",
 	"Tạo team quá trễ", "Quỹ Team không đủ", "Team bạn đã báo danh", "Không tìm được khu tương ứng"]
 var stage_progress: Dictionary = {}
-
-
 
 
 const DAILY_MODES: Array = [3, 2, 0, 4]
@@ -488,7 +469,7 @@ var guild_boss_return: bool = false
 var skin_chips: Dictionary = {}
 var skin_chip_rev: int = 0
 
-func _ready() -> void :
+func _ready() -> void:
 	if auth == null:
 		auth = Auth.new()
 	add_child(auth)
@@ -508,21 +489,15 @@ func _ready() -> void :
 			set_page_hidden(true)
 
 
-
-
-
-func _pump_hidden(_args: Array) -> void :
+func _pump_hidden(_args: Array) -> void:
 	if Time.get_ticks_msec() - _proc_ms >= 100:
 		_process(0.0)
 
-func _on_page_visibility(args: Array) -> void :
-	set_page_hidden( not args.is_empty() and bool(args[0]))
+func _on_page_visibility(args: Array) -> void:
+	set_page_hidden(not args.is_empty() and bool(args[0]))
 
 
-
-
-
-func set_page_hidden(hidden: bool) -> void :
+func set_page_hidden(hidden: bool) -> void:
 	if hidden == bg_hidden:
 		return
 	bg_hidden = hidden
@@ -535,8 +510,7 @@ func set_page_hidden(hidden: bool) -> void :
 		get_tree().root.propagate_notification(NOTIFICATION_APPLICATION_FOCUS_OUT)
 
 
-
-func _notification(what: int) -> void :
+func _notification(what: int) -> void:
 	if not OS.has_feature("android"):
 		return
 	if what == NOTIFICATION_APPLICATION_PAUSED:
@@ -545,8 +519,7 @@ func _notification(what: int) -> void :
 		set_page_hidden(false)
 
 
-
-func _mw_page_check() -> void :
+func _mw_page_check() -> void:
 	if not bg_hidden:
 		return
 	var now: int = Time.get_ticks_msec()
@@ -560,12 +533,6 @@ func _mw_page_check() -> void :
 		hidden = JavaScriptBridge.eval("document.hidden", true)
 	if hidden != null and not bool(hidden):
 		set_page_hidden(false)
-
-
-
-
-
-
 
 
 const KPHIM1_KEYS: Array[int] = [KEY_W, KEY_A, KEY_S, KEY_D, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT]
@@ -585,7 +552,7 @@ func kphim1_limit() -> float:
 	return clampf(_kp_gap * 1.5 + 0.2, KPHIM1_QUIET_S, KPHIM1_QUIET_MAX_S)
 
 
-func kphim1_event(event: InputEvent) -> void :
+func kphim1_event(event: InputEvent) -> void:
 	var key: InputEventKey = event as InputEventKey
 	if key == null:
 		return
@@ -612,7 +579,7 @@ func kphim1_event(event: InputEvent) -> void :
 	_kp_key = code
 	_kp_quiet = 0.0
 
-func _kphim1_send(code: int, pressed: bool) -> void :
+func _kphim1_send(code: int, pressed: bool) -> void:
 	var ev: InputEventKey = InputEventKey.new()
 	ev.keycode = code as Key
 	ev.physical_keycode = code as Key
@@ -620,7 +587,7 @@ func _kphim1_send(code: int, pressed: bool) -> void :
 	ev.pressed = pressed
 	Input.parse_input_event(ev)
 
-func _kphim1_tick(delta: float) -> void :
+func _kphim1_tick(delta: float) -> void:
 	if _kp_key == 0:
 		return
 	_kp_quiet += clampf(delta, 0.0, KPHIM1_STEP_MAX_S)
@@ -634,7 +601,6 @@ func _kphim1_tick(delta: float) -> void :
 	_kp_self_up = code
 	kphim1_released += 1
 	_kphim1_send(code, false)
-
 
 
 func kphim1_release_keys(only_moves: bool = false) -> int:
@@ -663,7 +629,7 @@ func kphim1_release_keys(only_moves: bool = false) -> int:
 	return done.size()
 
 
-func release_held_input() -> void :
+func release_held_input() -> void:
 	var keys: Array[int] = BG_RELEASE_KEYS.duplicate()
 	for code: int in range(KEY_0, KEY_9 + 1) + range(KEY_A, KEY_Z + 1):
 		keys.append(code)
@@ -689,7 +655,7 @@ func release_held_input() -> void :
 				release.global_position = release.position
 			Input.parse_input_event(release)
 
-func login(username: String, password: String, key: String) -> void :
+func login(username: String, password: String, key: String) -> void:
 	logout()
 	state = "auth"
 	status = "Đang đăng nhập…"
@@ -697,7 +663,7 @@ func login(username: String, password: String, key: String) -> void :
 	_rc_key = key
 	auth.login(config.origin, username, password, key)
 
-func _on_auth(result: Dictionary) -> void :
+func _on_auth(result: Dictionary) -> void:
 	if _rc_auth:
 		_rc_on_auth(result)
 		return
@@ -714,12 +680,12 @@ func _on_auth(result: Dictionary) -> void :
 	status = "Chọn máy chủ."
 	changed.emit()
 
-func select_server(sid: int) -> void :
+func select_server(sid: int) -> void:
 	if state != "servers" or sid != 299001:
 		return
 	_connect_role("login")
 
-func _connect_role(role: String) -> void :
+func _connect_role(role: String) -> void:
 	_close_channel()
 	var endpoint: Dictionary = config.endpoint(role, region)
 	if endpoint.is_empty():
@@ -744,7 +710,6 @@ func _connect_role(role: String) -> void :
 	changed.emit()
 
 
-
 func _wsd_fall() -> bool:
 	if _channel == null or not config.direct_ready() or _phase not in ["connect", "version"]:
 		return false
@@ -753,12 +718,12 @@ func _wsd_fall() -> bool:
 	_connect_role(_role)
 	return true
 
-func _on_opened() -> void :
+func _on_opened() -> void:
 	_phase = "version"
-	_send("AuthMessage.RequestProtocolVersion", {"m_auth_ver": 3, "m_gate_ver": 18, 
+	_send("AuthMessage.RequestProtocolVersion", {"m_auth_ver": 3, "m_gate_ver": 18,
 		"m_mixAuth": 0, "m_client_ver": "curVersion" if _role == "login" else "1.0.1.8480"})
 
-func _send(short_name: String, fields: Dictionary) -> void :
+func _send(short_name: String, fields: Dictionary) -> void:
 	fields = _mirror.send(battle, short_name, fields)
 	var encoded: Dictionary = _codec.encode_frame("sixcube.protocol." + short_name, fields)
 	if _channel == null and _rc_until > 0:
@@ -775,7 +740,7 @@ func _send(short_name: String, fields: Dictionary) -> void :
 		_fail("Kết nối không gửi được dữ liệu.", "CONNECTION")
 
 
-func _send_raw(type: int, body: PackedByteArray) -> void :
+func _send_raw(type: int, body: PackedByteArray) -> void:
 	if _channel == null:
 		return
 	var output: StreamPeerBuffer = StreamPeerBuffer.new()
@@ -788,14 +753,11 @@ func _send_raw(type: int, body: PackedByteArray) -> void :
 		_fail("Kết nối không gửi được dữ liệu.", "CONNECTION")
 
 
-
-
 func send_gm_command(command: String) -> bool:
 	if _role != "gate" or _phase != "world" or int(character.get("gm_level", 0)) <= 0 or command.strip_edges().is_empty():
 		return false
 	_send("SystemMessage.GmCommand", {"m_command": command, "m_gmName": str(character.get("name", ""))})
 	return true
-
 
 
 func send_result_chat(text: String) -> bool:
@@ -812,7 +774,6 @@ func send_result_chat(text: String) -> bool:
 	var stamp: int = int(battle.server_ms) if battle.server_ms > 0 else int(Time.get_unix_time_from_system() * 1000)
 	_send_chat_packet(battle.CHAT_SCENE, name, text, "", 0, stamp)
 	return true
-
 
 
 func send_battle_chat(text: String, channel: int, honor: bool = false) -> bool:
@@ -832,8 +793,6 @@ func send_battle_chat(text: String, channel: int, honor: bool = false) -> bool:
 	return true
 
 
-
-
 func send_pair_chat(text: String) -> bool:
 	text = text.strip_edges()
 	if text.is_empty() or pair_scene.is_empty() or battle.active or state not in ["lobby", "hall", "room"]:
@@ -846,17 +805,15 @@ func send_pair_chat(text: String) -> bool:
 	return true
 
 
-func _send_chat_packet(channel: int, sender: String, text: String, receiver: String, receiver_oid: int, stamp: int, extra: Dictionary = {}) -> void :
+func _send_chat_packet(channel: int, sender: String, text: String, receiver: String, receiver_oid: int, stamp: int, extra: Dictionary = {}) -> void:
 	var sex: int = int(character.get("sexes", 0))
-	_send("ChatMessage.ChatMessage", {"m_contents": {"channel": channel, "senderVipLvl": 0, 
-		"senderGmLv": int(character.get("gm_level", 0)), "receiverVipLvl": 0, "senderOid": account_oid, 
-		"senderUuid": char_uuid, "sender": sender, "senderGid": account_oid, 
-		"receiverOid": receiver_oid, "receiverUuid": "", "receiver": receiver, "content": text.replace("<", "&lt;"), 
-		"paramVec": "{\"sex\":%d}" % sex if extra.is_empty() else JSON.stringify({"sex": sex}.merged(extra))}, 
-		"m_recvClientTime": {"lowpart": stamp & 4294967295, "hipart": stamp >> 32}, 
+	_send("ChatMessage.ChatMessage", {"m_contents": {"channel": channel, "senderVipLvl": 0,
+		"senderGmLv": int(character.get("gm_level", 0)), "receiverVipLvl": 0, "senderOid": account_oid,
+		"senderUuid": char_uuid, "sender": sender, "senderGid": account_oid,
+		"receiverOid": receiver_oid, "receiverUuid": "", "receiver": receiver, "content": text.replace("<", "&lt;"),
+		"paramVec": "{\"sex\":%d}" % sex if extra.is_empty() else JSON.stringify({"sex": sex}.merged(extra))},
+		"m_recvClientTime": {"lowpart": stamp & 4294967295, "hipart": stamp >> 32},
 		"m_recvChatTime": {"lowpart": 0, "hipart": 0}})
-
-
 
 
 func send_chat(text: String, channel: int = 2, extra: Dictionary = {}, world: bool = false) -> bool:
@@ -928,8 +885,6 @@ func chat_wait(channel: int) -> float:
 	return maxf(0.0, wait)
 
 
-
-
 func send_chat_channel(text: String, channel: int, extra: Dictionary = {}) -> bool:
 	text = text.strip_edges()
 	if text.is_empty() or battle.active or state not in ["lobby", "hall", "room"] or channel not in [4, 128, 256]:
@@ -959,9 +914,6 @@ func send_chat_channel(text: String, channel: int, extra: Dictionary = {}) -> bo
 	return true
 
 
-
-
-
 func equip_chat_frame(id: String) -> bool:
 	var frame: String = "none" if id == "reset" else id
 	if not (battle.active or state in ["lobby", "hall", "room"]) or RegEx.create_from_string("^[a-z0-9_]{1,40}$").search(frame) == null:
@@ -969,9 +921,6 @@ func equip_chat_frame(id: String) -> bool:
 	var who: String = str(character.get("name", account.get("name", "")))
 	_send_chat_packet(2, who, "[equip-frame:%s]" % frame, "", 0, int(Time.get_unix_time_from_system() * 1000))
 	return true
-
-
-
 
 
 const CHAT_GLOBAL: int = 2048
@@ -1027,12 +976,11 @@ func in_chat_team() -> bool:
 	return guild_self_team != 0 if uuid.is_empty() else int(guild_members[uuid].get("nTeamId", 0)) != 0
 
 
-func chat_note(text: String, color: Color = Color("ffd700")) -> void :
+func chat_note(text: String, color: Color = Color("ffd700")) -> void:
 	_chat_line({"head": "", "name": "", "name_color": Color.WHITE, "text": text, "color": color, "tab": ""})
 
 
-
-func _room_note(type: int, value: Dictionary) -> void :
+func _room_note(type: int, value: Dictionary) -> void:
 	if room_state.room.is_empty():
 		return
 	var id: int = 0
@@ -1054,8 +1002,7 @@ func _room_note(type: int, value: Dictionary) -> void :
 	_chat_line({"head": "", "name": name, "name_color": Color("ff3333"), "text": text, "color": Color.WHITE, "tab": "room"})
 
 
-
-func _gift_note(value: Dictionary) -> void :
+func _gift_note(value: Dictionary) -> void:
 	var giver: int = int(str(value.get("m_nCharUuid", "")).to_int())
 	var name: String = str(room_state.members.get(giver, {}).get("data", {}).get("charData", {}).get("szName", ""))
 	var item: String = ""
@@ -1067,9 +1014,7 @@ func _gift_note(value: Dictionary) -> void :
 	_chat_line({"head": "", "name": name, "name_color": Color("ff0000"), "text": "đã sử dụng %s  đối với %s" % [item, str(value.get("m_targetName", ""))], "color": Color.WHITE, "tab": "room"})
 
 
-
-
-func _room_char_change(value: Dictionary) -> void :
+func _room_char_change(value: Dictionary) -> void:
 	var player: Dictionary = value.get("m_charData", {})
 	var other: Dictionary = value.get("m_otherData", {})
 	var id: int = int(player.get("nAcctId", 0))
@@ -1079,10 +1024,6 @@ func _room_char_change(value: Dictionary) -> void :
 	brief["charData"] = player
 	brief["otherData"] = other
 	room_state.brief(brief)
-
-
-
-
 
 
 func _room_observer(type: int, value: Dictionary) -> bool:
@@ -1131,13 +1072,13 @@ func _room_observer(type: int, value: Dictionary) -> bool:
 	return false
 
 
-func _room_observer_note(brief: Dictionary, text: String) -> void :
+func _room_observer_note(brief: Dictionary, text: String) -> void:
 	var name: String = str(brief.get("charData", {}).get("szName", ""))
 	if int(brief.get("charData", {}).get("nAcctId", 0)) == account_oid or name.is_empty():
 		return
 	_chat_line({"head": "", "name": name, "name_color": Color("ff3333"), "text": text, "color": Color.WHITE, "tab": "room"})
 
-func _chat_line(line: Dictionary) -> void :
+func _chat_line(line: Dictionary) -> void:
 	line["seq"] = chat_rev + 1
 	chat_log.append(line)
 	if chat_log.size() > CHAT_KEEP:
@@ -1145,7 +1086,7 @@ func _chat_line(line: Dictionary) -> void :
 	chat_rev += 1
 
 
-func _receive_chat(message: Dictionary) -> void :
+func _receive_chat(message: Dictionary) -> void:
 	var contents: Dictionary = message.get("m_contents", {})
 	var channel: int = int(contents.get("channel", 0))
 	var text: String = BattleState.chat_text(str(contents.get("content", "")))
@@ -1159,20 +1100,19 @@ func _receive_chat(message: Dictionary) -> void :
 	var vip: int = int(contents.get("receiverVipLvl" if outgoing else "senderVipLvl", 0)) % 100
 
 
-
 	var in_room: bool = false
 	var label: String = "Phòng" if in_room else str(CHAT_LABELS[channel])
 	if channel == 1 and not outgoing:
 		_whisper = {"name": str(contents.get("sender", "")), "oid": sender}
 		whisper_to = _whisper.duplicate()
-	_chat_line({"head": "[" + label + "]" + ("Nói với " if outgoing else ""), "name": str(contents.get("receiver" if outgoing else "sender", "")), 
-		"name_color": Color("#" + BattleState.CHAT_VIP_COLOR[mini(vip, BattleState.CHAT_VIP_COLOR.size()) - 1]) if vip > 0 else Color("6b93ee"), 
-		"text": ": " + text, "color": Color("#" + str(CHAT_TINTS.get(channel, "e8e8e8"))), 
+	_chat_line({"head": "[" + label + "]" + ("Nói với " if outgoing else ""), "name": str(contents.get("receiver" if outgoing else "sender", "")),
+		"name_color": Color("#" + BattleState.CHAT_VIP_COLOR[mini(vip, BattleState.CHAT_VIP_COLOR.size()) - 1]) if vip > 0 else Color("6b93ee"),
+		"text": ": " + text, "color": Color("#" + str(CHAT_TINTS.get(channel, "e8e8e8"))),
 		"tab": "room" if in_room else str(CHAT_TABS.get(channel, "all"))})
 
 	chat_log[-1].merge({"channel": channel, "oid": sender, "raw": str(contents.get("content", "")), "gm": int(contents.get("senderGmLv", 0))})
 
-	chat_log[-1].merge({"uuid": str(contents.get("receiverUuid" if outgoing else "senderUuid", "")), 
+	chat_log[-1].merge({"uuid": str(contents.get("receiverUuid" if outgoing else "senderUuid", "")),
 		"who_oid": int(contents.get("receiverOid", 0)) if outgoing else sender})
 
 	var media: Dictionary = preload("res://ui/chat_media.gd").from_wire(str(contents.get("paramVec", "")), text)
@@ -1196,16 +1136,14 @@ func _receive_chat(message: Dictionary) -> void :
 		preload("res://ui/red_envelope.gd").heard()
 
 
-func _receive_tea_chat(contents: Dictionary, text: String) -> void :
+func _receive_tea_chat(contents: Dictionary, text: String) -> void:
 	var sender: int = int(contents.get("senderOid", 0))
-	tea_log.append({"oid": sender, "uuid": str(contents.get("senderUuid", "")), "name": str(contents.get("sender", "")), 
-		"text": text, "raw": str(contents.get("content", "")), "vip": int(contents.get("senderVipLvl", 0)) % 100, 
+	tea_log.append({"oid": sender, "uuid": str(contents.get("senderUuid", "")), "name": str(contents.get("sender", "")),
+		"text": text, "raw": str(contents.get("content", "")), "vip": int(contents.get("senderVipLvl", 0)) % 100,
 		"gm": int(contents.get("senderGmLv", 0)), "own": sender == account_oid})
 	if tea_log.size() > TEA_LOG_MAX:
 		tea_log = tea_log.slice(tea_log.size() - TEA_LOG_MAX)
 	tea_rev += 1
-
-
 
 
 func send_tea_chat(text: String) -> String:
@@ -1222,16 +1160,9 @@ func send_tea_chat(text: String) -> String:
 	_send_chat_packet(CHAT_TEA, who, text, "", 0, int(Time.get_unix_time_from_system() * 1000))
 	return ""
 
-func clear_tea_log() -> void :
+func clear_tea_log() -> void:
 	tea_log = []
 	tea_rev += 1
-
-
-
-
-
-
-
 
 
 const BUY_LIFE_77: String = "Lượt hồi sinh miễn phí còn lại: %d"
@@ -1239,7 +1170,7 @@ const BUY_LIFE_283: String = "(Cần %d Bạc)"
 const BUY_LIFE_284: String = "(Cần %d Xu)"
 const BUY_LIFE_285: String = "Hết lượt hồi sinh"
 const BUY_LIFE_289: String = "Xu không đủ"
-func _receive_buy_life(body: PackedByteArray) -> void :
+func _receive_buy_life(body: PackedByteArray) -> void:
 	if body.size() < 12 or not (battle.active and not battle.ended):
 		return
 	var free: int = body.decode_s32(0)
@@ -1268,9 +1199,8 @@ func _receive_buy_life(body: PackedByteArray) -> void :
 
 
 func buy_life_shown() -> bool:
-	return buy_life.has("tip") and battle.active and not battle.ended and int(buy_life.scene) == battle.scene_id\
+	return buy_life.has("tip") and battle.active and not battle.ended and int(buy_life.scene) == battle.scene_id \
 	and int(buy_life.spawns) == battle.self_spawns
-
 
 
 func request_buy_life(coin_type: int) -> bool:
@@ -1284,17 +1214,16 @@ func ask_buy_life() -> bool:
 	return int(character.get("setting_flag", 0)) & 1 == 0
 
 
-
 func set_ask_buy_life(ask: bool) -> bool:
 	if _role != "gate" or _phase != "world" or state != "battle" or not character.has("setting_flag"):
 		return false
 	var flags: int = int(character["setting_flag"])
-	character["setting_flag"] = (flags & ~ 1 if ask else flags | 1) & 4294967295
+	character["setting_flag"] = (flags & ~1 if ask else flags | 1) & 4294967295
 	_send("CharMessage.RequestChangeSetting", {"m_setting": int(character["setting_flag"])})
 	changed.emit()
 	return true
 
-func send_signal(signal_type: int, pos: Vector2) -> void :
+func send_signal(signal_type: int, pos: Vector2) -> void:
 	if not (battle.active and battle.started and not battle.ended):
 		return
 	if battle.look:
@@ -1307,7 +1236,6 @@ func send_signal(signal_type: int, pos: Vector2) -> void :
 	body.encode_s16(6, clampi(int(pos.y), 0, 32767))
 	body[8] = signal_type
 	_send_raw(511, body)
-
 
 
 func request_spray() -> bool:
@@ -1324,7 +1252,7 @@ func request_spray() -> bool:
 	return true
 
 
-func request_surrender() -> void :
+func request_surrender() -> void:
 	if not (battle.active and battle.started and not battle.ended):
 		return
 	var body: PackedByteArray = PackedByteArray()
@@ -1333,7 +1261,7 @@ func request_surrender() -> void :
 	_send_raw(512, body)
 
 
-func vote_surrender(agree: bool) -> void :
+func vote_surrender(agree: bool) -> void:
 	if battle.vote.is_empty() or battle.ended:
 		return
 	var body: PackedByteArray = PackedByteArray()
@@ -1343,17 +1271,17 @@ func vote_surrender(agree: bool) -> void :
 	_send_raw(513, body)
 	battle.vote["voted"] = true
 
-func _on_bytes(data: PackedByteArray) -> void :
+func _on_bytes(data: PackedByteArray) -> void:
 	var stream: Frames = _frames
 	var result: Dictionary = stream.feed(data)
 	if not result["ok"]:
-
+		var why: String = str(result.get("reason", "unknown"))
+		push_warning("[Frames] feed failed on role=%s phase=%s: %s" % [_role, _phase, why])
 		_pf_drain(stream, false)
 		if _frames == stream and _channel != null:
-			_fail("Dữ liệu kết nối không hợp lệ.", "PROTOCOL")
+			_fail("Dữ liệu kết nối không hợp lệ (%s)." % why, "PROTOCOL")
 		return
 	if _pf_draining:
-
 		for frame in result["frames"]:
 			if _frames != stream or _channel == null:
 				break
@@ -1366,9 +1294,7 @@ func _on_bytes(data: PackedByteArray) -> void :
 	_pf_drain(stream, true)
 
 
-
-
-func _pf_poll() -> void :
+func _pf_poll() -> void:
 	_pf_start = Time.get_ticks_usec()
 	_pf_poll_at = Time.get_ticks_msec()
 	_pf_count = 0
@@ -1379,9 +1305,8 @@ func _pf_poll() -> void :
 	_pf_start = 0
 
 
-
-func _pf_drain(stream: Frames, budget: bool) -> void :
-	var limit: bool = budget and _pf_start > 0 and not bg_hidden and state == "battle" and battle.active and battle.started\
+func _pf_drain(stream: Frames, budget: bool) -> void:
+	var limit: bool = budget and _pf_start > 0 and not bg_hidden and state == "battle" and battle.active and battle.started \
 	and not battle.ended and _pf_queue.size() - _pf_head <= PF_BACKLOG
 	_pf_draining = true
 	while _pf_head < _pf_queue.size():
@@ -1399,10 +1324,7 @@ func _pf_drain(stream: Frames, budget: bool) -> void :
 		_pf_head = 0
 
 
-
-
-
-func _pf_flush() -> void :
+func _pf_flush() -> void:
 	if _channel != null:
 		_pf_start = 0
 		_channel.poll()
@@ -1413,7 +1335,7 @@ func _pf_decode(frame: PackedByteArray) -> Dictionary:
 	return packet if not packet.is_empty() else _decoder.decode_frame(frame)
 
 
-func _receive_voice(body: PackedByteArray) -> void :
+func _receive_voice(body: PackedByteArray) -> void:
 	if body.size() < 5:
 		return
 	var op: int = body[0]
@@ -1433,7 +1355,7 @@ func _receive_voice(body: PackedByteArray) -> void :
 	voice_notice.emit(op, parts[0], parts[1])
 
 
-func _receive_expedition(body: PackedByteArray) -> void :
+func _receive_expedition(body: PackedByteArray) -> void:
 	if body.size() < 48:
 		return
 	var times: Array = []
@@ -1451,7 +1373,6 @@ func _receive_expedition(body: PackedByteArray) -> void :
 
 func expedition_now() -> int:
 	return int(Time.get_unix_time_from_system()) + int(expedition.get("offset", 0))
-
 
 
 func expedition_send(type: int, group: int, tanks: Array = []) -> bool:
@@ -1474,10 +1395,6 @@ static func _gb_utf(s: StreamPeerBuffer) -> Variant:
 	if s.get_available_bytes() < n:
 		return null
 	return s.get_utf8_string(n) if n > 0 else ""
-
-
-
-
 
 
 static func parse_guild_boss(body: PackedByteArray) -> Dictionary:
@@ -1504,11 +1421,11 @@ static func parse_guild_boss(body: PackedByteArray) -> Dictionary:
 			if uid == null or name == null or s.get_available_bytes() < 8:
 				return {}
 			rows.append({"uid": uid, "name": name, "dmg": s.get_32(), "close_at": s.get_u32()})
-		rows.sort_custom( func(a: Dictionary, b: Dictionary) -> bool: return int(a.dmg) > int(b.dmg))
+		rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.dmg) > int(b.dmg))
 		flash[id] = {"dead_time": dead, "open_at": opened, "round": round_id, "lucky": lucky, "rows": rows}
 	if s.get_available_bytes() < 17 or s.get_u32() != 1:
 		return {"live": false}
-	var info: Dictionary = {"live": true, "now": s.get_u32(), "role": s.get_u8(), "entries": s.get_u16(), "entries_max": s.get_u16(), 
+	var info: Dictionary = {"live": true, "now": s.get_u32(), "role": s.get_u8(), "entries": s.get_u16(), "entries_max": s.get_u16(),
 		"cooldown": s.get_u32()}
 	var guild_name: Variant = _gb_utf(s)
 	if guild_name == null or s.get_available_bytes() < 2:
@@ -1523,7 +1440,7 @@ static func parse_guild_boss(body: PackedByteArray) -> Dictionary:
 		var desc: Variant = _gb_utf(s)
 		if name == null or desc == null or s.get_available_bytes() < 37:
 			return {}
-		boss.merge({"name": name, "desc": desc, "max_hp": s.get_u32(), "hp": s.get_u32(), "status": s.get_u8(), "close_at": s.get_u32(), 
+		boss.merge({"name": name, "desc": desc, "max_hp": s.get_u32(), "hp": s.get_u32(), "status": s.get_u8(), "close_at": s.get_u32(),
 			"summons": s.get_u8(), "tank_ok": s.get_u8() == 1})
 		var need_a: Array = [s.get_u16(), s.get_u16()]
 		var need_b: Array = [s.get_u16(), s.get_u16()]
@@ -1538,7 +1455,7 @@ static func parse_guild_boss(body: PackedByteArray) -> Dictionary:
 	return info
 
 
-func _receive_guild_boss(type: int, body: PackedByteArray) -> void :
+func _receive_guild_boss(type: int, body: PackedByteArray) -> void:
 	var s: StreamPeerBuffer = StreamPeerBuffer.new()
 	s.data_array = body
 	s.big_endian = false
@@ -1584,20 +1501,20 @@ func guild_boss_send(type: int, boss: int) -> bool:
 	return true
 
 
-func _honor_list(value: Dictionary) -> void :
+func _honor_list(value: Dictionary) -> void:
 	var rows: Array = value.get("m_honorList", [])
 	var op: int = int(value.get("m_nOpType", 1))
 	if op != 0 and op != 2:
 		honors = rows.duplicate()
 		return
-	var ids: Array = rows.map( func(row: Variant) -> int: return int((row as Dictionary).get("nHonorId", 0)) if row is Dictionary else 0)
-	honors = honors.filter( func(row: Variant) -> bool: return not (row is Dictionary and ids.has(int(row.get("nHonorId", 0)))))
+	var ids: Array = rows.map(func(row: Variant) -> int: return int((row as Dictionary).get("nHonorId", 0)) if row is Dictionary else 0)
+	honors = honors.filter(func(row: Variant) -> bool: return not (row is Dictionary and ids.has(int(row.get("nHonorId", 0)))))
 	if op == 0:
 		honors.append_array(rows)
 		if not ids.is_empty():
 			honor_added.emit(ids)
 
-func _handle_frame(frame: PackedByteArray) -> void :
+func _handle_frame(frame: PackedByteArray) -> void:
 	var type: int = frame.decode_s16(2)
 	_idle = 0.0
 
@@ -1610,9 +1527,9 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		_deadline = 0.0
 		_wsd_old = false
 		if _role == "login":
-			_send("AuthMessage.RequestAuthLogin", {"m_microclient": 0, 
-				"m_name": str(account["username"]), "m_passwd": _token, "m_adult": "1", 
-				"m_time": "", "m_platform": "", "m_channel": "", "m_token": "", 
+			_send("AuthMessage.RequestAuthLogin", {"m_microclient": 0,
+				"m_name": str(account["username"]), "m_passwd": _token, "m_adult": "1",
+				"m_time": "", "m_platform": "", "m_channel": "", "m_token": "",
 				"m_passport": "", "m_clientSid": 299001})
 			_token = ""
 		else:
@@ -1638,14 +1555,12 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		_receive_bonfire(type, frame.slice(8))
 		return
 	if type == 1107:
-
 		if frame.size() >= 12:
 			rolled.emit(int(frame.decode_u32(8)))
 		return
 	if type in [4223, 1515, 4250, 4251] and _luck_raw(type, frame):
 		return
 	if type == 1157:
-
 		var rows: Variant = SafeJson.parse(frame.slice(8).get_string_from_utf8())
 		if rows is Array:
 			tank_rents = []
@@ -1657,19 +1572,16 @@ func _handle_frame(frame: PackedByteArray) -> void :
 			changed.emit()
 		return
 	if type == 1041 or type == 1042:
-
 		bought_kind = int(frame.decode_s32(8)) if type == 1041 and frame.size() >= 12 else 0
 		bought.emit(type == 1041, int(frame.decode_u32(12)) if type == 1041 and frame.size() >= 16 else 0)
 		return
 	if type == 1056:
-
 		var size: int = int(frame.decode_u16(8)) if frame.size() >= 10 else 0
 		battle_helper = frame.slice(10, 10 + size).get_string_from_utf8() if size > 0 and frame.size() >= 10 + size else ""
 		bag_rev += 1
 		changed.emit()
 		return
 	if type == 1950:
-
 		var body: PackedByteArray = frame.slice(8)
 		var count: int = int(body.decode_u16(0)) if body.size() >= 2 else 0
 		for i in range(count):
@@ -1681,17 +1593,14 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		changed.emit()
 		return
 	if type == 1952 or type == 1953:
-
 		if _receive_world_boss(type, frame.slice(8)):
 			changed.emit()
 		return
 	if type in [1300, 1303, 1304, 1516]:
-
 		if _receive_pve(type, frame.slice(8)):
 			changed.emit()
 		return
 	if type == 1305:
-
 		if _receive_pve_sweep(frame.slice(8)):
 			changed.emit()
 		return
@@ -1704,7 +1613,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		changed.emit()
 		return
 	if type in [1413, 1414, 1415, 1416, 1417, 1838]:
-
 		_receive_challenge(type, frame.slice(8))
 		return
 	if type in [81, 1045, 1049, 1400]:
@@ -1713,16 +1621,12 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		changed.emit()
 		return
 	if type in [1350, 1351, 1832]:
-
-
 		if _receive_guild_skill(type, frame.slice(8)):
 			changed.emit()
 		else:
 			_ignore_packet(type)
 		return
 	if type in [1801, 1802, 1803]:
-
-
 		var size: int = int(frame.decode_u16(8)) if frame.size() >= 10 else 0
 		var uuid: String = frame.slice(10, 10 + size).get_string_from_utf8() if type == 1802 and size > 0 and frame.size() >= 10 + size else ""
 		if type != 1802 or uuid == guild_self_uuid():
@@ -1738,8 +1642,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		changed.emit()
 		return
 	if type == 1027:
-
-
 		var thew_body: PackedByteArray = frame.slice(8)
 		if not character.is_empty():
 			if thew_body.size() >= 12:
@@ -1751,7 +1653,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		changed.emit()
 		return
 	if type == 1962:
-
 		var balls: PackedByteArray = frame.slice(8)
 		fire_ball_tanks = []
 		for i in range(int(balls.decode_u16(0)) if balls.size() >= 2 else 0):
@@ -1761,19 +1662,13 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		changed.emit()
 		return
 	if type in PAIR_RAW:
-
-
 		_receive_pair(type, frame.slice(8))
 		changed.emit()
 		return
 	if type == 1590:
-
-
 		auto_bullet()
 		return
 	if type == 1512:
-
-
 		if frame.size() >= 12:
 			impeach_result.emit(int(frame.decode_u32(8)))
 		return
@@ -1781,9 +1676,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		_create_reply(type, frame)
 		return
 	if type == 1823:
-
-
-
 		if _role == "gate" and not guild.is_empty():
 			if state == "battle":
 				guild_tip_due = true
@@ -1858,17 +1750,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 			_fail("Không vào được thế giới game.", str(value["m_reason"]))
 		1014:
 			characters = value["m_list"]
-			var wanted: String = str(account.get("name", ""))
-			if wanted.is_empty():
-				wanted = str(account.get("username", ""))
-			for candidate in characters:
-				if candidate["m_basic"]["name"] == wanted:
-					_pending_character = candidate["m_charUuid"]
-					character = candidate["m_basic"].duplicate()
-					break
-			if _pending_character.is_empty() and characters.size() == 1:
-				_pending_character = characters[0]["m_charUuid"]
-				character = characters[0]["m_basic"].duplicate()
 			if _rc_until > 0 and not _rc_uuid.is_empty():
 				for candidate in characters:
 					if str(candidate["m_charUuid"]) == _rc_uuid:
@@ -1896,10 +1777,8 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		1039:
 			currency = value["m_currency"].duplicate()
 		1031:
-
 			first_charge = int(value.get("m_nChargeCount", 0))
 		1033:
-
 			pwd_has = int(value.get("m_bHasPwd", 0)) == 1
 			pwd_ticket = int(value.get("m_nDelPwdTicket", 0))
 			if not pwd_has:
@@ -1910,7 +1789,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 				if left > 0:
 					pwd_notice.emit(left)
 		1034:
-
 			var op: int = int(value.get("m_nOpType", 0))
 			var ok: bool = int(value.get("m_bResult", 0)) == 1
 			if ok and op == 1:
@@ -1921,21 +1799,17 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		1035:
 			pwd_check_asked.emit()
 		1158, 1159:
-
-			hire_presented.emit(str(value.get("m_strPresentName", "")) if type == 1158 else "", int(value.get("m_nTankId", 0)), 
+			hire_presented.emit(str(value.get("m_strPresentName", "")) if type == 1158 else "", int(value.get("m_nTankId", 0)),
 				int(value.get("m_nTankLevel", 0)), int(value.get("m_nHireTime", 0)))
 		1407:
-
 			mystic_tank = int(value.get("m_tankId", 0))
 			mystic_end = int(value.get("m_recommendEndTime", 0))
 		1036:
-
 			character["setting_flag"] = int(value.get("m_setting", 0))
 		1023:
 			character["avatarId"] = value["m_avatarId"]
 			bag_rev += 1
 		1150:
-
 			if int(value.get("m_notifyType", 0)) == 1:
 				tanks.clear()
 			for tank: Dictionary in value.get("m_tankVec", []):
@@ -1946,13 +1820,11 @@ func _handle_frame(frame: PackedByteArray) -> void :
 					if tank is Dictionary:
 						tank_achieved.emit(tank)
 		1163:
-
 			for chip: Dictionary in value.get("m_vecChip", []):
 				skin_chips[int(chip.get("m_nSkinId", 0))] = int(chip.get("m_nSchedule", 0))
 			skin_chip_rev += 1
 			_auto_check_chip(skin_chips.keys())
 		1164:
-
 			if int(value.get("m_nResult", 0)) == 1:
 				var chip_id: int = int(value.get("m_nSkinId", 0))
 				var chip_old: int = int(skin_chips.get(chip_id, 0))
@@ -1961,10 +1833,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 				_auto_check_chip([chip_id])
 				skin_chip_added.emit(chip_id, int(skin_chips[chip_id]) - chip_old)
 		1165:
-
-
-
-
 			if int(value.get("m_nResult", 0)) != 1:
 				_chip_asked.erase(int(value.get("m_nSkinId", 0)))
 			elif Time.get_ticks_msec() - _tank_up_msec < TANK_UP_SKIN_MS:
@@ -1972,7 +1840,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		1100:
 			_receive_items(value)
 		1101:
-
 			var swap_cont: int = int(value.get("m_contType", 0))
 			var slot_a: int = int(value.get("m_slotA", -1))
 			var slot_b: int = int(value.get("m_slotB", -1))
@@ -1983,7 +1850,7 @@ func _handle_frame(frame: PackedByteArray) -> void :
 						item["m_slotNo"] = slot_b
 					elif at_slot == slot_b:
 						item["m_slotNo"] = slot_a
-				bags[swap_cont].sort_custom( func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("m_slotNo", 0)) < int(b.get("m_slotNo", 0)))
+				bags[swap_cont].sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("m_slotNo", 0)) < int(b.get("m_slotNo", 0)))
 				bag_rev += 1
 			item_swapped.emit(swap_cont, slot_a, slot_b)
 		1102:
@@ -1997,7 +1864,7 @@ func _handle_frame(frame: PackedByteArray) -> void :
 			var gone_ids: Array = value.get("m_itemUuidVec", [])
 			var cont: int = int(value.get("m_contType", 0))
 			if bags.has(cont):
-				bags[cont] = bags[cont].filter( func(item: Dictionary) -> bool:
+				bags[cont] = bags[cont].filter(func(item: Dictionary) -> bool:
 					return not gone.has(int(item.get("m_slotNo", -1))) and not gone_ids.has(str(item.get("m_itemUuid", ""))))
 			bag_rev += 1
 		1115:
@@ -2014,11 +1881,9 @@ func _handle_frame(frame: PackedByteArray) -> void :
 			character["grocery_add"] = int(value.get("m_nAdd", 0))
 			bag_rev += 1
 		3216:
-
 			if str(value.get("m_szUuid", "")) == char_uuid and not char_uuid.is_empty():
 				_set_technologies(value.get("m_technoVec", []), int(value.get("m_eloUpType", 1)) == 0)
 		85:
-
 			if int(value.get("m_bType", 0)) == 8:
 				var section_vec: Array = technologies.duplicate()
 				if section_vec.size() > 10:
@@ -2075,8 +1940,8 @@ func _handle_frame(frame: PackedByteArray) -> void :
 			award_op = int(value.get("m_opType", 0))
 			award_ext = int(value.get("m_nExtInfo", 0))
 
-			awarded.emit({"coins": [int(info.get("m_cash", 0)), int(info.get("m_gift", 0)), int(info.get("m_golden", 0))], 
-				"exp": int(info.get("m_exp", 0)), "items": got, "base_items": base_items, 
+			awarded.emit({"coins": [int(info.get("m_cash", 0)), int(info.get("m_gift", 0)), int(info.get("m_golden", 0))],
+				"exp": int(info.get("m_exp", 0)), "items": got, "base_items": base_items,
 				"glory": int(info.get("m_glory", 0)), "fizz": int(info.get("m_fizz", 0)), "tanks": info.get("m_tankVec", [])})
 		1018:
 			prize_result.emit(int(value.get("m_awardId", 0)), int(value.get("m_isOk", 1)) == 0)
@@ -2109,8 +1974,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 				_tank_up_msec = Time.get_ticks_msec()
 			tank_changed.emit(updated_id, int(value.get("m_opType", 0)))
 		1174:
-
-
 			if int(value.get("m_valType", -1)) == 0:
 				var prof_tplt: int = int(value.get("m_tankId", 0))
 				var prof_new: int = maxi(0, int(value.get("m_battleVal", 0)))
@@ -2120,7 +1983,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 						prof_tank["m_proficiencyVal"] = prof_new
 						tank_changed.emit(str(prof_uuid), -1)
 		1160:
-
 			var haloed: String = str(value.get("m_sTankUUID", ""))
 			var worked: bool = int(value.get("m_bSuccess", 0)) != 0 and tanks.has(haloed)
 			if worked:
@@ -2168,8 +2030,6 @@ func _handle_frame(frame: PackedByteArray) -> void :
 		1003:
 			ping_count += 1
 			if _ping_sent > 0:
-
-
 				latency_ms = (_pf_pong_at if _pf_pong_at >= _ping_sent else Time.get_ticks_msec()) - _ping_sent
 				_ping_sent = 0
 			_pf_pong_at = 0
@@ -2177,8 +2037,7 @@ func _handle_frame(frame: PackedByteArray) -> void :
 	changed.emit()
 
 
-
-func _receive_items(value: Dictionary) -> void :
+func _receive_items(value: Dictionary) -> void:
 	var cont: int = int(value.get("m_contType", 0))
 	var list: Array = value.get("m_itemVec", [])
 	var sku1_new: int = 0
@@ -2192,7 +2051,7 @@ func _receive_items(value: Dictionary) -> void :
 			_put_item(cont, item)
 	elif int(value.get("m_notifyType", 0)) == 1 or cont in [2, 3, 10] or not bags.has(cont):
 		bags[cont] = list.duplicate()
-		bags[cont].sort_custom( func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("m_slotNo", 0)) < int(b.get("m_slotNo", 0)))
+		bags[cont].sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("m_slotNo", 0)) < int(b.get("m_slotNo", 0)))
 	else:
 		for item: Dictionary in list:
 			_put_item(cont, item)
@@ -2209,7 +2068,7 @@ func _receive_items(value: Dictionary) -> void :
 	if cont == 6 and sku1_new > 0:
 		_skin_new(sku1_new, false)
 
-func _put_item(cont: int, item: Dictionary) -> void :
+func _put_item(cont: int, item: Dictionary) -> void:
 	if item.is_empty():
 		return
 	var list: Array = bags.get(cont, [])
@@ -2223,7 +2082,7 @@ func _put_item(cont: int, item: Dictionary) -> void :
 		list[at] = item
 	else:
 		list.append(item)
-		list.sort_custom( func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("m_slotNo", 0)) < int(b.get("m_slotNo", 0)))
+		list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("m_slotNo", 0)) < int(b.get("m_slotNo", 0)))
 	bags[cont] = list
 
 
@@ -2234,8 +2093,7 @@ func bag_item(cont: int, slot: int) -> Dictionary:
 	return {}
 
 
-
-func request_bags() -> void :
+func request_bags() -> void:
 	if _role == "gate" and _phase == "world" and state in ["lobby", "hall", "room"]:
 		_bag_asked = Time.get_ticks_msec() / 1000.0
 		_bag_tries += 1
@@ -2245,17 +2103,16 @@ func _bag_ready(cont: int, slot: int) -> bool:
 	return state in ["lobby", "hall", "room"] and (slot < 0 or not bag_item(cont, slot).is_empty())
 
 
-
 func use_item(cont: int, slot: int, count: int = 1, target: String = "") -> bool:
 	if not _bag_ready(cont, slot) or (slot < 0 and cont != 7):
 		return false
 	_send("ItemMessage.RequestUseItem", {"m_contType": cont, "m_iSlotNo": slot, "m_targetUuid": target, "m_iCount": maxi(count, 1), "m_bAuto": 0})
-	if cont == 7:
-		character["decorateId"] = int(bag_item(cont, slot).get("m_templateId", 0)) if slot >= 0 else 0
+	if cont == 4 or cont == 7:
+		var field: String = "avatarId" if cont == 4 else "decorateId"
+		character[field] = int(bag_item(cont, slot).get("m_templateId", 0)) if slot >= 0 else 0
 		bag_rev += 1
 		changed.emit()
 	return true
-
 
 
 func sel_award_use(slot: int, count: int, pick: int) -> bool:
@@ -2289,7 +2146,6 @@ func sell_item(cont: int, slot: int) -> bool:
 	return true
 
 
-
 func swap_item(cont: int, origin: int, dest: int, count: int) -> bool:
 	if not (cont in [2, 3]) or origin < 0 or dest < 0 or origin == dest or count < 1 or not _bag_ready(cont, origin):
 		return false
@@ -2303,18 +2159,13 @@ func swap_item(cont: int, origin: int, dest: int, count: int) -> bool:
 	return true
 
 
-
-
-
-func _quest_info(body: PackedByteArray, at: int) -> void :
-
-	quests[body.decode_u32(at)] = [body.decode_u32(at + 4), body.decode_u32(at + 8), body.decode_u32(at + 12), 
+func _quest_info(body: PackedByteArray, at: int) -> void:
+	quests[body.decode_u32(at)] = [body.decode_u32(at + 4), body.decode_u32(at + 8), body.decode_u32(at + 12),
 		body.decode_u32(at + 16), body.decode_u32(at + 20), body.decode_u32(at + 24)]
 
-func _receive_quest(type: int, body: PackedByteArray) -> void :
+func _receive_quest(type: int, body: PackedByteArray) -> void:
 	match type:
 		1250:
-
 			var count: int = int(body.decode_u16(0)) if body.size() >= 2 else 0
 			var kind: int = int(body.decode_s32(2 + count * 28)) if body.size() >= 6 + count * 28 else 1
 			if kind != 2:
@@ -2334,43 +2185,34 @@ func _receive_quest(type: int, body: PackedByteArray) -> void :
 					break
 				quests.erase(int(body.decode_u32(2 + i * 4)))
 		1253:
-
 			pass
 		1254:
 			quest_failed.emit(int(body.decode_u32(0)) if body.size() >= 4 else 0)
 		1306:
-
 			if body.size() >= 28:
 				var stage: int = int(body.decode_u32(0))
 				if stage >= 700 and stage <= 706:
-
 					for other in range(700, 707):
 						stages.erase(other)
 					stages_cleared.erase(706)
 				elif stage >= 1500 and stage <= 1507:
-
 					for other in range(1500, 1508):
 						stages.erase(other)
 						stages_cleared.erase(other)
 				elif stage >= 1600 and stage <= 1611:
-
-
 					for other in range(1600, 1612):
 						stages.erase(other)
 						stages_cleared.erase(other)
 				elif stage >= 1800 and stage <= 1809:
-
-
 					for other in range(1800, 1810):
 						stages.erase(other)
 						stages_cleared.erase(other)
 				elif stage >= 1000 and stage <= 1004:
-
 					for other in range(1000, 1005):
 						stages.erase(other)
 						stages_cleared.erase(other)
-				stages[stage] = {"reward": int(body.decode_u32(4)), "reaped": int(body.decode_u32(8)), 
-					"next": int(body.decode_u32(12)), "flag": int(body.decode_u32(16)), "level": int(body.decode_u32(20)), 
+				stages[stage] = {"reward": int(body.decode_u32(4)), "reaped": int(body.decode_u32(8)),
+					"next": int(body.decode_u32(12)), "flag": int(body.decode_u32(16)), "level": int(body.decode_u32(20)),
 					"value": int(body.decode_u32(24))}
 		1307:
 			if body.size() >= 8:
@@ -2391,7 +2233,6 @@ func _receive_quest(type: int, body: PackedByteArray) -> void :
 					stages.erase(last)
 				stages_cleared[last] = int(body.decode_u32(4)) if body.size() >= 8 else 0
 		1309:
-
 			if body.size() >= 6:
 				var now: Array = []
 				var top: Array = []
@@ -2423,21 +2264,18 @@ func daily_progress() -> Array:
 		out.append("%d/%d" % [mini(cur, top), top])
 	return out
 
-func _receive_event(type: int, body: PackedByteArray) -> void :
+func _receive_event(type: int, body: PackedByteArray) -> void:
 	match type:
 		1400:
-
 			if body.size() >= 28:
-				sign_in = {"flag": int(body.decode_u32(0)), "vip_flag": int(body.decode_u32(4)), "year": int(body.decode_u32(8)), 
-					"month": int(body.decode_u32(12)), "day": int(body.decode_u32(16)), "count": int(body.decode_u32(20)), 
+				sign_in = {"flag": int(body.decode_u32(0)), "vip_flag": int(body.decode_u32(4)), "year": int(body.decode_u32(8)),
+					"month": int(body.decode_u32(12)), "day": int(body.decode_u32(16)), "count": int(body.decode_u32(20)),
 					"stage": int(body.decode_u32(24))}
 		81:
-
 			if body.size() >= 8:
 				character["cashback_times"] = int(body.decode_u32(0))
 				character["cashback_picked"] = int(body.decode_u32(4))
 		1049:
-
 			if body.size() >= 20:
 				character["vipPoints"] = int(body.decode_u32(0))
 				character["vipTime"] = int(body.decode_u32(4))
@@ -2500,7 +2338,6 @@ func quest_open_ui(ui: int) -> bool:
 	return true
 
 
-
 func rand_quest_switch(quest: int) -> bool:
 	if not _crystal_ready() or quest <= 0:
 		return false
@@ -2522,8 +2359,6 @@ func stage_reap(stage: int, show: bool = true) -> bool:
 	return true
 
 
-
-
 func roulette_spin(kind: int, ten: bool) -> bool:
 	if not _crystal_ready() or not kind in [1, 3]:
 		return false
@@ -2543,8 +2378,6 @@ func roulette_list(kind: int) -> bool:
 	body.put_u32(kind)
 	_send_raw(554, body.data_array)
 	return true
-
-
 
 
 func _luck_raw(type: int, frame: PackedByteArray) -> bool:
@@ -2615,7 +2448,7 @@ func bonfire_close() -> bool:
 	_bonfire_subscribed = false
 	return true
 
-func _receive_bonfire(type: int, body: PackedByteArray) -> void :
+func _receive_bonfire(type: int, body: PackedByteArray) -> void:
 	match type:
 		4235:
 			if body.size() < 12:
@@ -2668,13 +2501,11 @@ func luck_spin(ten: bool) -> bool:
 	return true
 
 
-
 func convert_item(convert: int, count: int) -> bool:
 	if not _crystal_ready() or convert <= 0 or count < 1 or count > 9999:
 		return false
-	_send("ItemMessage.RequestConvertItem", {"m_convertVec": [{"m_nConvertId": convert, "m_nConvertCnt": count}], "m_coinVec": []})
+	_send("ItemMessage.RequestConvertItem", {"m_convertVec": [ {"m_nConvertId": convert, "m_nConvertCnt": count}], "m_coinVec": []})
 	return true
-
 
 
 func convert_items(infos: Array, coins: Array) -> bool:
@@ -2700,10 +2531,9 @@ func draw_award(award: int, code: String = "") -> bool:
 	_send("AwardMessage.RequestDrawAward", {"m_awardId": award, "m_validate": code})
 	return true
 
-func _receive_crystal(type: int, body: PackedByteArray) -> void :
+func _receive_crystal(type: int, body: PackedByteArray) -> void:
 	match type:
 		1454:
-
 			var out: Dictionary = {}
 			var count: int = int(body.decode_u16(0)) if body.size() >= 2 else 0
 			for i in range(count):
@@ -2717,7 +2547,6 @@ func _receive_crystal(type: int, body: PackedByteArray) -> void :
 			crystal_schemes = out
 			crystal_loaded = true
 		1455:
-
 			var names: Dictionary = {}
 			var count: int = int(body.decode_u16(0)) if body.size() >= 2 else 0
 			var at: int = 2
@@ -2748,9 +2577,7 @@ func _receive_crystal(type: int, body: PackedByteArray) -> void :
 		crystal_result.emit("make", true)
 
 
-
-
-func _receive_challenge(type: int, body: PackedByteArray) -> void :
+func _receive_challenge(type: int, body: PackedByteArray) -> void:
 	var input: StreamPeerBuffer = StreamPeerBuffer.new()
 	input.big_endian = false
 	input.data_array = body
@@ -2802,7 +2629,7 @@ func _receive_challenge(type: int, body: PackedByteArray) -> void :
 				if name == null or input.get_available_bytes() < 60:
 					break
 				var card: Dictionary = {"oid": oid, "uuid": uuid, "name": name}
-				for key: String in ["avatar", "item", "level", "up_level", "grade", "up_cost", "grade_cost", "tank_level", "tank_id", 
+				for key: String in ["avatar", "item", "level", "up_level", "grade", "up_cost", "grade_cost", "tank_level", "tank_id",
 						"external", "seq_win", "win", "lose", "rank", "atk"]:
 					card[key] = int(input.get_u32())
 				cards.append(card)
@@ -2830,7 +2657,6 @@ func _crystal_ready() -> bool:
 	return _role == "gate" and _phase == "world" and state in ["lobby", "hall", "room"]
 
 
-
 func master_send(type: int, body: PackedByteArray) -> bool:
 	if not _crystal_ready() or type not in MASTER_SEND or (6 + body.size()) % 8 != 0:
 		return false
@@ -2845,7 +2671,6 @@ func crystal_request() -> bool:
 		return false
 	_send_raw(423, PackedByteArray())
 	return true
-
 
 
 func crystal_save(scheme: int, slots: Array) -> bool:
@@ -2873,8 +2698,6 @@ func crystal_rename(scheme: int, name: String) -> bool:
 	return true
 
 
-
-
 func crystal_forge(sell: bool, items: Array) -> bool:
 	if not _crystal_ready() or items.is_empty() or items.size() > 64:
 		return false
@@ -2886,7 +2709,6 @@ func crystal_forge(sell: bool, items: Array) -> bool:
 		body.put_u32(item)
 	_send_raw(426, body.data_array)
 	return true
-
 
 
 func crystal_make(kind: int) -> bool:
@@ -2935,8 +2757,6 @@ func challenge_buy() -> bool:
 		return false
 	_send_raw(574, PackedByteArray())
 	return true
-
-
 
 
 func _helper_ready(slot: int) -> bool:
@@ -3013,7 +2833,7 @@ func helper_battle(uuid: String) -> bool:
 	return true
 
 
-func spend_golden(amount: int) -> void :
+func spend_golden(amount: int) -> void:
 	if amount > 0:
 		currency["m_iGolden"] = maxi(0, int(currency.get("m_iGolden", 0)) - amount)
 		changed.emit()
@@ -3024,7 +2844,6 @@ func expand_bag() -> bool:
 		return false
 	_send("ItemMessage.RequestExpandContainer", {"m_nType": 2})
 	return true
-
 
 
 func use_spray(id: int) -> bool:
@@ -3053,15 +2872,14 @@ func current_tank() -> Dictionary:
 			return tank
 	return {} if tanks.is_empty() else tanks.values()[0]
 
-func choose_character(index: int) -> void :
+func choose_character(index: int) -> void:
 	if state != "characters" or index < 0 or index >= characters.size():
 		return
 	character = characters[index]["m_basic"].duplicate()
 	_pending_character = str(characters[index]["m_charUuid"])
 
 
-
-func _create_reply(type: int, frame: PackedByteArray) -> void :
+func _create_reply(type: int, frame: PackedByteArray) -> void:
 	if type == 1011:
 		characters = []
 		creating = true
@@ -3081,7 +2899,6 @@ func _create_reply(type: int, frame: PackedByteArray) -> void :
 	changed.emit()
 
 
-
 func create_character(typed: String, sex: int) -> bool:
 	if not creating or _create_sent or _role != "gate" or typed.is_empty() or not (sex in [1, 2]):
 		return false
@@ -3098,7 +2915,7 @@ func create_character(typed: String, sex: int) -> bool:
 	changed.emit()
 	return true
 
-func _ignore_packet(type: int) -> void :
+func _ignore_packet(type: int) -> void:
 	if not ignored_layouts.has(type):
 		ignored_layouts[type] = true
 
@@ -3122,7 +2939,6 @@ func _needs_packet(type: int) -> bool:
 
 func _handle_play_packet(type: int, value: Dictionary) -> bool:
 	if type == 1019:
-
 		if int(value.get("m_nChar", 0)) == account_oid:
 			if int(value.get("m_type", 0)) == 1:
 				character["level"] = int(value.get("m_nLevel", 0))
@@ -3132,19 +2948,16 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 			changed.emit()
 		return true
 	if type == 1020:
-
 		if int(value.get("m_type", 0)) == 1:
 			character["exp"] = int(value.get("m_nExp", 0))
 			changed.emit()
 		return true
 	if type == 1836:
-
 		league_url = str(value.get("m_websvc", ""))
 		league_rev += 1
 		changed.emit()
 		return true
 	if type == 1834:
-
 		var code: int = int(value.get("m_result", -1))
 		if code >= 0 and code < LEAGUE_TIPS.size():
 			noticed.emit(str(LEAGUE_TIPS[code]))
@@ -3153,11 +2966,9 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 		changed.emit()
 		return true
 	if type == 1835:
-
 		league_award_result.emit(int(value.get("m_result", -1)), int(value.get("m_awardId", 0)))
 		return true
 	if type == 1821:
-
 		if int(value.get("m_roomType", 0)) != TEAM_ROOM:
 			return false
 		_receive_team_match(value)
@@ -3171,7 +2982,6 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 		changed.emit()
 		return true
 	if type == 1722 and state in ["lobby", "hall", "room"]:
-
 		if _pair_turn(value):
 			changed.emit()
 		return true
@@ -3179,21 +2989,17 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 		_receive_invite(value)
 		return true
 	if type == 1716:
-
 		_receive_char_state(value)
 		return true
 	if type == 1720:
-
 		pair_scene.clear()
 		changed.emit()
 		return true
 	if type == 1711:
-
 		_room_char_change(value)
 		changed.emit()
 		return true
 	if type in [1700, 1701, 1702] and _room_observer(type, value):
-
 		changed.emit()
 		return true
 	if type in [1700, 1701, 1702, 1703, 1704, 1706, 1724, 1727, 1728]:
@@ -3224,7 +3030,6 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 		if type == 1700:
 			_pair_left_at = -100000
 			if int(value.get("m_bType", 0)) in [PVP_ROOM, LADDER_ROOM] and not pair_confirm.is_empty():
-
 				pairing.clear()
 				_pair_close()
 				_quick_end()
@@ -3242,14 +3047,10 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 			status = "Đã về Sảnh PHỤ BẢN."
 			pve_return = maxi(1, pve_map)
 		elif ladder_was and room_state.room.is_empty():
-
-
 			state = "hall"
 			status = "Đấu Trường · Đấu Xếp Hạng"
 			ladder_return = true
 		elif type == 1701 and room_state.room.is_empty():
-
-
 			if not battle.active:
 				_team_disarm()
 				state = "hall"
@@ -3294,14 +3095,10 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 		changed.emit()
 		return true
 	if type == 1744:
-
-
 		if battle.active:
 			battle.tank_ranks[int(value.get("m_nOid", 0))] = int(value.get("m_nRank", 0))
 		return true
 	if type == 1709:
-
-
 		if int(value.m_nTankId) == account_oid:
 			return true
 		if battle.active and not battle.started:
@@ -3310,8 +3107,6 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 			battle.load_rates[int(value.m_nTankId)] = {"loaded": int(value.m_nLoaded), "delay": int(value.m_nDelay)}
 		return true
 	if type == 1743:
-
-
 		if battle.active:
 			for prof_info: Variant in value.get("infoVec", []):
 				if prof_info is Dictionary:
@@ -3327,16 +3122,10 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 				_exit_main = false
 				status = "Chưa rời trận được (mã " + str(value.m_nErrId) + ")."
 			elif pve_result_board():
-
-
 				_exit_held = true
 			elif solo_battle() and battle.ended:
-
-
 				_exit_held = true
 			else:
-
-
 				var main_hall: bool = solo_battle() or _exit_main
 				if _exit_main:
 					room_state.room.clear()
@@ -3347,12 +3136,9 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 				state = "lobby" if main_hall else ("room" if not room_state.room.is_empty() else "hall")
 				status = "Đã về sảnh." if main_hall else "Đã về phòng."
 				if guild_tip_due:
-
 					guild_tip_due = false
 					noticed.emit(GUILD_APPLY_TIP)
 				if battle.look and not main_hall and room_state.room.is_empty():
-
-
 					noticed.emit(LOOK_EXIT)
 
 			world_boss_return = int(value.m_nErrId) == 0 and battle.map_id == 40002 and int(world_boss.get("hp", 0)) > 0
@@ -3387,7 +3173,6 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 		changed.emit()
 		return true
 	if type == 450 or type == 3502:
-
 		if type == 450 and is_black(str(value.get("m_contents", {}).get("senderUuid", ""))):
 			return true
 		if type == 3502 and _renaming and str(value.get("m_szContent", "")).begins_with(RENAME_DONE):
@@ -3413,7 +3198,6 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 		elif type == 450:
 			_receive_chat(value)
 		elif state in ["lobby", "hall", "room"]:
-
 			var tip: String = BattleState.chat_text(str(value.get("m_szContent", "")))
 			var pos: int = int(value.get("m_nPos", 0))
 			if not tip.is_empty() and pos & 1:
@@ -3440,12 +3224,8 @@ func _handle_play_packet(type: int, value: Dictionary) -> bool:
 	return false
 
 
-
-
-
-
 var _attention: Dictionary = {}
-var _attention_loaded: = false
+var _attention_loaded := false
 
 func _receive_friends(type: int, value: Dictionary) -> bool:
 	match type:
@@ -3485,7 +3265,6 @@ func _receive_friends(type: int, value: Dictionary) -> bool:
 				if blacks.has(uuid):
 					blacks[uuid] = brief
 		1902:
-
 			var flag: int = int(value.get("m_type", 0))
 			var uuid: String = str(value.get("m_charUuid", ""))
 			if flag & RELATION_ATTENTION:
@@ -3494,7 +3273,6 @@ func _receive_friends(type: int, value: Dictionary) -> bool:
 			elif flag & RELATION_BLACK:
 				blacks.erase(uuid)
 		1903:
-
 			var flag: int = int(value.get("m_type", 0))
 			var brief: Dictionary = value.get("m_info", {})
 			var uuid: String = str(brief.get("m_charUuid", ""))
@@ -3526,8 +3304,6 @@ func _receive_friends(type: int, value: Dictionary) -> bool:
 		_:
 			return false
 	return true
-
-
 
 
 func _receive_guild(type: int, value: Dictionary) -> bool:
@@ -3566,17 +3342,14 @@ func _receive_guild(type: int, value: Dictionary) -> bool:
 				guild_teams.append(info)
 		1827:
 			var gone: int = int(value.get("m_nTeamId", 0))
-			guild_teams = guild_teams.filter( func(team: Dictionary) -> bool: return int(team.get("nTeamId", 0)) != gone)
+			guild_teams = guild_teams.filter(func(team: Dictionary) -> bool: return int(team.get("nTeamId", 0)) != gone)
 		1830:
-
-			guild_team_invite = {"starter": str(value.get("m_szStarter", "")), "uuid": str(value.get("m_charUuid", "")), 
+			guild_team_invite = {"starter": str(value.get("m_szStarter", "")), "uuid": str(value.get("m_charUuid", "")),
 				"team": int(value.get("m_nTeamId", 0)), "team_name": str(value.get("m_nTeamName", ""))}
 			guild_team_invite_rev += 1
 		1032:
-
 			guild_gift_time = int(value.get("m_nTime", 0))
 		1816:
-
 			guild_applies = value.get("m_charVec", []).duplicate()
 			guild_inviters = {}
 			for invite: Dictionary in value.get("m_inviteVec", []):
@@ -3584,7 +3357,6 @@ func _receive_guild(type: int, value: Dictionary) -> bool:
 			guild_req_join = guild_applies.size()
 			guild_rev += 1
 		1824:
-
 			guild_req_join = maxi(0, int(value.get("m_count", 0)))
 			noticed.emit(GUILD_APPLY_LOGIN.replace("@num1@", str(guild_req_join)))
 			chat_note(GUILD_APPLY_LOGIN.replace("@num1@", str(guild_req_join)))
@@ -3606,7 +3378,7 @@ func guild_self_uuid() -> String:
 			return uuid
 	return ""
 
-func _clear_guild() -> void :
+func _clear_guild() -> void:
 	guild = {}
 	guild_teams = []
 	guild_members.clear()
@@ -3622,8 +3394,6 @@ func _clear_guild() -> void :
 	guild_req_join = 0
 	guild_tip_due = false
 	guild_rev += 1
-
-
 
 
 func _receive_guild_skill(type: int, body: PackedByteArray) -> bool:
@@ -3654,7 +3424,6 @@ func _receive_guild_skill(type: int, body: PackedByteArray) -> bool:
 	return true
 
 
-
 func world_boss_open() -> bool:
 	if _phase != "world":
 		return false
@@ -3674,13 +3443,11 @@ func world_boss_join() -> bool:
 	return true
 
 
-
 func pve_info() -> bool:
 	if _phase != "world" or state not in ["lobby", "hall"]:
 		return false
 	_send("ChapterMessage.RequestSoloPveInfoMessage", {})
 	return true
-
 
 
 func pve_hall(site: int) -> bool:
@@ -3719,7 +3486,6 @@ func pve_create(map: int, kind: int = 4) -> bool:
 	return true
 
 
-
 func pve_join(id: int, map: int, kind: int = 4, password: int = 0) -> bool:
 	if (id <= 0 and map <= 0) or not _pve_room_free():
 		return false
@@ -3749,7 +3515,6 @@ func pve_reset_enter(map: int) -> bool:
 	return true
 
 
-
 static func parse_sweep_awards(body: PackedByteArray) -> Array:
 	if body.size() < 2:
 		return []
@@ -3759,7 +3524,7 @@ static func parse_sweep_awards(body: PackedByteArray) -> Array:
 	for i in range(count):
 		if body.size() < at + 18:
 			return []
-		var run: Dictionary = {"cash": body.decode_s32(at), "gift": body.decode_s32(at + 4), "golden": body.decode_s32(at + 8), 
+		var run: Dictionary = {"cash": body.decode_s32(at), "gift": body.decode_s32(at + 4), "golden": body.decode_s32(at + 8),
 			"glory": body.decode_s32(at + 12), "vecs": [], "tanks": []}
 		var vecs: int = body.decode_u16(at + 16)
 		at += 18
@@ -3800,8 +3565,6 @@ func _receive_pve_sweep(body: PackedByteArray) -> bool:
 	return true
 
 
-
-
 const PVE_RECORD_DAYS: int = 7
 func pve_record(map_id: int, ask: bool = true, now: int = -1) -> Dictionary:
 	var record: Dictionary = pve_records.get(map_id, {})
@@ -3816,8 +3579,6 @@ func pve_record(map_id: int, ask: bool = true, now: int = -1) -> Dictionary:
 		record = {"pass": 0, "use": 0, "names": []}
 		pve_records[map_id] = record
 	return record
-
-
 
 
 func _receive_pve(type: int, body: PackedByteArray) -> bool:
@@ -3872,15 +3633,11 @@ func league_enroll(session: int, team: int) -> bool:
 	return true
 
 
-
 func league_award(award_id: int) -> bool:
 	if _phase != "world" or state not in ["lobby", "hall"] or award_id <= 0:
 		return false
 	_send("LeagueMessage.LeagueRequestAward", {"m_awardId": award_id})
 	return true
-
-
-
 
 
 func _receive_world_boss(type: int, body: PackedByteArray) -> bool:
@@ -3930,13 +3687,11 @@ func request_guild() -> bool:
 	return true
 
 
-
 func guild_kickout(uuid: String, team: int) -> bool:
 	if _phase != "world" or uuid.is_empty():
 		return false
 	_send("TeamMessage.RequestGuildKickout", {"m_targetUuid": uuid, "m_nTeamId": team})
 	return true
-
 
 
 func guild_leave() -> bool:
@@ -3946,15 +3701,11 @@ func guild_leave() -> bool:
 	return true
 
 
-
-
 func guild_set_notice(text: String) -> bool:
 	if _phase != "world":
 		return false
 	_send("TeamMessage.RequestSetNotice", {"m_szNotice": text})
 	return true
-
-
 
 
 func guild_upgrade() -> bool:
@@ -3964,15 +3715,11 @@ func guild_upgrade() -> bool:
 	return true
 
 
-
-
 func guild_gift() -> bool:
 	if _phase != "world":
 		return false
 	_send("TeamMessage.RequestGuildGift", {})
 	return true
-
-
 
 
 func guild_skill_learn(id: int) -> bool:
@@ -4015,7 +3762,6 @@ func guild_skill_set(id: int, level: int, slot: int) -> bool:
 	return true
 
 
-
 func guild_change_post(uuid: String, post: int, team: int) -> bool:
 	if _phase != "world" or uuid.is_empty():
 		return false
@@ -4023,14 +3769,12 @@ func guild_change_post(uuid: String, post: int, team: int) -> bool:
 	return true
 
 
-
 func guild_move_member(orig_team: int, orig_uuid: String, dest_team: int, dest_uuid: String) -> bool:
 	if _phase != "world" or orig_uuid.is_empty():
 		return false
-	_send("TeamMessage.RequestMoveMember", {"m_nOrigTeamId": orig_team, "m_origUuid": orig_uuid, 
+	_send("TeamMessage.RequestMoveMember", {"m_nOrigTeamId": orig_team, "m_origUuid": orig_uuid,
 		"m_nDestTeamId": dest_team, "m_destUuid": dest_uuid})
 	return true
-
 
 
 func guild_invite_member(team: int, uuid: String) -> bool:
@@ -4038,8 +3782,6 @@ func guild_invite_member(team: int, uuid: String) -> bool:
 		return false
 	_send("TeamMessage.RequestInviteMember", {"m_nTeamId": team, "m_charUuid": uuid})
 	return true
-
-
 
 
 func guild_team_invite_answer(accept: bool) -> bool:
@@ -4052,15 +3794,11 @@ func guild_team_invite_answer(accept: bool) -> bool:
 	return true
 
 
-
-
 func guild_invite(target: String, team: int) -> bool:
 	if _phase != "world" or target.is_empty():
 		return false
 	_send("TeamMessage.RequestGuildInvite", {"m_nTargeter": target, "m_nTeamId": team})
 	return true
-
-
 
 
 func guild_create_team(name: String) -> bool:
@@ -4075,7 +3813,6 @@ func guild_create_team(name: String) -> bool:
 	return true
 
 
-
 func guild_create(guild_name: String, team_name: String) -> bool:
 	if _phase != "world" or guild_name.is_empty() or team_name.is_empty():
 		return false
@@ -4088,13 +3825,11 @@ func guild_create(guild_name: String, team_name: String) -> bool:
 	return true
 
 
-
 func guild_join_apply(gid: int, invite: String = "", fast: bool = false) -> bool:
 	if _phase != "world" or not guild.is_empty():
 		return false
 	_send("TeamMessage.RequestJoinApply", {"m_nGuildId": gid, "m_szInviteName": invite, "m_isFastJoin": 1 if fast else 0})
 	return true
-
 
 
 func guild_team_pve(open: bool) -> bool:
@@ -4109,7 +3844,6 @@ func guild_apply_list_request() -> bool:
 		return false
 	_send("TeamMessage.RequestApplyList", {})
 	return true
-
 
 
 func guild_approve_apply(uuid: String, team: int) -> bool:
@@ -4133,12 +3867,11 @@ func guild_reject_apply(uuid: String) -> bool:
 		_drop_apply(uuid)
 	return true
 
-func _drop_apply(uuid: String) -> void :
-	guild_applies = guild_applies.filter( func(brief: Dictionary) -> bool: return str(brief.get("m_charUuid", "")) != uuid)
+func _drop_apply(uuid: String) -> void:
+	guild_applies = guild_applies.filter(func(brief: Dictionary) -> bool: return str(brief.get("m_charUuid", "")) != uuid)
 	guild_req_join = maxi(0, guild_req_join - 1)
 	guild_rev += 1
 	changed.emit()
-
 
 
 func guild_op(kind: int, param: int) -> bool:
@@ -4146,7 +3879,6 @@ func guild_op(kind: int, param: int) -> bool:
 		return false
 	_send("TeamMessage.RequestGuildOp", {"m_type": kind, "m_iparam": param})
 	return true
-
 
 
 func guild_set_recruit(text: String) -> bool:
@@ -4159,9 +3891,6 @@ func guild_set_recruit(text: String) -> bool:
 	body.put_data(words)
 	_send_raw(663, body.data_array)
 	return true
-
-
-
 
 
 const RENAME_DONE: String = "Đã đổi tên thành "
@@ -4188,7 +3917,6 @@ func rename_guild(name: String) -> bool:
 	return true
 
 
-
 func add_friend(name: String, origin: int = 0) -> bool:
 	name = name.strip_edges()
 	if name.is_empty() or _phase != "world" or friend_busy():
@@ -4208,7 +3936,6 @@ func delete_friend(uuid: String) -> bool:
 		return false
 	_send("FriendMessage.RequestDeleteRelation", {"m_charUuid": uuid, "m_type": 1})
 	return true
-
 
 
 func add_black(name: String) -> bool:
@@ -4238,10 +3965,9 @@ func is_black_name(name: String) -> bool:
 	return false
 
 
-func refresh_friends() -> void :
+func refresh_friends() -> void:
 	if _phase == "world":
 		_send("FriendMessage.RequestRefreshFriendData", {})
-
 
 
 func approve_friend(uuid: String) -> bool:
@@ -4259,7 +3985,7 @@ func ignore_all_friends() -> bool:
 func _apply_op(uuid: String, kind: String, body: Dictionary) -> bool:
 	if _phase != "world" or friend_applies.is_empty():
 		return false
-	var keep: Array = [] if uuid.is_empty() else friend_applies.filter( func(info: Dictionary) -> bool: return str(info.get("m_charUuid", "")) != uuid)
+	var keep: Array = [] if uuid.is_empty() else friend_applies.filter(func(info: Dictionary) -> bool: return str(info.get("m_charUuid", "")) != uuid)
 	if keep.size() == friend_applies.size():
 		return false
 	friend_applies = keep
@@ -4270,7 +3996,7 @@ func _apply_op(uuid: String, kind: String, body: Dictionary) -> bool:
 	return true
 
 
-func request_applies() -> void :
+func request_applies() -> void:
 	if _phase == "world":
 		_send("FriendMessage.RequestFriendApplyList", {})
 
@@ -4299,7 +4025,6 @@ func can_invite(name: String) -> bool:
 	return state == "room" and Time.get_ticks_msec() / 1000.0 - float(_invites.get(name, -10.0)) >= 5.0
 
 
-
 func request_players(tab: String) -> bool:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if _phase != "world" or not PLAYER_TABS.has(tab) or now - float(_players_sent.get(tab, -10.0)) < 0.6:
@@ -4315,7 +4040,7 @@ func players(tab: String) -> Array:
 		kind = 4 if state == "room" else 1
 	return room_state.lists.get(kind, [])
 
-func open_hall() -> void :
+func open_hall() -> void:
 	if state not in ["lobby", "hall"]:
 		return
 	room_state.self_id = account_oid
@@ -4326,7 +4051,7 @@ func open_hall() -> void :
 	_send("RoomMessage.RequestPlayerList", {"m_listType": 3, "m_iSite": 0})
 	changed.emit()
 
-func refresh_rooms(site: int = 0) -> void :
+func refresh_rooms(site: int = 0) -> void:
 	if state != "hall":
 		return
 	_hall_poll = 0
@@ -4337,7 +4062,7 @@ func refresh_rooms(site: int = 0) -> void :
 		return
 	_send("RoomMessage.RequestInHall", {"m_bType": 2, "m_iSite": site})
 
-func back_to_lobby() -> void :
+func back_to_lobby() -> void:
 	if state != "hall":
 		return
 	_send("RoomMessage.RequestOutHall", {})
@@ -4346,53 +4071,39 @@ func back_to_lobby() -> void :
 	changed.emit()
 
 
-
-
-
-
-
-func create_room(name: String, password: int = 0, kind: int = 1, map: int = 4, mode: int = 0) -> void :
+func create_room(name: String, password: int = 0, kind: int = 1, map: int = 4, mode: int = 0) -> void:
 	if state != "hall" or _room_action > 0 or kind not in [1, PVP_ROOM]:
 		return
 	_room_action = 1
 
-	_send("RoomMessage.RequestCreateRoom", {"m_bType": kind, "m_bMode": GIAIDAU1_MODE if kind == 1 and mode == GIAIDAU1_MODE else 0, "m_mapId": 0 if kind == PVP_ROOM else maxi(0, map), 
+	_send("RoomMessage.RequestCreateRoom", {"m_bType": kind, "m_bMode": GIAIDAU1_MODE if kind == 1 and mode == GIAIDAU1_MODE else 0, "m_mapId": 0 if kind == PVP_ROOM else maxi(0, map),
 		"m_passWord": maxi(0, password), "m_szName": name.strip_edges().left(40), "m_nItemId": 0})
 
-func join_room(id: int, password: int = 0, watch: bool = false) -> void :
+func join_room(id: int, password: int = 0, watch: bool = false) -> void:
 	if state != "hall" or not room_state.rooms.has(id) or _room_action > 0:
 		return
 	_room_action = 1
 
 
-	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": id, "m_bType": 2, "m_bMode": GIAIDAU1_MODE if watch else 0, 
+	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": id, "m_bType": 2, "m_bMode": GIAIDAU1_MODE if watch else 0,
 		"m_mapId": 0, "m_nPassword": password, "m_nContestId": 0})
-
-
-
-
-
-
 
 
 const INVITE_JOIN: Dictionary = {1: 2, 2: 2}
 
 
-
 const FRIEND_PVE: Array = [3, 4, 8]
 
-func _receive_invite(value: Dictionary) -> void :
+func _receive_invite(value: Dictionary) -> void:
 	if not room_invite.is_empty() or state not in ["lobby", "hall"] or battle.active:
 		return
 	var name: String = str(value.get("m_start", "")).strip_edges()
 	var room: int = int(value.get("m_nRoomId", 0))
 	if name.is_empty() or room <= 0:
 		return
-	room_invite = {"name": name, "room": room, "type": int(value.get("m_bType", 0)), "password": int(value.get("m_nPassword", 0)), 
+	room_invite = {"name": name, "room": room, "type": int(value.get("m_bType", 0)), "password": int(value.get("m_nPassword", 0)),
 		"from": int(value.get("m_nStartId", 0)), "map": int(value.get("m_nMapId", 0)), "mode": int(value.get("m_nBattleMode", 0))}
 	changed.emit()
-
-
 
 
 func accept_invite() -> String:
@@ -4408,15 +4119,14 @@ func accept_invite() -> String:
 	if state not in ["lobby", "hall"] or battle.active or _room_action > 0:
 		return ""
 	_room_action = 1
-	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": int(invite.room), "m_bType": int(INVITE_JOIN.get(int(invite.type), int(invite.type))), "m_bMode": 0, 
+	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": int(invite.room), "m_bType": int(INVITE_JOIN.get(int(invite.type), int(invite.type))), "m_bMode": 0,
 		"m_mapId": 0, "m_nPassword": int(invite.password), "m_nContestId": 0})
 	return ""
 
 const INVITE_PAIRING: String = "Đang phối hợp, không thể thao tác"
 
 
-
-func decline_invite(reject: bool = true) -> void :
+func decline_invite(reject: bool = true) -> void:
 	if room_invite.is_empty():
 		return
 	var from: int = int(room_invite.get("from", 0))
@@ -4424,7 +4134,6 @@ func decline_invite(reject: bool = true) -> void :
 	if reject:
 		_send("RoomMessage.RejectRoomInvite", {"m_nStartId": from})
 	changed.emit()
-
 
 
 const PS_ROOM: int = 2
@@ -4440,20 +4149,18 @@ const LOOK_SOON: String = "Xem trận đang được chuyển sang HTML5."
 const ROOM_FULL: String = "Số người trong room đã đầy, không thể vào"
 
 
-
-func request_char_state(uuid: String) -> void :
+func request_char_state(uuid: String) -> void:
 	if uuid.is_empty() or _phase != "world":
 		return
 	char_states.erase(uuid)
 	_send("CharMessage.RequestCharState", {"m_targetUuid": uuid})
 
-func _receive_char_state(value: Dictionary) -> void :
+func _receive_char_state(value: Dictionary) -> void:
 	var uuid: String = str(value.get("m_szTargetUuid", ""))
 	if uuid.is_empty():
 		return
 	char_states[uuid] = value.duplicate()
 	changed.emit()
-
 
 
 func look_scene(scene: int) -> String:
@@ -4484,9 +4191,6 @@ func _look_oid_of(scene: int) -> int:
 	return 0
 
 
-
-
-
 func join_friend_room(room: int, type: int) -> String:
 	if room <= 0:
 		return ""
@@ -4498,22 +4202,15 @@ func join_friend_room(room: int, type: int) -> String:
 	if not listed.is_empty() and int(listed.get("m_nNum", 0)) >= maxi(1, int(listed.get("m_nMax", 10))):
 		return ROOM_FULL
 	_room_action = 1
-	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": room, "m_bType": type if type in FRIEND_PVE else 0, "m_bMode": 0, "m_mapId": 0, 
+	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": room, "m_bType": type if type in FRIEND_PVE else 0, "m_bMode": 0, "m_mapId": 0,
 		"m_nPassword": 0, "m_nContestId": 0})
 	return ""
-
-
-
 
 
 func is_pairing() -> bool:
 	if not pairing.is_empty() or not pair_confirm.is_empty() or not pair_scene.is_empty() or not room_hold.is_empty():
 		return true
 	return quick_pair and Time.get_ticks_msec() - _quick_sent_at < 2000
-
-
-
-
 
 
 func quick_match() -> String:
@@ -4533,8 +4230,6 @@ func quick_match() -> String:
 	return ""
 
 
-
-
 func stop_match() -> bool:
 	var now: int = Time.get_ticks_msec()
 	if pairing.is_empty() or now - _stop_sent_at < 3000:
@@ -4543,7 +4238,6 @@ func stop_match() -> bool:
 	_kt2_stop_at = now
 	_send("RoomMessage.RequestStopMatch", {})
 	return true
-
 
 
 func confirm_pair() -> bool:
@@ -4555,8 +4249,7 @@ func confirm_pair() -> bool:
 	return true
 
 
-
-func pair_flush() -> void :
+func pair_flush() -> void:
 	if pair_confirm.is_empty():
 		return
 	var elapsed: int = Time.get_ticks_msec() - int(pair_confirm.at)
@@ -4577,8 +4270,7 @@ func pair_flush() -> void :
 		changed.emit()
 
 
-
-func _pair_close() -> void :
+func _pair_close() -> void:
 	if pair_confirm.is_empty():
 		return
 	if quick_pair and int(pair_confirm.confirmed) < int(pair_confirm.total):
@@ -4589,14 +4281,14 @@ func _pair_close() -> void :
 func _pair_left_recent(now: int) -> bool:
 	return now - _pair_left_at < PAIR_LEFT_WINDOW
 
-func _quick_end() -> void :
+func _quick_end() -> void:
 	quick_pair = false
 	_quick_type = 0
 	_quick_wait_until = -100000
 	_quick_armed = false
 
 
-func _pair_reset() -> void :
+func _pair_reset() -> void:
 	pairing.clear()
 	pair_confirm.clear()
 	_quick_end()
@@ -4604,18 +4296,17 @@ func _pair_reset() -> void :
 	_room_hold_drop(false)
 
 
-
 func _room_hold_snap(value: Dictionary) -> bool:
 	var now: int = Time.get_ticks_msec()
 	if _room_snap.is_empty() or now - int(_room_snap.at) > ROOM_SNAP_FRESH:
-		_room_snap = {"room": room_state.room.duplicate(true), "members": room_state.members.duplicate(true), 
+		_room_snap = {"room": room_state.room.duplicate(true), "members": room_state.members.duplicate(true),
 			"appearances": room_state.appearances.duplicate(true), "at": now}
 	var who: int = int(value.get("m_nTarget", 0)) if int(value.get("m_nTarget", 0)) != 0 else int(value.get("m_nStartOid", 0))
 	return who == account_oid and now - _leave_sent_at > ROOM_SNAP_FRESH and not battle.active
 
 
-func _room_hold_start(ladder: bool) -> void :
-	room_hold = {"left": {"room": room_state.room.duplicate(true), "members": room_state.members.duplicate(true), 
+func _room_hold_start(ladder: bool) -> void:
+	room_hold = {"left": {"room": room_state.room.duplicate(true), "members": room_state.members.duplicate(true),
 		"appearances": room_state.appearances.duplicate(true)}, "ladder": ladder, "at": Time.get_ticks_msec(), "seen": false}
 	room_state.room = _room_snap.room.duplicate(true)
 	room_state.members = _room_snap.members.duplicate(true)
@@ -4632,7 +4323,6 @@ static func _mates_of(members: Dictionary) -> Dictionary:
 	return out
 
 
-
 func _pair_mates() -> Dictionary:
 	var out: Dictionary = _mates_of(room_state.members)
 	if Time.get_ticks_msec() - _held_mates_at <= HELD_MATES_FRESH:
@@ -4642,8 +4332,7 @@ func _pair_mates() -> Dictionary:
 	return out
 
 
-
-func _room_hold_drop(rooms: bool) -> void :
+func _room_hold_drop(rooms: bool) -> void:
 	if room_hold.is_empty():
 		return
 	var left: Dictionary = room_hold.left
@@ -4665,7 +4354,7 @@ func _room_hold_drop(rooms: bool) -> void :
 			refresh_rooms()
 
 
-func _room_hold_tick() -> void :
+func _room_hold_tick() -> void:
 	var now: int = Time.get_ticks_msec()
 	if not pairing.is_empty() or not pair_confirm.is_empty() or not pair_scene.is_empty():
 		room_hold["at"] = now
@@ -4678,8 +4367,7 @@ func _room_hold_tick() -> void :
 		changed.emit()
 
 
-
-func _pair_watch() -> void :
+func _pair_watch() -> void:
 	var now: int = Time.get_ticks_msec()
 	if _kt2_stop_at == -100000:
 		if PAIR_GIVE_UP > 0 and now - int(pairing.get("since", now)) >= PAIR_GIVE_UP and stop_match():
@@ -4694,17 +4382,13 @@ func _pair_watch() -> void :
 	changed.emit()
 
 
-
-func _receive_pair(type: int, body: PackedByteArray) -> void :
+func _receive_pair(type: int, body: PackedByteArray) -> void:
 	var now: int = Time.get_ticks_msec()
 	match type:
 		1719:
-
 			if body.size() < 13:
 				return
 			if pair_room() or _pair_left_recent(now):
-
-
 				quick_pair = true
 				_quick_armed = true
 				_quick_wait_until = maxi(_quick_wait_until, now + 3000)
@@ -4716,17 +4400,15 @@ func _receive_pair(type: int, body: PackedByteArray) -> void :
 			_stop_sent_at = -100000
 			_kt2_stop_at = -100000
 		3504:
-
 			if body.size() < 11:
 				return
 			if not pairing.is_empty():
 				pairing["avg"] = int(body.decode_u32(3))
 				pairing["count"] = int(body.decode_u32(7))
-			elif quick_pair and int(body.decode_u32(7)) == 0 and pair_confirm.is_empty() and pair_scene.is_empty() and (_quick_armed or now - _quick_sent_at < 3000)\
+			elif quick_pair and int(body.decode_u32(7)) == 0 and pair_confirm.is_empty() and pair_scene.is_empty() and (_quick_armed or now - _quick_sent_at < 3000) \
 			and (_quick_type == 0 or int(body.decode_u8(2)) == _quick_type):
 				_quick_end()
 		1720:
-
 			var rkm1_queued: bool = not pairing.is_empty()
 			pairing.clear()
 			pair_scene.clear()
@@ -4737,12 +4419,10 @@ func _receive_pair(type: int, body: PackedByteArray) -> void :
 				_quick_wait_until = now + 3000
 				_quick_armed = true
 		1742:
-
 			if body.size() < 20:
 				return
 			pairing.clear()
 			if _team_armed and team_room():
-
 				quick_pair = true
 				_quick_wait_until = maxi(_quick_wait_until, now + 3000)
 			elif pair_room() and quick_pair:
@@ -4755,20 +4435,17 @@ func _receive_pair(type: int, body: PackedByteArray) -> void :
 			if quick_pair and not _quick_armed and now > _quick_wait_until:
 				_quick_end()
 			_quick_armed = false
-			pair_confirm = {"seconds": clampi(int(body.decode_s32(0)), 1, 600), "total": clampi(int(body.decode_s32(4)), 1, 20), 
-				"confirmed": maxi(0, int(body.decode_s32(8))), "robots": maxi(0, int(body.decode_s32(12))), "scene": int(body.decode_u32(16)), 
+			pair_confirm = {"seconds": clampi(int(body.decode_s32(0)), 1, 600), "total": clampi(int(body.decode_s32(4)), 1, 20),
+				"confirmed": maxi(0, int(body.decode_s32(8))), "robots": maxi(0, int(body.decode_s32(12))), "scene": int(body.decode_u32(16)),
 				"at": now, "mine": false, "sent": false}
 		1741:
 			if body.size() >= 4 and not pair_confirm.is_empty():
 				pair_confirm["confirmed"] = clampi(int(body.decode_s32(0)), 0, int(pair_confirm.total))
 		1750:
-
 			_pair_close()
 			if quick_pair:
 				_quick_wait_until = now + 3000
 				_quick_armed = true
-
-
 
 
 func team_act() -> int:
@@ -4786,8 +4463,7 @@ func team_room() -> bool:
 	return state == "room" and int(room_state.room.get("m_bType", 0)) == TEAM_ROOM
 
 
-
-func team_hall(site: int = -1) -> void :
+func team_hall(site: int = -1) -> void:
 	if state != "hall" or hall_type != TEAM_ROOM:
 		return
 	_hall_poll = 0
@@ -4795,8 +4471,7 @@ func team_hall(site: int = -1) -> void :
 	_send("RoomMessage.RequestInHall", {"m_bType": TEAM_ROOM, "m_iSite": site})
 
 
-
-func hall_tab(type: int) -> void :
+func hall_tab(type: int) -> void:
 	if state != "hall" or type == hall_type or type not in [2, TEAM_ROOM]:
 		return
 	hall_type = type
@@ -4806,7 +4481,7 @@ func hall_tab(type: int) -> void :
 	changed.emit()
 
 
-func _team_poll() -> void :
+func _team_poll() -> void:
 	var rows: int = room_state.rooms.size()
 	var since: int = Time.get_ticks_msec() - _team_polled_at
 	if rows >= 8 or since < (5000 if rows == 0 else 10000):
@@ -4819,19 +4494,15 @@ func team_row_mine(room: Dictionary) -> bool:
 	return guild_self_team != 0 and team == guild_self_team
 
 
-
-
 func team_match_join(id: int = 0) -> String:
 	if is_pairing():
 		return INVITE_PAIRING
 	if state not in ["lobby", "hall"] or battle.active or not room_state.room.is_empty() or _room_action > 0:
 		return ""
 	_room_action = 1
-	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": maxi(0, id), "m_bType": TEAM_ROOM, "m_bMode": 0, "m_mapId": 0, "m_nPassword": 0, 
+	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": maxi(0, id), "m_bType": TEAM_ROOM, "m_bMode": 0, "m_mapId": 0, "m_nPassword": 0,
 		"m_nContestId": 0})
 	return ""
-
-
 
 
 func territory_join(slot: int) -> String:
@@ -4840,10 +4511,9 @@ func territory_join(slot: int) -> String:
 	if slot < 1 or slot > 15 or state not in ["lobby", "hall"] or battle.active or not room_state.room.is_empty() or _room_action > 0:
 		return ""
 	_room_action = 1
-	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": 0, "m_bType": 12, "m_bMode": 0, "m_mapId": 1201000 + slot, "m_nPassword": 0, 
+	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": 0, "m_bType": 12, "m_bMode": 0, "m_mapId": 1201000 + slot, "m_nPassword": 0,
 		"m_nContestId": 0})
 	return ""
-
 
 
 func team_pve_enter() -> String:
@@ -4876,15 +4546,14 @@ func team_seat(join: bool) -> bool:
 	room_op(2 if join else 3, 4294967295)
 	return true
 
-func _receive_team_match(value: Dictionary) -> void :
+func _receive_team_match(value: Dictionary) -> void:
 	var brief: Dictionary = value.get("m_cgTeamBrief", {}) if value.get("m_cgTeamBrief", {}) is Dictionary else {}
 	var phase: int = int(value.get("m_nState", 0))
-	team_match = {"state": phase, "start": int(value.get("m_nStartTime", 0)), "notify": int(value.get("m_notifyType", 0)), 
-		"team_id": int(brief.get("m_nTeamId", 0)), "name": str(brief.get("m_szName", "")), "place": int(brief.get("m_iPlace", 0)), 
+	team_match = {"state": phase, "start": int(value.get("m_nStartTime", 0)), "notify": int(value.get("m_notifyType", 0)),
+		"team_id": int(brief.get("m_nTeamId", 0)), "name": str(brief.get("m_szName", "")), "place": int(brief.get("m_iPlace", 0)),
 		"glory": int(brief.get("m_iGlory", 0)), "rev": int(team_match.get("rev", 0)) + 1}
 	var now: int = Time.get_ticks_msec()
 	if phase in [7, 8] and team_room() and room_state.is_ready():
-
 		_team_armed = true
 		quick_pair = true
 		_quick_sent_at = now - 3000
@@ -4892,7 +4561,7 @@ func _receive_team_match(value: Dictionary) -> void :
 	elif _team_armed:
 		_team_disarm()
 
-func _team_disarm() -> void :
+func _team_disarm() -> void:
 	if not _team_armed:
 		return
 	_team_armed = false
@@ -4900,15 +4569,10 @@ func _team_disarm() -> void :
 		_quick_end()
 
 
-
 const LEAGUE_ROOM: int = 6
 
 
-
-
-
 const TERRITORY_ROOM: int = 12
-
 
 
 const PICK_TYPES: Array = [1, 2, LEAGUE_ROOM, 9, 11, 13, 100, TEAM_ROOM, TERRITORY_ROOM]
@@ -4918,10 +4582,6 @@ const PICK_SHARED: Array = [1, 2, TERRITORY_ROOM]
 
 
 const PICK_CONTS: Array = [0, 1, 4]
-
-
-
-
 
 
 func league_queue() -> String:
@@ -4935,10 +4595,9 @@ func league_queue() -> String:
 	_quick_type = 0
 	_quick_wait_until = now + 10000
 	_quick_armed = true
-	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": 0, "m_bType": LEAGUE_ROOM, "m_bMode": 0, "m_mapId": 0, "m_nPassword": 0, 
+	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": 0, "m_bType": LEAGUE_ROOM, "m_bMode": 0, "m_mapId": 0, "m_nPassword": 0,
 		"m_nContestId": 0})
 	return ""
-
 
 
 func world_boss_wait_at(now: int = -1) -> int:
@@ -4972,10 +4631,8 @@ func act_going(type: int, now: int = -1) -> bool:
 	return false
 
 
-
 func match_act_id() -> int:
 	return act_first(EVENT_ROOMS.keys())
-
 
 
 func act_first(types: Array) -> int:
@@ -4985,7 +4642,7 @@ func act_first(types: Array) -> int:
 			rows.append([id, int(acts[id][2]), int(acts[id][0])])
 	if rows.is_empty():
 		return 0
-	rows.sort_custom( func(a: Array, b: Array) -> bool:
+	rows.sort_custom(func(a: Array, b: Array) -> bool:
 		var ka: int = [2, 1, 0, 3][clampi(int(a[1]), 0, 3)]
 		var kb: int = [2, 1, 0, 3][clampi(int(b[1]), 0, 3)]
 		if ka != kb:
@@ -4996,8 +4653,6 @@ func act_first(types: Array) -> int:
 
 func act_match_room() -> int:
 	return int(EVENT_ROOMS.get(int(act_types.get(match_act_id(), -1)), 100))
-
-
 
 
 func act_match() -> String:
@@ -5013,8 +4668,6 @@ func act_match() -> String:
 		if not owned:
 			return TIP_683
 	return event_match(int(EVENT_ROOMS[type]))
-
-
 
 
 func event_match(room: int) -> String:
@@ -5037,7 +4690,6 @@ func event_match(room: int) -> String:
 	return ""
 
 
-
 const LADDER_ROOM: int = 9
 const LADDER_ACT: int = 14
 const LADDER_LEVEL: int = 15
@@ -5048,25 +4700,22 @@ const LADDER_TIP_NO_ID: String = "Nhập số room"
 var ladder_return: bool = false
 
 
-
-func ladder_tab() -> void :
+func ladder_tab() -> void:
 	if state != "hall" or hall_type == LADDER_ROOM:
 		return
 	hall_type = LADDER_ROOM
 	room_state.rooms.clear()
 	_hall_poll = 0
-	_send("RoomMessage.RequestInHall", {"m_bType": LADDER_ROOM, "m_iSite": -1})
+	_send("RoomMessage.RequestInHall", {"m_bType": LADDER_ROOM, "m_iSite": - 1})
 	changed.emit()
 
 
-
-func ladder_leave() -> void :
+func ladder_leave() -> void:
 	if hall_type != LADDER_ROOM:
 		return
 	hall_type = 2
 	room_state.rooms.clear()
 	_hall_poll = 5.0
-
 
 
 func ladder_check(now: int = -1) -> String:
@@ -5089,8 +4738,6 @@ func ladder_check(now: int = -1) -> String:
 	return ""
 
 
-
-
 func ladder_match() -> String:
 	if is_pairing():
 		return INVITE_PAIRING
@@ -5109,10 +4756,6 @@ func ladder_match() -> String:
 	return ""
 
 
-
-
-
-
 func ladder_create(name: String, password: int, size: int = 5) -> String:
 	if is_pairing():
 		return INVITE_PAIRING
@@ -5122,11 +4765,9 @@ func ladder_create(name: String, password: int, size: int = 5) -> String:
 	if not why.is_empty():
 		return why
 	_room_action = 1
-	_send("RoomMessage.RequestCreateRoom", {"m_bType": LADDER_ROOM, "m_bMode": 3 if size == 3 else 5, "m_mapId": 0, "m_passWord": maxi(0, password), 
+	_send("RoomMessage.RequestCreateRoom", {"m_bType": LADDER_ROOM, "m_bMode": 3 if size == 3 else 5, "m_mapId": 0, "m_passWord": maxi(0, password),
 		"m_szName": name.strip_edges().left(40), "m_nItemId": 0})
 	return ""
-
-
 
 
 func ladder_join(id: int, password: int) -> String:
@@ -5137,7 +4778,7 @@ func ladder_join(id: int, password: int) -> String:
 	if state != "hall" or hall_type != LADDER_ROOM or battle.active or not room_state.room.is_empty() or _room_action > 0:
 		return ""
 	_room_action = 1
-	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": id, "m_bType": LADDER_ROOM, "m_bMode": 0, 
+	_send("RoomMessage.RequestJoinRoom", {"m_nRoomId": id, "m_bType": LADDER_ROOM, "m_bMode": 0,
 		"m_mapId": 0, "m_nPassword": maxi(0, password), "m_nContestId": 0})
 	return ""
 
@@ -5156,9 +4797,6 @@ func pvp_room() -> bool:
 
 func pair_room() -> bool:
 	return pvp_room() or ladder_room()
-
-
-
 
 
 func pvp_room_match() -> String:
@@ -5181,8 +4819,6 @@ func pvp_room_match() -> String:
 	return ""
 
 
-
-
 func ladder_room_match() -> String:
 	if is_pairing():
 		return INVITE_PAIRING
@@ -5201,9 +4837,7 @@ func ladder_room_match() -> String:
 	return ""
 
 
-
-
-func _set_technologies(vec: Array, battle: bool = false) -> void :
+func _set_technologies(vec: Array, battle: bool = false) -> void:
 	var was: int = ladder_section()
 	technologies = vec.duplicate()
 	if technologies.size() > 10:
@@ -5225,10 +4859,8 @@ func can_pick_tank() -> bool:
 	return not pair_scene.is_empty() and not battle.active and state in ["lobby", "hall", "room"]
 
 
-
 func pair_round() -> bool:
 	return not pair_scene.is_empty() and (int(pair_scene.get("type", 0)) == 9 or not (pair_scene.get("turn", {}) as Dictionary).is_empty())
-
 
 
 func pair_camp() -> int:
@@ -5253,8 +4885,6 @@ func pair_all_locked() -> bool:
 	return not chars.is_empty() and done >= chars.size()
 
 
-
-
 func _pair_turn(value: Dictionary) -> bool:
 	if pair_scene.is_empty() or int(value.get("m_nSceneId", 0)) != int(pair_scene.get("scene", 0)):
 		return false
@@ -5265,10 +4895,9 @@ func _pair_turn(value: Dictionary) -> bool:
 		if int(brief.get("bCamp", 1)) == camp and not bool(pair_scene.get("locked", {}).get(oid, false)):
 			open += 1
 	var count: int = int(value.get("m_iLockNum", 0))
-	pair_scene["turn"] = {"camp": camp, "time": int(value.get("m_nTime", 0)), "at": Time.get_ticks_msec(), "count": count, 
+	pair_scene["turn"] = {"camp": camp, "time": int(value.get("m_nTime", 0)), "at": Time.get_ticks_msec(), "count": count,
 		"max": mini(count, open), "done": 0}
 	return true
-
 
 
 func _pick_inst(tank: int) -> Dictionary:
@@ -5299,8 +4928,6 @@ func _pair_mate_tank(tank: int) -> bool:
 	return false
 
 
-
-
 func pick_tank(tank: int) -> bool:
 	if not can_pick_tank() or tank <= 0 or bool(pair_scene.get("locked", {}).get(account_oid, false)):
 		return false
@@ -5321,7 +4948,6 @@ func pick_tank(tank: int) -> bool:
 	return true
 
 
-
 func lock_tank() -> bool:
 	if not can_pick_tank() or bool(pair_scene.get("locked", {}).get(account_oid, false)):
 		return false
@@ -5336,10 +4962,6 @@ func lock_tank() -> bool:
 	body.encode_u32(0, int(pair_scene.scene))
 	_send_raw(614, body)
 	return true
-
-
-
-
 
 
 func pick_weekly_tank(tank: int) -> bool:
@@ -5363,28 +4985,26 @@ func pick_weekly_tank(tank: int) -> bool:
 	_send_raw(215, body)
 	return true
 
-func ready_room() -> void :
+func ready_room() -> void:
 	if state == "room":
 		room_op(3 if room_state.is_ready() else 2)
 
-func start_room() -> void :
+func start_room() -> void:
 	if state == "room" and room_state.is_host():
-
 		room_op(24)
 
 
-func switch_camp() -> void :
+func switch_camp() -> void:
 	if state == "room":
 		room_op(4)
 
 
-func set_map(id: int) -> void :
+func set_map(id: int) -> void:
 	if state == "room" and room_state.is_host() and id >= 0:
 		_send("RoomMessage.RequestSetMap", {"m_nMapId": id})
 
 
-
-func change_battle_tank(uuid: String) -> void :
+func change_battle_tank(uuid: String) -> void:
 	if state in ["lobby", "hall", "room"] and tanks.has(uuid):
 		_send("TankMessage.ChangeBattleTank", {"m_tankUuid": uuid})
 
@@ -5392,13 +5012,11 @@ func _tank_ready(uuid: String) -> bool:
 	return state in ["lobby", "hall", "room"] and tanks.has(uuid)
 
 
-
 func wear_skin(uuid: String, skin: String) -> bool:
 	if not _tank_ready(uuid):
 		return false
 	_send("TankMessage.RequestChangeSkin", {"m_tankUuid": uuid, "m_skinUuid": skin, "m_contType": 6})
 	return true
-
 
 
 func buy_skin_chip(skin: int, coin: int, batch: bool) -> bool:
@@ -5410,9 +5028,7 @@ func buy_skin_chip(skin: int, coin: int, batch: bool) -> bool:
 	return true
 
 
-
-
-func _auto_check_chip(ids: Array) -> void :
+func _auto_check_chip(ids: Array) -> void:
 	for id: Variant in ids:
 		var row: Array = OpenSkinAtlas.CHIP.get(str(id), [])
 		if not row.is_empty() and int(row[0]) <= int(skin_chips.get(int(id), 0)) and not owns_skin(int(id)) and not _chip_asked.has(int(id)):
@@ -5429,16 +5045,15 @@ func owns_skin(id: int) -> bool:
 	return false
 
 
-func _skin_new(id: int, owned: bool) -> void :
+func _skin_new(id: int, owned: bool) -> void:
 	if id <= 0 or owned or _skin_filmed.has(id):
 		return
 	_skin_filmed[id] = true
 	skin_achieved.emit(id)
 
 
-
 func _mail_brief(brief: Dictionary) -> Dictionary:
-	return {"uuid": str(brief.get("m_strUuid", "")), "sender": str(brief.get("m_strSender", "")), "title": str(brief.get("m_strTitle", "")), 
+	return {"uuid": str(brief.get("m_strUuid", "")), "sender": str(brief.get("m_strSender", "")), "title": str(brief.get("m_strTitle", "")),
 		"deadline": int(brief.get("m_nArriveTime", 0)), "unread": int(brief.get("m_nMailState", 0)) == 0, "gift": int(brief.get("m_nSendMode", 0)) != 0}
 
 func _mail_at(uuid: String) -> int:
@@ -5451,9 +5066,8 @@ func _mail_ready() -> bool:
 	return _role == "gate" and _phase == "world" and state in ["lobby", "hall", "room"]
 
 
-
 func _mail_op(uuid: String, op: int) -> bool:
-	if not _mail_ready() or ( not uuid.is_empty() and _mail_at(uuid) < 0):
+	if not _mail_ready() or (not uuid.is_empty() and _mail_at(uuid) < 0):
 		return false
 	_send("MailMessage.RequestMailOperate", {"m_strUuid": uuid, "m_opType": op})
 	return true
@@ -5474,7 +5088,6 @@ func claim_all_mails() -> bool:
 	return _mail_op("", 8)
 
 
-
 func claim_mail(uuid: String) -> bool:
 	var body: Dictionary = mail_bodies.get(uuid, {})
 	if not _mail_ready() or _mail_at(uuid) < 0 or body.is_empty():
@@ -5490,8 +5103,6 @@ func claim_mail(uuid: String) -> bool:
 	if cash:
 		_mail_op(uuid, 8)
 	return cash or not items.is_empty()
-
-
 
 
 func send_mail(receiver: String, title: String, text: String) -> bool:
@@ -5511,28 +5122,22 @@ func send_mail(receiver: String, title: String, text: String) -> bool:
 	return true
 
 
-
-
 var bought_kind: int = 0
-
 
 
 func present_goods(goods: int, price: int, count: int, receiver: String) -> bool:
 	if _role != "gate" or _phase != "world" or state not in ["lobby", "hall", "room"] or goods <= 0 or price < 0 or receiver.strip_edges().is_empty():
 		return false
-	_send("TradeMessage.PresentGoodsMessage", {"m_goodsId": goods, "m_price": price, "m_count": clampi(count, 1, 999), 
+	_send("TradeMessage.PresentGoodsMessage", {"m_goodsId": goods, "m_price": price, "m_count": clampi(count, 1, 999),
 		"m_receiverName": receiver, "m_text": ""})
 	return true
 
 func buy_goods(kind: int, goods: int, coin: int, price: int, count: int) -> bool:
 	if _role != "gate" or _phase != "world" or state not in ["lobby", "hall", "room"] or goods <= 0 or price < 0:
 		return false
-	_send("TradeMessage.BuyGoodsMessage", {"m_type": kind, "m_info": {"m_goodsId": goods, "m_coinType": coin, "m_price": price, 
-		"m_count": clampi(count, 1, 999)}, "m_coinVec": [{"m_coinType": coin, "m_value": price * clampi(count, 1, 999)}]})
+	_send("TradeMessage.BuyGoodsMessage", {"m_type": kind, "m_info": {"m_goodsId": goods, "m_coinType": coin, "m_price": price,
+		"m_count": clampi(count, 1, 999)}, "m_coinVec": [ {"m_coinType": coin, "m_value": price * clampi(count, 1, 999)}]})
 	return true
-
-
-
 
 
 func buy_goods_vec(kind: int, goods: int, coin: int, price: int, count: int, coins: Array) -> bool:
@@ -5541,7 +5146,7 @@ func buy_goods_vec(kind: int, goods: int, coin: int, price: int, count: int, coi
 	var vec: Array = []
 	for pair in coins:
 		vec.append({"m_coinType": int(pair[0]), "m_value": int(pair[1])})
-	_send("TradeMessage.BuyGoodsMessage", {"m_type": kind, "m_info": {"m_goodsId": goods, "m_coinType": coin, "m_price": price, 
+	_send("TradeMessage.BuyGoodsMessage", {"m_type": kind, "m_info": {"m_goodsId": goods, "m_coinType": coin, "m_price": price,
 		"m_count": clampi(count, 1, 9999 if kind == 8 else 999)}, "m_coinVec": vec})
 	return true
 
@@ -5561,13 +5166,11 @@ func _tank_body(uuid: String) -> StreamPeerBuffer:
 	return body
 
 
-
 func level_up_tank(uuid: String) -> bool:
 	if not _tank_ready(uuid):
 		return false
 	_send_raw(203, _tank_body(uuid).data_array)
 	return true
-
 
 
 func strengthen_tank(uuid: String) -> bool:
@@ -5579,26 +5182,24 @@ func strengthen_tank(uuid: String) -> bool:
 	return true
 
 
-
-func _pair_start(value: Dictionary) -> void :
+func _pair_start(value: Dictionary) -> void:
 	var picks: Dictionary = {}
 	for brief: Dictionary in value.get("m_charData", []):
 		var other: Dictionary = brief.get("otherData", {})
-		picks[int(brief.charData.nAcctId)] = {"tank": int(other.get("tankId", 0)), "ext": int(other.get("tankExternal", 0)), 
+		picks[int(brief.charData.nAcctId)] = {"tank": int(other.get("tankId", 0)), "ext": int(other.get("tankExternal", 0)),
 			"frame": int(other.get("skinFrameType", 0)), "level": int(other.get("tankLevel", 0)), "halo": int(other.get("haloId", 0))}
 	var locked: Dictionary = {}
 	for oid in value.get("m_lockCharIdVec", []):
 		locked[int(oid)] = true
-	pair_scene = {"scene": int(value.get("m_nSceneId", 0)), "map": int(value.get("m_nMapId", 0)), "type": int(value.get("m_type", 0)), 
-		"chars": (value.get("m_charData", []) as Array).duplicate(true), "locked": locked, "picks": picks, 
-		"time": int(value.get("m_nTime", 0)), "at": Time.get_ticks_msec(), 
+	pair_scene = {"scene": int(value.get("m_nSceneId", 0)), "map": int(value.get("m_nMapId", 0)), "type": int(value.get("m_type", 0)),
+		"chars": (value.get("m_charData", []) as Array).duplicate(true), "locked": locked, "picks": picks,
+		"time": int(value.get("m_nTime", 0)), "at": Time.get_ticks_msec(),
 
 
 		"turn": {}, "shown": picks.duplicate(true), "all_at": 0}
 
 
-
-func _receive_weekly(body: PackedByteArray) -> void :
+func _receive_weekly(body: PackedByteArray) -> void:
 	var data: Variant = SafeJson.parse(body.get_string_from_utf8())
 	if data is Dictionary and data.get("offers") is Dictionary:
 		weekly_tanks = (data.offers as Dictionary).duplicate(true)
@@ -5612,7 +5213,7 @@ func weekly_row(tank: int, now: int) -> Dictionary:
 
 const RKP1_EMPTY_SEAT: bool = true
 
-func _pair_pick(type: int, value: Dictionary) -> void :
+func _pair_pick(type: int, value: Dictionary) -> void:
 	var oid: int = int(value.get("m_nCharOid", 0))
 	var pick: Dictionary = pair_scene.picks.get(oid, {"tank": 0, "ext": 0, "frame": 0, "level": 0, "halo": 0})
 	if int(pick.get("tank", 0)) != int(value.get("m_nTankId", 0)):
@@ -5638,24 +5239,21 @@ func _pair_pick(type: int, value: Dictionary) -> void :
 			pair_scene["all_at"] = Time.get_ticks_msec()
 	pair_scene.picks[oid] = pick
 
-func leave_room() -> void :
+func leave_room() -> void:
 	pair_scene.clear()
 	if state == "room":
 		_leave_sent_at = Time.get_ticks_msec()
 		room_op(1)
 
 
-
-func room_op(op: int, target: int = 0) -> void :
+func room_op(op: int, target: int = 0) -> void:
 	if _room_action > 0:
 		return
 	_room_action = 0.3
 	_send("RoomMessage.RequestRoomOp", {"m_roomOp": op, "m_nTarget": target})
 
 
-
 const ROPT_PASSWORD: int = 23
-
 
 
 const ROPT_CLOSE: int = 21
@@ -5672,8 +5270,6 @@ func room_password(code: int) -> bool:
 	return true
 
 
-
-
 const ROPT_KICKOUT: int = 20
 const KICK_ROOMS: Array = [1, 2, 4, 9]
 
@@ -5685,9 +5281,6 @@ func kick(id: int) -> bool:
 		return false
 	room_op(ROPT_KICKOUT, id)
 	return true
-
-
-
 
 
 const GIAIDAU1_MODE: int = 20
@@ -5705,19 +5298,18 @@ func room_watching() -> bool:
 	return tournament_room() and room_observers.has(account_oid) and not room_state.members.has(account_oid)
 
 
-func seat_watch(watch: bool) -> void :
+func seat_watch(watch: bool) -> void:
 	if state == "room" and tournament_room():
 		room_op(ROPT_TO_OB if watch else ROPT_TO_NORMAL)
 
 
-func give_host(id: int) -> void :
+func give_host(id: int) -> void:
 	if state == "room" and room_state.is_host() and id > 0 and id != room_state.self_id:
 		room_op(26, id)
 
 
 func solo_battle() -> bool:
 	return battle.room_type == 4 and room_state.room.is_empty()
-
 
 
 const PVP_RESULT_ROOMS: Array = [1, 2, 9, 11, 13, 15, 16, 17, 18, 19]
@@ -5735,8 +5327,6 @@ func pve_result_map(map_id: int) -> bool:
 
 func pve_result_board() -> bool:
 	return state == "battle" and battle.ended and not battle.look and pve_result_map(battle.map_id)
-
-
 
 
 func _pve_result_back() -> bool:
@@ -5763,12 +5353,12 @@ func pve_result_held() -> bool:
 	return _exit_held and pve_result_board()
 
 
-func exit_battle_to_lobby() -> void :
+func exit_battle_to_lobby() -> void:
 	if pvp_result():
 		leave_battle(3)
 
 
-func leave_battle(kind: int = 2) -> void :
+func leave_battle(kind: int = 2) -> void:
 	if state == "battle" and _exit_held:
 		_exit_held = false
 		if _pve_result_back():
@@ -5785,7 +5375,6 @@ func leave_battle(kind: int = 2) -> void :
 		_send("RoomMessage.RequestExitBattleEnd", {"m_type": 3 if kind == 3 else 2})
 
 
-
 const PAIR_AGAIN_OK: bool = true
 func pair_again() -> bool:
 	if not PAIR_AGAIN_OK or state != "battle" or not battle.ended or _room_action > 0:
@@ -5796,7 +5385,7 @@ func pair_again() -> bool:
 	_send("RoomMessage.RequestExitBattleEnd", {"m_type": 1})
 	return true
 
-func complete_battle_load() -> void :
+func complete_battle_load() -> void:
 	if state == "battle" and not _load_acked:
 		_load_pending = true
 
@@ -5805,16 +5394,15 @@ func load_done() -> bool:
 	return _load_acked or _load_pending
 
 
-func report_load(percent: int) -> void :
+func report_load(percent: int) -> void:
 	percent = clampi(percent, 0, 99)
 	if state == "battle" and not _load_acked:
-
 		battle.load_rates[account_oid] = {"loaded": maxi(percent, int(battle.load_rates.get(account_oid, {}).get("loaded", 0))), "delay": maxi(0, latency_ms)}
 	if state == "battle" and not _load_acked and percent >= _load_reported + 10:
 		_load_reported = percent
 		_send("RoomMessage.SyncLoadAndDelay", {"m_nSceneId": battle.scene_id, "m_nTankId": account_oid, "m_nDelay": clampi(latency_ms, 0, 9999), "m_nLoaded": percent})
 
-func finish_map_fetch(ok: bool) -> void :
+func finish_map_fetch(ok: bool) -> void:
 	if not map_fetch:
 		return
 	map_fetch = false
@@ -5822,8 +5410,6 @@ func finish_map_fetch(ok: bool) -> void :
 		status = "Bản đồ chưa chuyển đổi"
 		complete_battle_load()
 	changed.emit()
-
-
 
 
 func bcm1_retry_map(wants: bool) -> bool:
@@ -5841,7 +5427,7 @@ func bcm1_retry_map(wants: bool) -> bool:
 func bcm1_tries() -> int:
 	return _bcm1_tries
 
-func move_battle(direction: int) -> void :
+func move_battle(direction: int) -> void:
 	if bg_hidden:
 		direction = 8
 	battle.held_direction = direction
@@ -5850,7 +5436,7 @@ func move_battle(direction: int) -> void :
 		_send("MovementMessage.RequestMoveForward", request)
 
 
-func _receive_option(text: String) -> void :
+func _receive_option(text: String) -> void:
 	var data: Variant = SafeJson.parse(text) if not text.is_empty() else null
 	var slots: Array[int] = []
 	_key_board_set = []
@@ -5865,6 +5451,7 @@ func _receive_option(text: String) -> void :
 					_key_board_set.append(item)
 	smart_slots = slots
 	key_map = _parse_key_map(_key_board_set)
+	guide_seen = (data["guideSeen"] as Dictionary).duplicate(true) if (data is Dictionary and data.get("guideSeen") is Dictionary) else {}
 	option_ready = true
 
 
@@ -5880,7 +5467,6 @@ static func _parse_key_map(entries: Array) -> Dictionary:
 	return map
 
 
-
 func key_action(code: int) -> int:
 	if code <= 0:
 		return 0
@@ -5889,8 +5475,6 @@ func key_action(code: int) -> int:
 		if int(map[action]) == code:
 			return action
 	return 0 if map.has(code) else code
-
-
 
 
 func change_setting(flags: int) -> bool:
@@ -5902,7 +5486,6 @@ func change_setting(flags: int) -> bool:
 	return true
 
 
-
 func protect_pwd_op(op: int, pwd: String = "", change: String = "") -> bool:
 	if _role != "gate" or _phase != "world" or op < 1 or op > 7:
 		return false
@@ -5910,13 +5493,11 @@ func protect_pwd_op(op: int, pwd: String = "", change: String = "") -> bool:
 	return true
 
 
-
 func select_tutor_map(id: int) -> bool:
 	if _role != "gate" or _phase != "world" or state != "lobby" or id <= 0:
 		return false
 	_send("ChapterMessage.RequestSelectTutorMap", {"m_nMapId": id})
 	return true
-
 
 
 func buy_thew(coins: Array) -> bool:
@@ -5929,8 +5510,6 @@ func buy_thew(coins: Array) -> bool:
 		vec.append({"m_coinType": int(pair[0]), "m_value": int(pair[1])})
 	_send("CharMessage.RequestBuyThew", {"m_coinVec": vec})
 	return true
-
-
 
 
 func hire_tank(tank_id: int, level: int, hours: int, coin_type: int, price: int, vip_free: int = 0) -> bool:
@@ -5950,8 +5529,6 @@ func hire_tank(tank_id: int, level: int, hours: int, coin_type: int, price: int,
 	return true
 
 
-
-
 func present_hire(tank_id: int, level: int, hours: int, price: int, receiver: String) -> bool:
 	if _role != "gate" or _phase != "world" or state not in ["lobby", "hall", "room"] or battle.active:
 		return false
@@ -5966,9 +5543,6 @@ func present_hire(tank_id: int, level: int, hours: int, price: int, receiver: St
 	out.put_data(name)
 	_send_raw(209, out.data_array)
 	return true
-
-
-
 
 
 func _receive_mysterious_store(type: int, value: Dictionary) -> bool:
@@ -6030,7 +5604,6 @@ func buy_mystical(tank_id: int, kind: int) -> bool:
 	return true
 
 
-
 func save_char_option(slots: Array[int], keys: Dictionary) -> bool:
 	if not option_ready or _role != "gate" or _phase != "world":
 		return false
@@ -6046,7 +5619,7 @@ func save_char_option(slots: Array[int], keys: Dictionary) -> bool:
 	smart_slots = clean
 	_key_board_set = entries
 	key_map = _parse_key_map(entries)
-	_send("CharMessage.RequestSetCharOption", {"m_strOption": JSON.stringify({"skillSlot": clean, "keyBoardSet": entries})})
+	_send("CharMessage.RequestSetCharOption", {"m_strOption": JSON.stringify({"skillSlot": clean, "keyBoardSet": entries, "guideSeen": guide_seen})})
 	changed.emit()
 	return true
 
@@ -6069,8 +5642,16 @@ func set_smart_slot(slot: int, on: bool) -> bool:
 		slots.append(slot)
 	slots.sort()
 	smart_slots = slots
-	_send("CharMessage.RequestSetCharOption", {"m_strOption": JSON.stringify({"skillSlot": slots, "keyBoardSet": _key_board_set})})
+	_send("CharMessage.RequestSetCharOption", {"m_strOption": JSON.stringify({"skillSlot": slots, "keyBoardSet": _key_board_set, "guideSeen": guide_seen})})
 	changed.emit()
+	return true
+
+
+func save_guide_seen(seen: Dictionary) -> bool:
+	if not option_ready or _role != "gate" or _phase != "world":
+		return false
+	guide_seen = seen.duplicate(true)
+	_send("CharMessage.RequestSetCharOption", {"m_strOption": JSON.stringify({"skillSlot": smart_slots, "keyBoardSet": _key_board_set, "guideSeen": guide_seen})})
 	return true
 
 func use_skill(slot: int, aim: Vector2, target_id: int = 0) -> bool:
@@ -6083,31 +5664,26 @@ func use_skill(slot: int, aim: Vector2, target_id: int = 0) -> bool:
 	return true
 
 
-
-func cache_skill_dest(dest: Vector2) -> void :
+func cache_skill_dest(dest: Vector2) -> void:
 	if bg_hidden:
 		return
 	if state == "battle" and battle.alive():
-		_send("SkillMessage.RequestCacheSkillDestPos", {"m_sceneId": battle.scene_id, 
+		_send("SkillMessage.RequestCacheSkillDestPos", {"m_sceneId": battle.scene_id,
 			"m_destX": clampi(int(dest.x), -32768, 32767), "m_destY": clampi(int(dest.y), -32768, 32767)})
 
 
 var auto_aim: Vector2 = Vector2.ZERO
 
 
-
-
-func auto_bullet() -> void :
+func auto_bullet() -> void:
 	if state != "battle" or not battle.active or not battle.tanks.has(battle.self_id):
 		return
 	var me: Dictionary = battle.tanks[battle.self_id]
 	var pos: Vector2 = me.pos
 	var dest: Vector2 = auto_aim if auto_aim != Vector2.ZERO else pos + Vector2.from_angle(float(me.get("cannon_rot", 0.0))) * 350.0
-	_send("SkillMessage.RequestAutoBullet", {"m_sceneId": battle.scene_id, 
-		"m_startX": clampi(int(pos.x), -32768, 32767), "m_startY": clampi(int(pos.y), -32768, 32767), 
+	_send("SkillMessage.RequestAutoBullet", {"m_sceneId": battle.scene_id,
+		"m_startX": clampi(int(pos.x), -32768, 32767), "m_startY": clampi(int(pos.y), -32768, 32767),
 		"m_destX": clampi(int(dest.x), -32768, 32767), "m_destY": clampi(int(dest.y), -32768, 32767)})
-
-
 
 
 func impeach(target: int, uuid: String, name: String, mask: int) -> bool:
@@ -6119,11 +5695,7 @@ func impeach(target: int, uuid: String, name: String, mask: int) -> bool:
 	_send("CharMessage.ImpeachBadPlayer", {"m_type": mask, "m_nActId": target, "m_uuid": uuid, "m_name": name})
 	return true
 
-func _process(delta: float) -> void :
-
-
-
-
+func _process(delta: float) -> void:
 	var now: float = Time.get_ticks_usec() / 1000.0
 	var real: float = (now - _proc_ms) / 1000.0 if _proc_ms > 0 else delta
 	var spent: float = delta if absf(_skew + real - delta) < 0.004 else real + _skew
@@ -6167,13 +5739,13 @@ func _process(delta: float) -> void :
 		battle.load_rates[account_oid] = {"loaded": 100, "delay": maxi(0, latency_ms)}
 
 		_send("RoomMessage.SyncLoadAndDelay", {"m_nSceneId": battle.scene_id, "m_nTankId": account_oid, "m_nDelay": 0, "m_nLoaded": 100})
-	elif _load_acked and _load_resent < LOAD_RESENDS and state == "battle" and battle.active and not battle.started and not battle.ended\
+	elif _load_acked and _load_resent < LOAD_RESENDS and state == "battle" and battle.active and not battle.started and not battle.ended \
 	and not battle.look and Time.get_ticks_msec() - _load_acked_at >= LOAD_RESEND_MS:
 		_load_resent += 1
 		_load_acked_at = Time.get_ticks_msec()
 		_send("RoomMessage.SyncLoadAndDelay", {"m_nSceneId": battle.scene_id, "m_nTankId": account_oid, "m_nDelay": 0, "m_nLoaded": 100})
 
-	if pwd_has and pwd_ticket > 0 and pwd_ticket < int(Time.get_unix_time_from_system()) and _phase == "world"\
+	if pwd_has and pwd_ticket > 0 and pwd_ticket < int(Time.get_unix_time_from_system()) and _phase == "world" \
 	and Time.get_ticks_msec() / 1000.0 - _pwd_auto_at > 10.0:
 		_pwd_auto_at = Time.get_ticks_msec() / 1000.0
 		protect_pwd_op(2)
@@ -6195,7 +5767,7 @@ func _process(delta: float) -> void :
 		state = "connecting"
 		_deadline = 0.0
 		status = "Đang vào sảnh…"
-		_send("WorldMessage.WorldEnterMessage", {"m_char_uuid": uuid, "m_loginId": "", 
+		_send("WorldMessage.WorldEnterMessage", {"m_char_uuid": uuid, "m_loginId": "",
 			"m_accountId": 0, "m_strEnterKey": "", "m_bIsFirstLogin": 0})
 		changed.emit()
 	_deadline += delta
@@ -6213,9 +5785,8 @@ func _process(delta: float) -> void :
 		if state == "battle" and not OS.has_feature("web"):
 			_pf_flush()
 
-func _on_end(reason: String) -> void :
+func _on_end(reason: String) -> void:
 	if _pf_head < _pf_queue.size():
-
 		var stream: Frames = _frames
 		_pf_drain(stream, false)
 		if _frames != stream or _channel == null:
@@ -6225,7 +5796,7 @@ func _on_end(reason: String) -> void :
 	if not _rc_begin(reason, "DISCONNECTED"):
 		_fail(reason, "DISCONNECTED")
 
-func _close_channel() -> void :
+func _close_channel() -> void:
 	_pf_queue.clear()
 	_pf_head = 0
 	if _channel != null:
@@ -6235,7 +5806,7 @@ func _close_channel() -> void :
 		_channel.stop()
 		_channel = null
 
-func logout() -> void :
+func logout() -> void:
 	_close_channel()
 	if _wsd_old:
 		_wsd_old = false
@@ -6264,6 +5835,7 @@ func logout() -> void :
 	option_ready = false
 	_key_board_set = []
 	key_map = {}
+	guide_seen = {}
 	crystal_schemes = {}
 	crystal_names = {}
 	crystal_free_at = 0
@@ -6394,23 +5966,14 @@ func logout() -> void :
 	error_code = ""
 	changed.emit()
 
-func _fail(message: String, code: String) -> void :
+func _fail(message: String, code: String) -> void:
 	logout()
 	status = message
 	error_code = code
 	changed.emit()
 
 
-
-
-
-
-
 const RC_BATTLE: bool = false
-
-
-
-
 
 
 const RC_DONE: Array[String] = ["hall", "room", "battle"]
@@ -6465,7 +6028,7 @@ func _rc_begin(message: String, code: String) -> bool:
 func _rc_allowed() -> bool:
 	if rc_battle:
 		return true
-	return state in ["lobby", "hall"] and not battle.active and room_state.room.is_empty() and pair_scene.is_empty()\
+	return state in ["lobby", "hall"] and not battle.active and room_state.room.is_empty() and pair_scene.is_empty() \
 	and pair_confirm.is_empty() and not loading_held and not _load_pending
 
 
@@ -6479,7 +6042,7 @@ func _rc_left() -> int:
 	return RC_MAX - _rc_tries.size()
 
 
-func _rc_wait() -> void :
+func _rc_wait() -> void:
 	_rc_inner = true
 	logout()
 	_rc_inner = false
@@ -6492,7 +6055,7 @@ func _rc_wait() -> void :
 	status = RC_STATUS
 	changed.emit()
 
-func _rc_tick() -> void :
+func _rc_tick() -> void:
 	if _rc_until <= 0:
 		return
 	if _phase == "world" and (state == "lobby" or (rc_battle and state in RC_DONE)):
@@ -6504,7 +6067,7 @@ func _rc_tick() -> void :
 	elif _rc_next > 0 and _rc_ms() >= _rc_next:
 		_rc_try()
 
-func _rc_try() -> void :
+func _rc_try() -> void:
 	_rc_next = 0
 	if _rc_left() <= 0 or _rc_token.is_empty():
 		_rc_give_up()
@@ -6517,7 +6080,7 @@ func _rc_try() -> void :
 	changed.emit()
 	auth.resume(config.origin, _rc_token, _rc_key)
 
-func _rc_on_auth(result: Dictionary) -> void :
+func _rc_on_auth(result: Dictionary) -> void:
 	_rc_auth = false
 	if not result.get("ok", false):
 		if str(result.get("code", "")) in ["NETWORK", "RESPONSE"]:
@@ -6532,10 +6095,7 @@ func _rc_on_auth(result: Dictionary) -> void :
 	_connect_role("login")
 
 
-
-
-
-func _w4g_lost() -> void :
+func _w4g_lost() -> void:
 	if _rc_until > 0:
 		if not _rc_auth and _rc_next > 0:
 			_rc_next = _rc_ms()
@@ -6545,9 +6105,6 @@ func _w4g_lost() -> void :
 	_rc_next = _rc_ms()
 	status = Wifi4g.STATUS
 	changed.emit()
-
-
-
 
 
 const RA1_GAP_S: float = 20.0
@@ -6575,21 +6132,15 @@ func _ra1_resync(why: String) -> bool:
 	changed.emit()
 	return true
 
-func _rc_give_up() -> void :
+func _rc_give_up() -> void:
 	var message: String = _rc_reason if not _rc_reason.is_empty() else "Mất kết nối với máy chủ."
 	var code: String = _rc_code if not _rc_code.is_empty() else "DISCONNECTED"
 	_rc_until = 0
 	_rc_next = 0
 	_fail(message, code)
 
-func _exit_tree() -> void :
+func _exit_tree() -> void:
 	_close_channel()
-
-
-
-
-
-
 
 
 signal talent_changed(kind: String, uuid: String)
@@ -6619,7 +6170,7 @@ func talent_open() -> bool:
 	return (int(character.get("actionFlag", 0)) & TALENT_FLAG) != 0
 
 
-func talent_request_all() -> void :
+func talent_request_all() -> void:
 	var now: int = Time.get_ticks_msec()
 	if _talent_asked_ms > 0 and now - _talent_asked_ms < TALENT_ASK_GAP_MS:
 		return
@@ -6627,27 +6178,26 @@ func talent_request_all() -> void :
 		_talent_asked_ms = maxi(1, now)
 
 
-func talent_add_page(name: String, buy_type: int = 0) -> void :
+func talent_add_page(name: String, buy_type: int = 0) -> void:
 	_talent_send("TalentMessage.RequestAddTalentPage", {"strPageName": name, "nBuyType": clampi(buy_type, 0, 255)})
 
 
-func talent_save_page(page: Dictionary) -> void :
+func talent_save_page(page: Dictionary) -> void:
 	var tree: Array = []
 	for cell: Variant in page.get("tree", []):
 		if cell is Array and cell.size() >= 2:
 			tree.append({"nTalentId": clampi(int(cell[0]), 0, 4294967295), "nLevel": clampi(int(cell[1]), 0, 65535)})
 	if tree.size() > 65535:
 		return
-	_talent_send("TalentMessage.RequestSaveTalentPage", {"talentPage": {"strUuid": str(page.get("uuid", "")), 
+	_talent_send("TalentMessage.RequestSaveTalentPage", {"talentPage": {"strUuid": str(page.get("uuid", "")),
 		"strPageName": str(page.get("name", "")), "talentTree": tree, "nCreateTime": clampi(int(page.get("ct", 0)), 0, 4294967295)}})
 
 
-func talent_op(op: int, page_uuid: String, tank_uuid: String = "") -> void :
+func talent_op(op: int, page_uuid: String, tank_uuid: String = "") -> void:
 	if op == TALENT_OP_ALL_PAGE:
 		talent_request_all()
 		return
 	_talent_send("TalentMessage.RequestOpTalentPage", {"opType": clampi(op, 0, 4294967295), "strPageUuid": page_uuid, "tankUuid": tank_uuid})
-
 
 
 func talent_page_of_tank(tank_uuid: String) -> Dictionary:
@@ -6685,8 +6235,7 @@ static func _talent_from(raw: Dictionary) -> Dictionary:
 	return {"uuid": str(raw.get("strUuid", "")), "name": str(raw.get("strPageName", "")), "tree": tree, "ct": int(raw.get("nCreateTime", 0))}
 
 
-
-func _talent_put(page: Dictionary) -> void :
+func _talent_put(page: Dictionary) -> void:
 	for i in range(talent_pages.size()):
 		if str(talent_pages[i].uuid) == str(page.uuid):
 			if int(talent_pages[i].ct) == int(page.ct):
@@ -6772,7 +6321,7 @@ func _receive_talent(type: int, value: Dictionary) -> bool:
 	return false
 
 
-func _talent_reset() -> void :
+func _talent_reset() -> void:
 	talent_pages = []
 	talent_total_point = 0
 	talent_buy_count = 0

@@ -35,6 +35,8 @@ const QuickAtlas = preload("quickbuy_atlas.gd")
 const FriendPick = preload("friend_pick.gd")
 const BagScreen = preload("bag.gd")
 const BagAtlas = preload("bag_atlas.gd")
+const RewardFly = preload("reward_fly.gd")
+const TankPortrait = preload("tank_portrait.gd")
 
 signal closed
 
@@ -111,6 +113,7 @@ var _present_lock: bool = false
 var _friend: LineEdit
 var _pick = FriendPick.new()
 var _gift: Dictionary = {}
+var _flies: Array = []
 
 func chat_busy() -> bool:
 	return not _sheet_id.is_empty()
@@ -140,6 +143,8 @@ func _shown() -> void :
 	if _http == null:
 		return
 	_close()
+	_flies = []
+	RewardFly.reset(self)
 	if not is_visible_in_tree():
 		gift_to = ""
 		return
@@ -211,9 +216,16 @@ func _on_bought(ok: bool, goods: int) -> void :
 		return
 	var name: String = str(_pending.name)
 	var renew: bool = bool(_pending.renew)
+	var tid: int = int(_pending.get("tid", 0))
+	var art: String = str(_pending.get("art", ""))
 	_pending = {}
 	if ok:
 		say(("Đã gia hạn %s." if renew else "Đã mua %s.") % name)
+		if tid > 0 and not (tid >= 10000000 and tid < 20000000):
+			var started: Array = RewardFly.begin(self, {"items": [[tid, 1]]})
+			if started.is_empty() and not art.is_empty():
+				started = [{"art": art, "i": 0, "n": 1, "born": _time, "end": _time + 2.7}]
+			_flies.append_array(started)
 		if not client.bag_loaded:
 			client.request_bags()
 	elif _time - _toast_at > 0.3:
@@ -466,7 +478,8 @@ func _confirm() -> void :
 	_close()
 	var tier: Dictionary = quote[0]
 	if client.buy_goods(ShopModel.buy_type(rec, renew), int(rec.gid), ShopModel.pay_coin(rec, _sheet_coin), int(tier.unit), int(quote[1])):
-		_pending = {"gid": int(rec.gid), "name": GarageModel.cap(str(rec.name)), "renew": renew, "at": _time}
+		var art: String = str(rec.art) if rec.avatar else (str(rec.face) if not str(rec.face).is_empty() else str(rec.icon))
+		_pending = {"gid": int(rec.gid), "tid": int(rec.tid), "art": art, "name": GarageModel.cap(str(rec.name)), "renew": renew, "at": _time}
 	else:
 		say("Chưa mua được lúc này.")
 
@@ -511,6 +524,7 @@ func _paint() -> void :
 	else:
 		_hide_edits()
 		_draw_tip()
+	_flies = RewardFly.paint(self, _flies)
 	if _focus != null and _focus.visible:
 		if not preload("res://battle/touch_gfx.gd").touch_screen():
 			_focus.grab_focus.call_deferred()
@@ -615,6 +629,18 @@ func _fit(picture: Texture2D, at: Vector2, box: Vector2, cap: float = 2.0) -> vo
 	var k: float = minf(minf(box.x / picture.get_width(), box.y / picture.get_height()), cap)
 	var extent: Vector2 = Vector2(picture.get_size()) * k
 	draw_texture_rect(picture, Rect2((at + (box - extent) / 2.0) * _f, extent * _f), false)
+
+
+func _draw_tank_face(face_path: String, at: Vector2, box_size: float, fallback: Texture2D = null) -> void :
+	var key: String = face_path.get_file().get_basename() if not face_path.is_empty() else ""
+	var folder: String = "l/t"
+	if not key.is_empty() and pack.garage.get("big", []).has(key) and pack.picture("l/tb/%s.webp" % key) != null:
+		folder = "l/tb"
+	var center: Vector2 = at + Vector2(box_size, box_size) * 0.5
+	var zoom: float = _f * (box_size / TankPortrait.BOX)
+	if not key.is_empty() and TankPortrait.draw(self, pack, key, 0, center * _f, zoom, _time, folder):
+		return
+	_fit(fallback if fallback != null else (pack.picture(face_path) if not face_path.is_empty() else null), at, Vector2(box_size, box_size))
 
 
 func _card_art(rec: Dictionary) -> Texture2D:
@@ -745,22 +771,24 @@ func _draw_big(rec: Dictionary, kind: String, o: Vector2) -> void :
 	var gift: bool = int(rec.ct) == 1
 	match kind:
 		"tank":
-			_fit(pack.picture(str(rec.face)), o + Vector2(27, 46), Vector2(196, 196))
+			_draw_tank_face(str(rec.face), o + Vector2(27, 46), 196.0)
 
 			_draw_skills(rec, o)
 			if own == 1:
-				_have(o + Vector2(-5, 337), 125.0, 16.0)
+				_have(o + Vector2(-5 if gift else 0, 337), 125.0 if gift else 250.0, 16.0)
 			else:
-				_fbutton("buy:" + key, "shop_buy_s", o + Vector2(24, 336))
+				var buy_x: float = 24.0 if gift else roundf((250.0 - _cell_size("shop_buy_s").x) * 0.5)
+				_fbutton("buy:" + key, "shop_buy_s", o + Vector2(buy_x, 336))
 			if gift:
 				_fbutton("gift:" + key, "shop_present_s", o + Vector2(95, 336))
 		"skin":
-			_fit(pack.picture(str(rec.face)), o + Vector2(27, 68), Vector2(196, 196))
+			_draw_tank_face(str(rec.face), o + Vector2(27, 68), 196.0)
 			_peek(rec, o + Vector2(27, 68), Vector2(196, 196), {"type": 29, "face": str(rec.face)}, true)
 			if own == 1:
 				_have(o + Vector2(0, 334), 125.0 if gift else 250.0, 20.0)
 			else:
-				_fbutton("buy:" + key, "shop_buy", o + Vector2(32, 336))
+				var buy_x: float = 32.0 if gift else roundf((250.0 - _cell_size("shop_buy").x) * 0.5)
+				_fbutton("buy:" + key, "shop_buy", o + Vector2(buy_x, 336))
 			if gift:
 				_fbutton("gift:" + key, "shop_present", o + Vector2(125, 336))
 		_:
@@ -768,8 +796,11 @@ func _draw_big(rec: Dictionary, kind: String, o: Vector2) -> void :
 			_fit(shoptt1[0], o + Vector2(37, 41), Vector2(180, 240), shoptt1[1])
 			_peek(rec, o + Vector2(37, 41), Vector2(180, 240), {}, true)
 			var renew: bool = own == 2
-			_fbutton(("repay:" if renew else "buy:") + key, "shop_repay" if renew else "shop_buy", o + Vector2(32, 336))
-			if gift and int(rec.vip) == 0:
+			var show_gift: bool = gift and int(rec.vip) == 0
+			var btn_cell: String = "shop_repay" if renew else "shop_buy"
+			var buy_x: float = 32.0 if show_gift else roundf((250.0 - _cell_size(btn_cell).x) * 0.5)
+			_fbutton(("repay:" if renew else "buy:") + key, btn_cell, o + Vector2(buy_x, 336))
+			if show_gift:
 				_fbutton("gift:" + key, "shop_present", o + Vector2(125, 336))
 			_hint("try:" + key, _fbutton("try:" + key, "shop_view3", o + Vector2(185, 9)), TRY_TIP)
 
@@ -940,7 +971,7 @@ func _draw_buy_tank(rec: Dictionary) -> void :
 	var at: Vector2 = _window(398.0, 520.0)
 	_fmid("shop_title_confirmpaygood", at + Vector2(0, 19), 398.0)
 	_fblit("shop_tankcell_bk", at + Vector2(88, 46))
-	_fit(pack.picture(str(rec.face)) if not str(rec.face).is_empty() else _card_art(rec), at + Vector2(99, 57), Vector2(200, 200))
+	_draw_tank_face(str(rec.face), at + Vector2(99, 57), 200.0, _card_art(rec))
 	_fwords(GarageModel.cap(str(rec.name)), BOLD, 16.0, Color.WHITE, "c", at + Vector2(88, 264), 222.0, 1.5, 24.0)
 	_fblit("shop_title_pay", at + Vector2(36, 296))
 	_draw_pay(rec, at + Vector2(136, 291))

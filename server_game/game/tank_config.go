@@ -139,6 +139,41 @@ func InitTankConfigs(staticDir string) {
 	godotSkillSet = skillSet
 	tankConfigCache = cache
 	tankConfigMu.Unlock()
+
+	LoadTankUpgradeXML(staticDir)
+}
+
+// GetTankConfigWithUpgrade returns a TankConfig with stats scaled for (tankLevel, stthLevel).
+func GetTankConfigWithUpgrade(tankID uint32, tankLevel, stthLevel uint8) *TankConfig {
+	baseCfg := GetTankConfig(tankID)
+	if tankLevel <= 1 && stthLevel == 0 {
+		return baseCfg
+	}
+	upStats := GetTankUpgradedStats(tankID, tankLevel, stthLevel)
+	if upStats == nil {
+		return baseCfg
+	}
+	cloned := *baseCfg
+	cloned.HP = upStats.HP
+	if upStats.MP > 0 {
+		cloned.MP = upStats.MP
+	}
+	if upStats.MoveSpeed > 0 {
+		cloned.MoveSpeed = int16(upStats.MoveSpeed)
+	}
+	if upStats.FireRateMS > 0 {
+		cloned.FireRateMS = int16(upStats.FireRateMS)
+	}
+	cloned.Combat = CombatStats{
+		Attack:    float64(upStats.Attack),
+		EnergyAtk: float64(upStats.EnergyAtk),
+		Armor:     float64(upStats.Armor),
+		EnergyDef: float64(upStats.EnergyDef),
+		Pierce:    float64(upStats.Pierce),
+		EnergyPen: float64(upStats.EnergyPen),
+	}
+	cloned.NormalBullet.Damage = upStats.Attack
+	return &cloned
 }
 
 // GetTankConfig returns the resolved TankConfig for tankID (never nil).

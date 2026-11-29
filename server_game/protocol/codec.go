@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log"
 )
 
 // Wire frame layout (little-endian):
@@ -60,6 +61,9 @@ func (w *Writer) Bytes() []byte {
 // BuildFrame wraps body bytes into a frame with header.
 func BuildFrame(msgID int16, sequence uint32, body []byte) []byte {
 	totalLen := FrameHeaderSize + len(body)
+	if totalLen > MaxFrameSize {
+		log.Printf("[protocol] ERROR: frame msg=%d totalLen=%d exceeds MaxFrameSize (%d)", msgID, totalLen, MaxFrameSize)
+	}
 	frame := make([]byte, totalLen)
 	binary.LittleEndian.PutUint16(frame[0:2], uint16(totalLen))
 	binary.LittleEndian.PutUint16(frame[2:4], uint16(msgID))

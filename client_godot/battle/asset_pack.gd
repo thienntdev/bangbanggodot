@@ -347,6 +347,7 @@ func _process(_delta: float) -> void :
 			var bytes: PackedByteArray = job[0]
 			var decoded: Image = Image.new()
 			if bytes.is_empty() or decoded.load_webp_from_buffer(bytes) != OK:
+				push_warning("[asset_pack] webp decode failed, bytes=%d" % bytes.size())
 				q.pop_front()
 				if not bytes.is_empty():
 					_relieve()
@@ -1724,6 +1725,8 @@ func picture(path: String) -> Texture2D:
 		return moving
 	if not ios_shrink:
 		_pic_used[path] = Time.get_ticks_msec()
+	if _qh1_fail.has(path):
+		picture_again(path, 5.0)
 	if not _pictures.has(path):
 		_pictures[path] = null
 		_fetch(path, true, func(texture: Variant) -> void :
@@ -2283,7 +2286,7 @@ func _versioned(job: Array, http: HTTPRequest, result: int, code: int, slow: boo
 	if bool(http.get_meta("versioned", false)):
 		if ok:
 			_vseen[group] = true
-		elif result == HTTPRequest.RESULT_SUCCESS and code >= 400 and code < 500 and code != 408 and code != 429 and not _vseen.has(group):
+		elif result == HTTPRequest.RESULT_SUCCESS and code >= 400 and code < 500 and code != 408 and code != 429:
 			_vprobe[str(job[0])] = true
 			(_slow if slow else _queue).push_front(job)
 			return true
@@ -2404,6 +2407,7 @@ func _pump() -> void :
 		http.set_meta("dl", [t0, 0, t0])
 
 		where[0] = _dl_route(str(job[0]), str(where[0]), http)
+		http.set_meta("last_url", str(where[0]))
 		if http.request(str(where[0]), AppSession.headers(str(where[0]))) != OK:
 			http.remove_meta("job")
 			if not _idle.has(http):
@@ -2442,6 +2446,8 @@ func _completed(result: int, code: int, _headers: PackedStringArray, body: Packe
 		if not ok and _retry(job, result, code, from_slow):
 			_pump()
 			return
+		if not ok:
+			push_warning("[asset_pack] http failed path=%s url=%s result=%d code=%d" % [str(job[0]), str(http.get_meta("last_url", "")), result, code])
 		if ok and str(job[0]).begins_with("m/"):
 			if _map_src.size() > 512:
 				_map_src.clear()

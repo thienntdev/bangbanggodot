@@ -48,50 +48,52 @@ func (h *ObserveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[observe] 👤 Character profile requested: charID=%d, name=%s", char.CharID, char.Name)
 
-	// Build tank list
-	var charTanks []map[string]interface{}
+	stats, elo := h.Store.GetCharStatsSnapshot(char.CharID)
+	gt := h.Store.GetGuildTeamInfo(char.CharID)
+	booster := h.Store.GetEquippedBooster(char.CharID)
+
+	// Build real tank list with per-tank wins, kills, assists, and fightScore (Chiến tích)
+	charTanks := make([]map[string]interface{}, 0, len(char.Tanks))
 	totalStars := 0
 	for _, t := range char.Tanks {
+		ts := stats.TankStats[t.TankID]
+		var wins, kills, assists int32
+		fightScore := game.BaseFightScore
+		if ts != nil {
+			wins = ts.Wins
+			kills = ts.Kills
+			assists = ts.Assists
+			fightScore = ts.FightScore()
+		}
 		charTanks = append(charTanks, map[string]interface{}{
 			"tank_tplt_id":    t.TankID,
 			"level":           t.TankLevel,
 			"external_id":     t.ExternalID,
 			"halo_id":         t.HaloID,
-			"skin_frame_type": 0,
+			"skin_frame_type": t.SkinFrameType,
 			"proficiency_val": t.ProficiencyVal,
-			"winmatchs":       t.WarCount,
-			"totalkill":       t.WarCount * 3,
-			"totalassist":     t.WarCount * 2,
-			"fightScore":      int(t.TankLevel) * 200,
+			"winmatchs":       wins,
+			"totalkill":       kills,
+			"totalassist":     assists,
+			"fightScore":      fightScore,
 		})
 		totalStars += int(t.TankLevel)
-	}
-
-	// Tech / Battle stats
-	techBlock := map[string]interface{}{
-		"totalmatchs":      10,
-		"winmatchs":        8,
-		"winpercent":       80,
-		"escapeprecent":    0,
-		"killerkingmatchs": 3,
-		"assistkingmatchs": 4,
-		"kda_count":        5,
-		"destroyer_count":  2,
-	}
-	emptyBlock := map[string]interface{}{
-		"totalmatchs":      0,
-		"winmatchs":        0,
-		"winpercent":       0,
-		"escapeprecent":    0,
-		"killerkingmatchs": 0,
-		"assistkingmatchs": 0,
-		"kda_count":        0,
-		"destroyer_count":  0,
 	}
 
 	avID := char.AvatarID
 	if avID == 0 {
 		avID = 2801001
+	}
+
+	var equippedHonors []uint32
+	if stats.EquippedHonorID > 0 {
+		equippedHonors = []uint32{stats.EquippedHonorID}
+	} else {
+		equippedHonors = []uint32{}
+	}
+	honorsList := stats.Honors
+	if honorsList == nil {
+		honorsList = []uint32{}
 	}
 
 	resp := map[string]interface{}{
@@ -105,23 +107,30 @@ func (h *ObserveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"char_name":           char.Name,
 		"char_level":          char.Level,
 		"char_avatar":         avID,
-		"char_decorate":       0,
-		"char_vippoint":       1000,
-		"char_vip_time":       0,
-		"char_super_vip_time": 0,
-		"guild_id":            0,
-		"guild_level":         0,
-		"guild_name":          "",
-		"team_id":             0,
-		"team_level":          0,
-		"team_name":           "",
+		"char_decorate":       char.DecorateID,
+		"char_vippoint":       stats.VipPoints,
+		"char_vip_time":       stats.VipTime,
+		"char_super_vip_time": stats.SuperVipTime,
+		"char_elo":            elo,
+		"elo_section_id":      game.EloSectionID(elo),
+		"char_charm":          stats.Charm,
+		"char_romantic":       stats.Romantic,
+		"char_honors":         honorsList,
+		"equipped_honor_ids":  equippedHonors,
+		"guild_id":            gt.GuildID,
+		"guild_level":         gt.GuildLevel,
+		"guild_name":          gt.GuildName,
+		"team_id":             gt.TeamID,
+		"team_level":          gt.TeamLevel,
+		"team_name":           gt.TeamName,
 		"military_star":       totalStars,
+		"booster":             booster,
 		"char_tank":           charTanks,
 		"char_tech": map[string]interface{}{
-			"total":     techBlock,
-			"pvp":       techBlock,
-			"league":    emptyBlock,
-			"ladderpvp": emptyBlock,
+			"total":     stats.Total.ToMap(),
+			"pvp":       stats.Pvp.ToMap(),
+			"league":    stats.League.ToMap(),
+			"ladderpvp": stats.LadderPvp.ToMap(),
 		},
 	}
 

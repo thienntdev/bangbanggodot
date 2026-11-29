@@ -254,7 +254,8 @@ func _pump() -> void :
 	_loading = str(_queue.pop_front())
 	var path: String = str(PATHS.get(_loading, ""))
 	if _loading == "user":
-		path = "/getuseraward.php?account_id=%d" % client.account_id
+		var uid: int = client.account_oid if client.account_oid > 0 else client.account_id
+		path = "/getuseraward.php?account_id=%d" % uid
 	_http.cancel_request()
 	var url: String = client.config.origin + path
 	if _http.request(url, AppSession.headers(url)) != OK:
@@ -2057,7 +2058,7 @@ func _activate(id: String) -> void :
 			"normal":
 				_switch_wheel(1)
 			"buy":
-				page_asked.emit("events:card")
+				quick_buy_asked.emit(_ball())
 			"rank_prev":
 				_rank_page = maxi(0, _rank_page - 1)
 			"rank_next":

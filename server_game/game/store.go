@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math/big"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,16 +36,22 @@ type Character struct {
 	Name           string
 	Level          uint8
 	Exp            int32
-	Cash           int32 // xu
-	Golden         int32 // xu khoá
+	Cash           int32 // xu vàng
+	Golden         int32 // xu khóa
 	Silver         int32 // bạc
 	Thew           int32 // thể lực
 	AvatarID       uint32
 	DecorateID     uint32 // background template ID
 	VipLevel       uint8
+	VipPoints      uint32
+	VipTime        uint32
+	SuperVipTime   uint32
+	CardUntil      uint32
+	CardPicked     uint32
 	Elo            int32
 	CharOption     string // JSON key binding / smartcast settings (persisted in DB `data` JSONB)
 	SettingFlag    uint32 // client setting flags (persisted in DB `data` JSONB)
+	Stats          *CharacterStats // combat & profile stats (persisted in DB `data` JSONB)
 	Tanks          []PlayerTank
 	Items          []PlayerItem
 	Created        time.Time
@@ -138,8 +145,8 @@ CREATE TABLE IF NOT EXISTS characters (
     level SMALLINT NOT NULL DEFAULT 1,
     exp INT NOT NULL DEFAULT 0,
     cash INT NOT NULL DEFAULT 10000,
-    golden INT NOT NULL DEFAULT 5000,
-    silver INT NOT NULL DEFAULT 50000,
+    golden INT NOT NULL DEFAULT 50000,
+    silver INT NOT NULL DEFAULT 5000,
     thew INT NOT NULL DEFAULT 200,
     avatar_id INT NOT NULL DEFAULT 0,
     vip_level SMALLINT NOT NULL DEFAULT 0,
@@ -190,6 +197,8 @@ CREATE TABLE IF NOT EXISTS character_items (
     up_level SMALLINT NOT NULL DEFAULT 0,
     exp INT NOT NULL DEFAULT 0,
     rank SMALLINT NOT NULL DEFAULT 1,
+    up_cost INT NOT NULL DEFAULT 0,
+    rank_cost INT NOT NULL DEFAULT 0,
     ext_flag INT NOT NULL DEFAULT 0,
     life_time INT NOT NULL DEFAULT 0,
     create_time INT NOT NULL DEFAULT 0,
@@ -200,6 +209,8 @@ CREATE TABLE IF NOT EXISTS character_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_character_items_char_cont ON character_items(char_id, cont_type);
+ALTER TABLE character_items ADD COLUMN IF NOT EXISTS up_cost INT NOT NULL DEFAULT 0;
+ALTER TABLE character_items ADD COLUMN IF NOT EXISTS rank_cost INT NOT NULL DEFAULT 0;
 
 -- 5. Guilds
 CREATE TABLE IF NOT EXISTS guilds (
@@ -331,6 +342,11 @@ BEGIN
 END $$;
 `
 
+// DB returns the underlying PostgreSQL handle (may be nil in in-memory mode).
+func (s *Store) DB() *sql.DB {
+	return s.db
+}
+
 // NewStore creates a new in-memory only Store.
 func NewStore() *Store {
 	s := &Store{
@@ -389,6 +405,9 @@ func NewStoreWithDB(databaseURL string) (*Store, error) {
 		return nil, fmt.Errorf("auto-migrate schema: %w", err)
 	}
 
+	// Fix permanent tanks previously saved with cont_type=1 (HIRE) instead of 0 (OWN)
+	_, _ = s.db.Exec(`UPDATE character_tanks SET cont_type = 0 WHERE cont_type = 1 AND exist_time = 0`)
+
 	if err := s.loadAllDataFromDB(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("load database: %w", err)
@@ -444,6 +463,8 @@ func (s *Store) loadAllDataFromDB() error {
 		SELECT char_id, user_id, char_uuid, name, level, exp, cash, golden, silver, thew, avatar_id, vip_level, elo,
 		       COALESCE(data->>'char_option', '') AS char_option,
 		       COALESCE((data->>'setting_flag')::INT, 0) AS setting_flag,
+		       COALESCE((data->>'decorate_id')::INT, 0) AS decorate_id,
+		       COALESCE(data->>'stats', '') AS stats_json,
 		       created_at
 		FROM characters
 	`)
@@ -454,13 +475,14 @@ func (s *Store) loadAllDataFromDB() error {
 
 	var maxCharID uint32 = 10000
 	for charRows.Next() {
-		var cid, uid, avatar int64
+		var cid, uid, avatar, decorate int64
 		var lvl, vip int16
 		var settingFlag int64
+		var statsJSON string
 		c := &Character{}
 		if err := charRows.Scan(
 			&cid, &uid, &c.CharUuid, &c.Name, &lvl, &c.Exp, &c.Cash, &c.Golden, &c.Silver,
-			&c.Thew, &avatar, &vip, &c.Elo, &c.CharOption, &settingFlag, &c.Created,
+			&c.Thew, &avatar, &vip, &c.Elo, &c.CharOption, &settingFlag, &decorate, &statsJSON, &c.Created,
 		); err != nil {
 			return fmt.Errorf("scan character: %w", err)
 		}
@@ -468,8 +490,18 @@ func (s *Store) loadAllDataFromDB() error {
 		c.UserID = uint32(uid)
 		c.Level = uint8(lvl)
 		c.AvatarID = uint32(avatar)
+		c.DecorateID = uint32(decorate)
 		c.VipLevel = uint8(vip)
 		c.SettingFlag = uint32(settingFlag)
+		if statsJSON != "" {
+			st := newCharacterStats()
+			if err := json.Unmarshal([]byte(statsJSON), st); err == nil {
+				c.Stats = st
+				c.VipPoints = st.VipPoints
+				c.VipTime = st.VipTime
+				c.SuperVipTime = st.SuperVipTime
+			}
+		}
 		if c.CharID > maxCharID {
 			maxCharID = c.CharID
 		}
@@ -532,7 +564,7 @@ func (s *Store) loadAllDataFromDB() error {
 	// 4. Load items
 	itemRows, err := s.db.QueryContext(ctx, `
 		SELECT item_uuid, char_id, cont_type, slot_no, template_id, count, level, up_level,
-		       exp, rank, ext_flag, life_time, create_time
+		       exp, rank, up_cost, rank_cost, ext_flag, life_time, create_time
 		FROM character_items
 	`)
 	if err != nil {
@@ -545,11 +577,11 @@ func (s *Store) loadAllDataFromDB() error {
 		var itemUuid string
 		var cid, tpltID, extFlag, lifeTime, createTime int64
 		var contType, slotNo, level, upLevel, rank int16
-		var count, exp int32
+		var count, exp, upCost, rankCost int32
 
 		if err := itemRows.Scan(
 			&itemUuid, &cid, &contType, &slotNo, &tpltID, &count, &level, &upLevel,
-			&exp, &rank, &extFlag, &lifeTime, &createTime,
+			&exp, &rank, &upCost, &rankCost, &extFlag, &lifeTime, &createTime,
 		); err != nil {
 			return fmt.Errorf("scan item: %w", err)
 		}
@@ -565,6 +597,8 @@ func (s *Store) loadAllDataFromDB() error {
 				UpLevel:    uint8(upLevel),
 				Exp:        exp,
 				Rank:       uint8(rank),
+				UpCost:     upCost,
+				RankCost:   rankCost,
 				ExtFlag:    uint32(extFlag),
 				LifeTime:   uint32(lifeTime),
 				CreateTime: uint32(createTime),
@@ -695,9 +729,9 @@ func (s *Store) Register(username, password string) (*Character, error) {
 		Name:     username,
 		Level:    1,
 		Exp:      0,
-		Cash:     10000,
-		Golden:   5000,
-		Silver:   50000,
+		Cash:     10000, // xu vàng
+		Golden:   50000, // xu khóa
+		Silver:   5000,  // bạc
 		Thew:     200,
 		AvatarID: 0,
 		VipLevel: 0,
@@ -842,6 +876,107 @@ func (s *Store) GetUserCharacters(userID uint32) []*Character {
 	return list
 }
 
+// GetCharacterByUUIDForUser returns the character matching charUUID owned by userID.
+func (s *Store) GetCharacterByUUIDForUser(userID uint32, charUUID string) *Character {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, cid := range s.userChars[userID] {
+		if c, ok := s.characters[cid]; ok && c.CharUuid == charUUID {
+			return c
+		}
+	}
+	return nil
+}
+
+// GetCharacterByName returns the first character matching name.
+func (s *Store) GetCharacterByName(name string) *Character {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.characters {
+		if strings.EqualFold(c.Name, name) {
+			return c
+		}
+	}
+	return nil
+}
+
+// GetCharacterByUUID returns the character matching charUUID.
+func (s *Store) GetCharacterByUUID(charUUID string) *Character {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.characters {
+		if c.CharUuid == charUUID {
+			return c
+		}
+	}
+	return nil
+}
+
+// CreateCharacterForUser creates an additional character for an existing user.
+func (s *Store) CreateCharacterForUser(userID uint32, name string, sex uint32) (*Character, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if name == "" {
+		return nil, fmt.Errorf("empty name")
+	}
+	for _, c := range s.characters {
+		if c.Name == name {
+			return nil, fmt.Errorf("name already taken")
+		}
+	}
+	charID := s.nextCharID.Add(1)
+	charUuid := generateUUID()
+	nowSec := uint32(time.Now().Unix())
+	avatarID := uint32(2801001)
+	if sex == 2 {
+		avatarID = 2802001
+	}
+	tanks := []PlayerTank{
+		{
+			TankUuid:  generateUUID(),
+			TankID:    10000001, // Iron Man
+			TankLevel: 1,
+			ExtFlag:   2, // JOIN_BATTLE
+			ContType:  1,
+			OwnTime:   nowSec,
+		},
+	}
+	newChar := &Character{
+		CharID:   charID,
+		UserID:   userID,
+		CharUuid: charUuid,
+		Name:     name,
+		Level:    1,
+		Cash:     10000,
+		Golden:   50000,
+		Silver:   5000,
+		Thew:     200,
+		AvatarID: avatarID,
+		Elo:      1000,
+		Tanks:    tanks,
+		Created:  time.Now(),
+	}
+	if s.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO characters (char_id, user_id, char_uuid, name, level, exp, cash, golden, silver, thew, avatar_id, vip_level, elo, created_at, updated_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW(),NOW())
+		`, newChar.CharID, newChar.UserID, newChar.CharUuid, newChar.Name, newChar.Level, newChar.Exp, newChar.Cash, newChar.Golden, newChar.Silver, newChar.Thew, newChar.AvatarID, newChar.VipLevel, newChar.Elo); err != nil {
+			return nil, err
+		}
+		for _, t := range newChar.Tanks {
+			_, _ = s.db.ExecContext(ctx, `
+				INSERT INTO character_tanks (tank_uuid, char_id, tank_id, tank_level, ext_flag, cont_type, own_time, created_at, updated_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,NOW(),NOW())
+			`, t.TankUuid, newChar.CharID, t.TankID, t.TankLevel, t.ExtFlag, t.ContType, t.OwnTime)
+		}
+	}
+	s.characters[charID] = newChar
+	s.userChars[userID] = append(s.userChars[userID], charID)
+	return newChar, nil
+}
+
 // FindCharacterByIdentity finds a character by UUID, numeric ID, or name.
 func (s *Store) FindCharacterByIdentity(identity string) *Character {
 	s.mu.RLock()
@@ -884,7 +1019,61 @@ func (s *Store) FindCharacterByIdentity(identity string) *Character {
 	return nil
 }
 
-// LevelUpTank increases tank level (1 -> 6).
+// consumeItemsLocked checks and deducts all required item costs from c.Items and persists to DB.
+// Caller must hold s.mu.Lock().
+func (s *Store) consumeItemsLocked(c *Character, costs []ItemCost) error {
+	if len(costs) == 0 {
+		return nil
+	}
+	// 1. Verify availability across all containers
+	for _, cost := range costs {
+		if cost.Count <= 0 {
+			continue
+		}
+		var have int32
+		for _, it := range c.Items {
+			if it.TemplateID == cost.ItemID {
+				have += it.Count
+			}
+		}
+		if have < cost.Count {
+			return fmt.Errorf("thiếu vật phẩm %d (cần %d, có %d)", cost.ItemID, cost.Count, have)
+		}
+	}
+
+	// 2. Deduct and persist
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	for _, cost := range costs {
+		rem := cost.Count
+		for i := 0; i < len(c.Items) && rem > 0; {
+			if c.Items[i].TemplateID != cost.ItemID {
+				i++
+				continue
+			}
+			if c.Items[i].Count <= rem {
+				rem -= c.Items[i].Count
+				uuid := c.Items[i].ItemUuid
+				c.Items = append(c.Items[:i], c.Items[i+1:]...)
+				if s.db != nil {
+					_, _ = s.db.ExecContext(ctx, `DELETE FROM character_items WHERE item_uuid = $1`, uuid)
+				}
+			} else {
+				c.Items[i].Count -= rem
+				rem = 0
+				if s.db != nil {
+					_, _ = s.db.ExecContext(ctx, `UPDATE character_items SET count = $1, updated_at = NOW() WHERE item_uuid = $2`,
+						c.Items[i].Count, c.Items[i].ItemUuid)
+				}
+				i++
+			}
+		}
+	}
+	return nil
+}
+
+// LevelUpTank increases tank level (1 -> 6) after all strengthen steps at the current level are done.
 func (s *Store) LevelUpTank(charID uint32, tankUUID string) (*PlayerTank, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -909,23 +1098,42 @@ func (s *Store) LevelUpTank(charID uint32, tankUUID string) (*PlayerTank, error)
 		return nil, fmt.Errorf("tank đã đạt cấp tối đa (Level 6)")
 	}
 
+	maxSteps := GetStrengthenStepCount(target.TankID, target.TankLevel)
+	if maxSteps > 0 && target.StthLevel < maxSteps {
+		return nil, fmt.Errorf("cần cường hoá đủ %d/%d bước trước khi tăng cấp", target.StthLevel, maxSteps)
+	}
+
+	curUp := GetTankUpEntry(target.TankID, target.TankLevel)
+	nextUp := GetTankUpEntry(target.TankID, target.TankLevel+1)
+	if curUp != nil {
+		if err := s.consumeItemsLocked(c, curUp.Costs); err != nil {
+			return nil, err
+		}
+	}
+
 	target.TankLevel++
 	target.StthLevel = 0
+	if nextUp != nil && nextUp.ExternalID > 0 {
+		if target.ExternalID == 0 || (curUp != nil && target.ExternalID == curUp.ExternalID) {
+			target.ExternalID = nextUp.ExternalID
+		}
+	}
 
 	if s.db != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		s.db.ExecContext(ctx, `
+		_, _ = s.db.ExecContext(ctx, `
 			UPDATE character_tanks 
-			SET tank_level = $1, stth_level = $2, updated_at = NOW() 
-			WHERE tank_uuid = $3
-		`, target.TankLevel, target.StthLevel, target.TankUuid)
+			SET tank_level = $1, stth_level = $2, external_id = $3, updated_at = NOW() 
+			WHERE tank_uuid = $4
+		`, target.TankLevel, target.StthLevel, target.ExternalID, target.TankUuid)
 	}
 
-	return target, nil
+	cp := *target
+	return &cp, nil
 }
 
-// StrengthenTank increases strengthen level.
+// StrengthenTank increases strengthen level using TankStrengthenTemplate_table.xml costs.
 func (s *Store) StrengthenTank(charID uint32, tankUUID string) (*PlayerTank, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -946,20 +1154,33 @@ func (s *Store) StrengthenTank(charID uint32, tankUUID string) (*PlayerTank, err
 		return nil, fmt.Errorf("tank %s not found", tankUUID)
 	}
 
+	nextStep := target.StthLevel + 1
+	stepCfg := GetStrengthenStep(target.TankID, target.TankLevel, nextStep)
+	maxSteps := GetStrengthenStepCount(target.TankID, target.TankLevel)
+	if maxSteps > 0 && stepCfg == nil {
+		return nil, fmt.Errorf("tank đã cường hoá tối đa ở cấp %d", target.TankLevel)
+	}
+	if stepCfg != nil {
+		if err := s.consumeItemsLocked(c, stepCfg.Costs); err != nil {
+			return nil, err
+		}
+	}
+
 	target.StthLevel++
 	target.StthCount++
 
 	if s.db != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		s.db.ExecContext(ctx, `
+		_, _ = s.db.ExecContext(ctx, `
 			UPDATE character_tanks 
 			SET stth_level = $1, stth_count = $2, updated_at = NOW() 
 			WHERE tank_uuid = $3
 		`, target.StthLevel, target.StthCount, target.TankUuid)
 	}
 
-	return target, nil
+	cp := *target
+	return &cp, nil
 }
 
 // GetPlayerItems retrieves items in a container for a character.
@@ -1033,8 +1254,8 @@ func (s *Store) UseItem(charID uint32, contType uint8, slotNo int16, count int32
 	return it, c, nil
 }
 
-// CleanUpCont sorts and defragments items in a container.
-func (s *Store) CleanUpCont(charID uint32, contType uint8) []PlayerItem {
+// CleanUpCont merges stackable items, sorts by TemplateID, defragments slots, and persists to DB.
+func (s *Store) CleanUpCont(charID uint32, contType uint8, stackLimits map[uint32]int32) []PlayerItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1043,21 +1264,77 @@ func (s *Store) CleanUpCont(charID uint32, contType uint8) []PlayerItem {
 		return nil
 	}
 
-	var slot int16 = 0
-	var updated []PlayerItem
-	for i := range c.Items {
-		if c.Items[i].ContType == contType {
-			c.Items[i].SlotNo = slot
-			updated = append(updated, c.Items[i])
-			if s.db != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				s.db.ExecContext(ctx, "UPDATE character_items SET slot_no = $1 WHERE item_uuid = $2", slot, c.Items[i].ItemUuid)
-				cancel()
+	var kept []PlayerItem
+	var others []PlayerItem
+	var deletedUUIDs []string
+
+	// Group items in target container, merging stacks of identical TemplateID up to stackMax.
+	for _, it := range c.Items {
+		if it.ContType != contType {
+			others = append(others, it)
+			continue
+		}
+		maxStack := int32(9999)
+		if stackLimits != nil {
+			if lm, ok := stackLimits[it.TemplateID]; ok && lm > 0 {
+				maxStack = lm
 			}
-			slot++
+		}
+		rem := it.Count
+		if maxStack > 1 {
+			for j := range kept {
+				if kept[j].TemplateID == it.TemplateID && kept[j].Count < maxStack {
+					space := maxStack - kept[j].Count
+					add := rem
+					if add > space {
+						add = space
+					}
+					kept[j].Count += add
+					rem -= add
+					if rem <= 0 {
+						break
+					}
+				}
+			}
+		}
+		if rem <= 0 {
+			deletedUUIDs = append(deletedUUIDs, it.ItemUuid)
+		} else {
+			it.Count = rem
+			kept = append(kept, it)
 		}
 	}
-	return updated
+
+	// Simple insertion sort by TemplateID for tidy bag order
+	for i := 1; i < len(kept); i++ {
+		cur := kept[i]
+		j := i - 1
+		for j >= 0 && kept[j].TemplateID > cur.TemplateID {
+			kept[j+1] = kept[j]
+			j--
+		}
+		kept[j+1] = cur
+	}
+
+	for i := range kept {
+		kept[i].SlotNo = int16(i)
+	}
+
+	c.Items = append(others, kept...)
+
+	if s.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, uuid := range deletedUUIDs {
+			_, _ = s.db.ExecContext(ctx, "DELETE FROM character_items WHERE item_uuid = $1", uuid)
+		}
+		for _, it := range kept {
+			_, _ = s.db.ExecContext(ctx, "UPDATE character_items SET slot_no = $1, count = $2, updated_at = NOW() WHERE item_uuid = $3",
+				it.SlotNo, it.Count, it.ItemUuid)
+		}
+	}
+
+	return kept
 }
 
 // CreateSession creates a session for a character.
@@ -1093,12 +1370,111 @@ func (s *Store) GetSession(key uint32) *Session {
 	return sess
 }
 
+// SaveCharacter persists a character's core state, tanks, and items to PostgreSQL.
+func (s *Store) SaveCharacter(charID uint32) {
+	s.mu.RLock()
+	c := s.characters[charID]
+	if c == nil || s.db == nil {
+		s.mu.RUnlock()
+		return
+	}
+	cash, golden, silver := c.Cash, c.Golden, c.Silver
+	level, exp, thew := c.Level, c.Exp, c.Thew
+	avatarID, vipLevel, elo := c.AvatarID, c.VipLevel, c.Elo
+	decorateID, settingFlag, charOption := c.DecorateID, c.SettingFlag, c.CharOption
+	var statsBytes []byte
+	if c.Stats != nil {
+		statsBytes, _ = json.Marshal(c.Stats)
+	}
+	tanks := make([]PlayerTank, len(c.Tanks))
+	copy(tanks, c.Tanks)
+	items := make([]PlayerItem, len(c.Items))
+	copy(items, c.Items)
+	s.mu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE characters SET
+			level = $1, exp = $2, cash = $3, golden = $4, silver = $5,
+			thew = $6, avatar_id = $7, vip_level = $8, elo = $9,
+			data = jsonb_set(
+				jsonb_set(
+					jsonb_set(
+						COALESCE(data, '{}'),
+						'{decorate_id}', to_jsonb($10::int)
+					),
+					'{setting_flag}', to_jsonb($11::int)
+				),
+				'{char_option}', to_jsonb($12::text)
+			),
+			updated_at = NOW()
+		WHERE char_id = $13`,
+		level, exp, cash, golden, silver,
+		thew, avatarID, vipLevel, elo,
+		decorateID, settingFlag, charOption,
+		charID,
+	)
+	if len(statsBytes) > 0 {
+		_, _ = s.db.ExecContext(ctx,
+			`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
+			string(statsBytes), charID)
+	}
+
+	for _, t := range tanks {
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE character_tanks SET
+				tank_level = $1, tank_exp = $2, stth_level = $3, stth_count = $4,
+				ext_flag = $5, external_id = $6, halo_id = $7,
+				war_count = $8, week_war_count = $9, proficiency_val = $10,
+				battle_gains = $11, tal_page_uuid = $12, updated_at = NOW()
+			WHERE tank_uuid = $13`,
+			t.TankLevel, t.TankExp, t.StthLevel, t.StthCount,
+			t.ExtFlag, t.ExternalID, t.HaloID,
+			t.WarCount, t.WeekWarCount, t.ProficiencyVal,
+			t.BattleGains, t.TalPageUuid, t.TankUuid,
+		)
+	}
+
+	for _, it := range items {
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE character_items SET
+				slot_no = $1, count = $2, ext_flag = $3, updated_at = NOW()
+			WHERE item_uuid = $4`,
+			it.SlotNo, it.Count, it.ExtFlag, it.ItemUuid,
+		)
+	}
+}
+
+// SaveAll persists all in-memory characters to PostgreSQL (used before server shutdown).
+func (s *Store) SaveAll() {
+	if s.db == nil {
+		return
+	}
+	s.mu.RLock()
+	ids := make([]uint32, 0, len(s.characters))
+	for cid := range s.characters {
+		ids = append(ids, cid)
+	}
+	s.mu.RUnlock()
+	for _, cid := range ids {
+		s.SaveCharacter(cid)
+	}
+	log.Printf("[db] Saved %d characters to PostgreSQL.", len(ids))
+}
+
 // Close closes DB connection.
 func (s *Store) Close() error {
 	if s.db != nil {
 		return s.db.Close()
 	}
 	return nil
+}
+
+// GetDB returns the underlying *sql.DB (may be nil for in-memory store).
+func (s *Store) GetDB() *sql.DB {
+	return s.db
 }
 
 // ChangeBattleTank sets active battle tank (ext_flag = 2) and clears it from all other tanks.
@@ -1147,6 +1523,44 @@ type ShopOfferInfo struct {
 	IsTank        bool
 	ItemID        uint32
 	ContainerType uint8
+	BuyType       int32
+	MaxCount      int32
+	Prices        [3]int32
+}
+
+// DeductCurrency deducts cash, gift (Xu Khóa), or silver (Bạc) from charID.
+func (s *Store) DeductCurrency(charID uint32, currName string, amount int32) error {
+	if amount <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return fmt.Errorf("không tìm thấy nhân vật")
+	}
+	switch currName {
+	case "cash":
+		if c.Cash < amount {
+			return fmt.Errorf("không đủ Vàng")
+		}
+		c.Cash -= amount
+	case "gift":
+		if c.Golden < amount {
+			return fmt.Errorf("không đủ Xu Khóa")
+		}
+		c.Golden -= amount
+	default:
+		if c.Silver < amount {
+			return fmt.Errorf("không đủ Bạc")
+		}
+		c.Silver -= amount
+	}
+	if s.db != nil {
+		_, _ = s.db.Exec("UPDATE characters SET cash = $1, golden = $2, silver = $3, updated_at = NOW() WHERE char_id = $4",
+			c.Cash, c.Golden, c.Silver, c.CharID)
+	}
+	return nil
 }
 
 // BuyGoods processes purchases from the shop, deducts coins, and adds tanks or items.
@@ -1165,30 +1579,46 @@ func (s *Store) BuyGoods(charID uint32, goodsID uint32, coinType uint32, price i
 	totalCost := price * count
 
 	// 1. Kiểm tra và trừ tiền (CoinType: 1: Xu, 2: Bạc, 3: Xu Khóa)
+	// Quy tắc: Nếu dùng Xu Khóa (3) → ưu tiên trừ Xu Khóa trước, thiếu trừ tiếp Xu.
+	//          Nếu dùng Xu (1) → ưu tiên trừ Xu Khóa trước, thiếu trừ tiếp Xu.
+	//          Bạc (2) trừ riêng, không phối hợp.
 	switch coinType {
-	case 1:
-		if c.Cash < totalCost {
-			return nil, nil, nil, fmt.Errorf("không đủ Xu")
+	case 1, 3:
+		// Xu và Xu Khóa có thể hoán đổi — ưu tiên trừ Xu Khóa trước
+		combined := c.Golden + c.Cash
+		if combined < totalCost {
+			return nil, nil, nil, fmt.Errorf("không đủ Xu/Xu Khóa (cần %d, có %d Xu Khóa + %d Xu)", totalCost, c.Golden, c.Cash)
 		}
-		c.Cash -= totalCost
+		// Trừ Xu Khóa trước
+		fromGolden := totalCost
+		if fromGolden > c.Golden {
+			fromGolden = c.Golden
+		}
+		fromCash := totalCost - fromGolden
+		c.Golden -= fromGolden
+		c.Cash -= fromCash
+		log.Printf("[shop] 💰 Trừ %d Xu Khóa + %d Xu (tổng %d) cho goods %d", fromGolden, fromCash, totalCost, goodsID)
 	case 2:
 		if c.Silver < totalCost {
-			return nil, nil, nil, fmt.Errorf("không đủ Bạc")
+			return nil, nil, nil, fmt.Errorf("không đủ Bạc (cần %d, có %d)", totalCost, c.Silver)
 		}
 		c.Silver -= totalCost
-	case 3:
-		if c.Golden < totalCost {
-			return nil, nil, nil, fmt.Errorf("không đủ Xu Khóa")
-		}
-		c.Golden -= totalCost
+		log.Printf("[shop] 💰 Trừ %d Bạc cho goods %d", totalCost, goodsID)
 	default:
-		// Fallback check
-		if c.Silver >= totalCost {
+		// Fallback: thử Xu Khóa + Xu trước, rồi Bạc
+		combined := c.Golden + c.Cash
+		if combined >= totalCost {
+			fromGolden := totalCost
+			if fromGolden > c.Golden {
+				fromGolden = c.Golden
+			}
+			fromCash := totalCost - fromGolden
+			c.Golden -= fromGolden
+			c.Cash -= fromCash
+		} else if c.Silver >= totalCost {
 			c.Silver -= totalCost
-		} else if c.Golden >= totalCost {
-			c.Golden -= totalCost
-		} else if c.Cash >= totalCost {
-			c.Cash -= totalCost
+		} else {
+			return nil, nil, nil, fmt.Errorf("không đủ tiền (cần %d)", totalCost)
 		}
 	}
 
@@ -1251,43 +1681,129 @@ func (s *Store) BuyGoods(charID uint32, goodsID uint32, coinType uint32, price i
 			}
 		}
 
-		usedSlots := make(map[int16]bool)
-		for _, it := range c.Items {
-			if it.ContType == contType {
-				usedSlots[it.SlotNo] = true
-			}
-		}
-		slotNo := int16(0)
-		for s := int16(0); s < 100; s++ {
-			if !usedSlots[s] {
-				slotNo = s
-				break
+		isTimedCosmetic := contType == 4 || contType == 7
+		days := uint32(30)
+		if isTimedCosmetic && offer != nil {
+			if offer.Prices[1] > 0 && price == offer.Prices[1] {
+				days = 90
+			} else if offer.Prices[2] > 0 && price == offer.Prices[2] {
+				days = 365
 			}
 		}
 
-		newItem := PlayerItem{
-			ItemUuid:   generateUUID(),
-			ContType:   contType,
-			SlotNo:     slotNo,
-			TemplateID: itemID,
-			Count:      count,
-			Level:      1,
-			Rank:       1,
-			CreateTime: nowSec,
+		const timeStart = uint32(4)
+		// Gia hạn thời trang (BuyType=7) hoặc trang trí (BuyType=14)
+		if isTimedCosmetic && offer != nil && (offer.BuyType == 7 || offer.BuyType == 14) {
+			for i := range c.Items {
+				if c.Items[i].ContType == contType && c.Items[i].TemplateID == itemID {
+					if (c.Items[i].ExtFlag & timeStart) != 0 {
+						base := nowSec
+						if c.Items[i].LifeTime > base {
+							base = c.Items[i].LifeTime
+						}
+						c.Items[i].LifeTime = base + days*86400
+					} else {
+						c.Items[i].LifeTime += days
+					}
+					if s.db != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						s.db.ExecContext(ctx, "UPDATE character_items SET life_time = $1, updated_at = NOW() WHERE item_uuid = $2",
+							c.Items[i].LifeTime, c.Items[i].ItemUuid)
+					}
+					copyItem := c.Items[i]
+					addedItem = &copyItem
+					break
+				}
+			}
 		}
-		c.Items = append(c.Items, newItem)
-		addedItem = &newItem
 
-		if s.db != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			s.db.ExecContext(ctx, `
-				INSERT INTO character_items (
-					item_uuid, char_id, cont_type, slot_no, template_id, count, level, up_level,
-					exp, rank, ext_flag, life_time, create_time, created_at, updated_at
-				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
-			`, newItem.ItemUuid, c.CharID, newItem.ContType, newItem.SlotNo, newItem.TemplateID, newItem.Count, newItem.Level, newItem.UpLevel,
-				newItem.Exp, newItem.Rank, newItem.ExtFlag, newItem.LifeTime, newItem.CreateTime)
+		if addedItem == nil {
+			rem := count
+			// Tự động cộng vào stack nếu là VP (2) hoặc Nguyên liệu (3) có thể xếp chồng
+			if (contType == 2 || contType == 3) && (offer == nil || offer.MaxCount != 1) {
+				maxStack := int32(9999)
+				if offer != nil && offer.MaxCount > 1 {
+					maxStack = offer.MaxCount
+				}
+				for i := range c.Items {
+					if rem <= 0 {
+						break
+					}
+					if c.Items[i].ContType == contType && c.Items[i].TemplateID == itemID && c.Items[i].LifeTime == 0 && c.Items[i].Count < maxStack {
+						add := rem
+						if c.Items[i].Count+add > maxStack {
+							add = maxStack - c.Items[i].Count
+						}
+						c.Items[i].Count += add
+						rem -= add
+						if s.db != nil {
+							ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+							defer cancel()
+							s.db.ExecContext(ctx, "UPDATE character_items SET count = $1, updated_at = NOW() WHERE item_uuid = $2",
+								c.Items[i].Count, c.Items[i].ItemUuid)
+						}
+						copyItem := c.Items[i]
+						addedItem = &copyItem
+					}
+				}
+			}
+
+			for rem > 0 {
+				add := rem
+				maxStack := int32(9999)
+				if offer != nil && offer.MaxCount > 0 {
+					maxStack = offer.MaxCount
+				}
+				if add > maxStack {
+					add = maxStack
+				}
+				rem -= add
+
+				usedSlots := make(map[int16]bool)
+				for _, it := range c.Items {
+					if it.ContType == contType {
+						usedSlots[it.SlotNo] = true
+					}
+				}
+				slotNo := int16(0)
+				for s := int16(0); s < 200; s++ {
+					if !usedSlots[s] {
+						slotNo = s
+						break
+					}
+				}
+
+				var lifeTime uint32
+				if isTimedCosmetic {
+					lifeTime = days
+				}
+				newItem := PlayerItem{
+					ItemUuid:   generateUUID(),
+					ContType:   contType,
+					SlotNo:     slotNo,
+					TemplateID: itemID,
+					Count:      add,
+					Level:      1,
+					Rank:       1,
+					LifeTime:   lifeTime,
+					CreateTime: nowSec,
+				}
+				c.Items = append(c.Items, newItem)
+				addedItem = &newItem
+
+				if s.db != nil {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					s.db.ExecContext(ctx, `
+						INSERT INTO character_items (
+							item_uuid, char_id, cont_type, slot_no, template_id, count, level, up_level,
+							exp, rank, ext_flag, life_time, create_time, created_at, updated_at
+						) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
+					`, newItem.ItemUuid, c.CharID, newItem.ContType, newItem.SlotNo, newItem.TemplateID, newItem.Count, newItem.Level, newItem.UpLevel,
+						newItem.Exp, newItem.Rank, newItem.ExtFlag, newItem.LifeTime, newItem.CreateTime)
+				}
+			}
 		}
 	}
 
@@ -1328,15 +1844,15 @@ func (s *Store) SetCharOption(charID uint32, optionJSON string) {
 	}
 	c.CharOption = optionJSON
 	if s.db != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			s.db.ExecContext(ctx, `
-				UPDATE characters 
-				SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{char_option}', to_jsonb($1::text)), updated_at = NOW()
-				WHERE char_id = $2
-			`, optionJSON, charID)
-		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := s.db.ExecContext(ctx, `
+			UPDATE characters 
+			SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{char_option}', to_jsonb($1::text)), updated_at = NOW()
+			WHERE char_id = $2
+		`, optionJSON, charID); err != nil {
+			log.Printf("[db] ⚠️ SetCharOption failed for char %d: %v", charID, err)
+		}
 	}
 }
 
@@ -1372,6 +1888,522 @@ func (s *Store) SetSettingFlag(charID uint32, flags uint32) {
 			`, string(flagStr), charID)
 		}()
 	}
+}
+
+// HelperOp performs level-up (op=1), strengthen (op=2), or rank-up (op=3) on a Pet in cont=5.
+func (s *Store) HelperOp(charID uint32, slot int16, op int, matSlots []int16) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return false
+	}
+	var pet *PlayerItem
+	for i := range c.Items {
+		if c.Items[i].ContType == 5 && c.Items[i].SlotNo == slot {
+			pet = &c.Items[i]
+			break
+		}
+	}
+	if pet == nil {
+		return false
+	}
+	for _, ms := range matSlots {
+		if ms >= 0 {
+			for i := range c.Items {
+				if c.Items[i].ContType == 3 && c.Items[i].SlotNo == ms && c.Items[i].Count > 0 {
+					c.Items[i].Count--
+					it := c.Items[i]
+					if it.Count <= 0 {
+						c.Items = append(c.Items[:i], c.Items[i+1:]...)
+						if s.db != nil {
+							_, _ = s.db.Exec(`DELETE FROM character_items WHERE item_uuid = $1`, it.ItemUuid)
+						}
+					} else if s.db != nil {
+						_, _ = s.db.Exec(`UPDATE character_items SET count = $1 WHERE item_uuid = $2`, it.Count, it.ItemUuid)
+					}
+					break
+				}
+			}
+		}
+	}
+	switch op {
+	case 1: // Level up
+		pet.Exp += 1000
+		for pet.Exp >= 1000 && pet.Level < 90 {
+			pet.Exp -= 1000
+			pet.Level++
+		}
+	case 2: // Strengthen
+		pet.UpLevel++
+	case 3: // Rank up
+		pet.Rank++
+	}
+	if s.db != nil {
+		_, _ = s.db.Exec(`UPDATE character_items SET level=$1, up_level=$2, exp=$3, rank=$4, up_cost=$5, rank_cost=$6 WHERE item_uuid=$7`,
+			pet.Level, pet.UpLevel, pet.Exp, pet.Rank, pet.UpCost, pet.RankCost, pet.ItemUuid)
+	}
+	return true
+}
+
+// HelperUpgrade performs strengthen (op=2) or star-up (op=3) using helper.json cost rules,
+// base luck + nano bonus, and 10-step completion bar (UpCost/RankCost).
+func (s *Store) HelperUpgrade(charID uint32, slot int16, op int, matSlots []int16, catalog *ItemCatalog) bool {
+	if op != 2 && op != 3 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return false
+	}
+	var pet *PlayerItem
+	for i := range c.Items {
+		if c.Items[i].ContType == 5 && c.Items[i].SlotNo == slot {
+			pet = &c.Items[i]
+			break
+		}
+	}
+	if pet == nil {
+		return false
+	}
+	if catalog != nil {
+		if lim, ok := catalog.HelperLimits[pet.TemplateID]; ok {
+			if (op == 2 && lim.UpMax > 0 && pet.UpLevel >= lim.UpMax) || (op == 3 && lim.RankMax > 0 && pet.Rank >= lim.RankMax) {
+				return false
+			}
+		}
+	}
+
+	targetLv := int(pet.UpLevel) + 1
+	if op == 3 {
+		targetLv = int(pet.Rank) + 1
+	}
+	costKind := 1
+	if op == 3 {
+		costKind = 2
+	}
+
+	var rule HelperCostRule
+	var hasRule bool
+	if catalog != nil && catalog.HelperCosts[costKind] != nil {
+		rule, hasRule = catalog.HelperCosts[costKind][targetLv]
+	}
+
+	if hasRule {
+		if c.Silver < rule.GoldenCost {
+			return false
+		}
+		if rule.MatItemID > 0 && rule.MatCount > 0 {
+			have := int32(0)
+			for i := range c.Items {
+				if c.Items[i].ContType == 3 && c.Items[i].TemplateID == rule.MatItemID && c.Items[i].Count > 0 {
+					have += c.Items[i].Count
+				}
+			}
+			if have < rule.MatCount {
+				return false
+			}
+		}
+
+		// Calculate optional nano chip bonus for star-up (op=3)
+		var nanoBonus int64
+		var validNanoSlots []int16
+		if op == 3 && catalog != nil {
+			needTier := int(pet.Rank) / 2
+			matched := 0
+			seenSlot := make(map[int16]bool)
+			for _, ms := range matSlots {
+				if ms < 0 || seenSlot[ms] {
+					continue
+				}
+				seenSlot[ms] = true
+				for i := range c.Items {
+					if c.Items[i].ContType == 3 && c.Items[i].SlotNo == ms && c.Items[i].Count > 0 {
+						if matRule, ok := catalog.HelperMats[c.Items[i].TemplateID]; ok && matRule.Kind == 39 {
+							validNanoSlots = append(validNanoSlots, ms)
+							if matRule.Tier >= needTier {
+								nanoBonus += matRule.Gain
+								matched++
+							} else {
+								shift := uint(needTier - matRule.Tier)
+								nanoBonus += matRule.Gain >> shift
+							}
+						}
+						break
+					}
+				}
+			}
+			if matched == 2 {
+				nanoBonus += 2000000
+			} else if matched >= 3 {
+				nanoBonus += 6000000
+			}
+		}
+
+		// Deduct silver (client "Bạc" = m_iGolden = server c.Silver)
+		c.Silver -= rule.GoldenCost
+		if s.db != nil {
+			_, _ = s.db.Exec(`UPDATE characters SET silver = $1 WHERE char_id = $2`, c.Silver, charID)
+		}
+
+		// Deduct required main material
+		if rule.MatItemID > 0 && rule.MatCount > 0 {
+			rem := rule.MatCount
+			for i := 0; i < len(c.Items) && rem > 0; {
+				if c.Items[i].ContType == 3 && c.Items[i].TemplateID == rule.MatItemID && c.Items[i].Count > 0 {
+					take := rem
+					if c.Items[i].Count < take {
+						take = c.Items[i].Count
+					}
+					c.Items[i].Count -= take
+					rem -= take
+					it := c.Items[i]
+					if it.Count <= 0 {
+						c.Items = append(c.Items[:i], c.Items[i+1:]...)
+						if s.db != nil {
+							_, _ = s.db.Exec(`DELETE FROM character_items WHERE item_uuid = $1`, it.ItemUuid)
+						}
+						continue
+					} else if s.db != nil {
+						_, _ = s.db.Exec(`UPDATE character_items SET count = $1 WHERE item_uuid = $2`, it.Count, it.ItemUuid)
+					}
+				}
+				i++
+			}
+		}
+
+		// Deduct used nano chips
+		for _, ms := range validNanoSlots {
+			for i := range c.Items {
+				if c.Items[i].ContType == 3 && c.Items[i].SlotNo == ms && c.Items[i].Count > 0 {
+					c.Items[i].Count--
+					it := c.Items[i]
+					if it.Count <= 0 {
+						c.Items = append(c.Items[:i], c.Items[i+1:]...)
+						if s.db != nil {
+							_, _ = s.db.Exec(`DELETE FROM character_items WHERE item_uuid = $1`, it.ItemUuid)
+						}
+					} else if s.db != nil {
+						_, _ = s.db.Exec(`UPDATE character_items SET count = $1 WHERE item_uuid = $2`, it.Count, it.ItemUuid)
+					}
+					break
+				}
+			}
+		}
+
+		const maxRate int64 = 10000000
+		totalRate := rule.BaseRate + nanoBonus
+		if totalRate > maxRate {
+			totalRate = maxRate
+		}
+		if totalRate < 0 {
+			totalRate = 0
+		}
+
+		roll := int64(0)
+		if totalRate < maxRate {
+			n, err := rand.Int(rand.Reader, big.NewInt(maxRate))
+			if err == nil {
+				roll = n.Int64()
+			}
+		}
+
+		// Ensure at most 10 failed attempts fill the completion bar to 100%
+		failGain := rule.PerFailGain
+		tenStep := (rule.MaxCostTop + 9) / 10
+		if failGain < tenStep {
+			failGain = tenStep
+		}
+		if failGain <= 0 {
+			failGain = 1
+		}
+
+		succeeded := totalRate >= maxRate || roll < totalRate
+		if succeeded {
+			if op == 2 {
+				pet.UpLevel++
+				pet.UpCost = 0
+			} else {
+				pet.Rank++
+				pet.RankCost = 0
+			}
+		} else {
+			if op == 2 {
+				pet.UpCost += failGain
+				if rule.MaxCostTop > 0 && pet.UpCost >= rule.MaxCostTop {
+					pet.UpLevel++
+					pet.UpCost = 0
+				}
+			} else {
+				pet.RankCost += failGain
+				if rule.MaxCostTop > 0 && pet.RankCost >= rule.MaxCostTop {
+					pet.Rank++
+					pet.RankCost = 0
+				}
+			}
+		}
+	} else {
+		if op == 2 {
+			pet.UpLevel++
+			pet.UpCost = 0
+		} else {
+			pet.Rank++
+			pet.RankCost = 0
+		}
+	}
+
+	if s.db != nil {
+		_, _ = s.db.Exec(`UPDATE character_items SET level=$1, up_level=$2, exp=$3, rank=$4, up_cost=$5, rank_cost=$6 WHERE item_uuid=$7`,
+			pet.Level, pet.UpLevel, pet.Exp, pet.Rank, pet.UpCost, pet.RankCost, pet.ItemUuid)
+	}
+	return true
+}
+
+// TransferHelperSlots transfers level, up_level, exp, and rank from slotA to slotB in cont=5.
+func (s *Store) TransferHelperSlots(charID uint32, slotA, slotB int16) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || slotA == slotB {
+		return false
+	}
+	var a, b *PlayerItem
+	for i := range c.Items {
+		if c.Items[i].ContType == 5 {
+			if c.Items[i].SlotNo == slotA {
+				a = &c.Items[i]
+			} else if c.Items[i].SlotNo == slotB {
+				b = &c.Items[i]
+			}
+		}
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	b.Level, a.Level = a.Level, 1
+	b.UpLevel, a.UpLevel = a.UpLevel, 0
+	b.Exp, a.Exp = a.Exp, 0
+	b.Rank, a.Rank = a.Rank, 0
+	b.UpCost, a.UpCost = a.UpCost, 0
+	b.RankCost, a.RankCost = a.RankCost, 0
+	if s.db != nil {
+		_, _ = s.db.Exec(`UPDATE character_items SET level=$1, up_level=$2, exp=$3, rank=$4, up_cost=$5, rank_cost=$6 WHERE item_uuid=$7`, a.Level, a.UpLevel, a.Exp, a.Rank, a.UpCost, a.RankCost, a.ItemUuid)
+		_, _ = s.db.Exec(`UPDATE character_items SET level=$1, up_level=$2, exp=$3, rank=$4, up_cost=$5, rank_cost=$6 WHERE item_uuid=$7`, b.Level, b.UpLevel, b.Exp, b.Rank, b.UpCost, b.RankCost, b.ItemUuid)
+	}
+	return true
+}
+
+// DismantleHelperSlots removes the specified pet slots in cont=5 and returns the dismantled pets.
+func (s *Store) DismantleHelperSlots(charID uint32, slots []int16) []PlayerItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return nil
+	}
+	want := make(map[int16]bool, len(slots))
+	for _, sl := range slots {
+		want[sl] = true
+	}
+	var kept []PlayerItem
+	var removed []PlayerItem
+	for _, it := range c.Items {
+		if it.ContType == 5 && want[it.SlotNo] {
+			removed = append(removed, it)
+			if s.db != nil {
+				_, _ = s.db.Exec(`DELETE FROM character_items WHERE item_uuid = $1`, it.ItemUuid)
+			}
+			continue
+		}
+		kept = append(kept, it)
+	}
+	c.Items = kept
+	return removed
+}
+
+// ChangeTankSkinOrHalo updates ExternalID or HaloID on a tank owned by charID.
+func (s *Store) ChangeTankSkinOrHalo(charID uint32, tankUUID string, skinID, haloID *uint32) *PlayerTank {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return nil
+	}
+	for i := range c.Tanks {
+		if c.Tanks[i].TankUuid == tankUUID {
+			if skinID != nil {
+				c.Tanks[i].ExternalID = *skinID
+			}
+			if haloID != nil {
+				c.Tanks[i].HaloID = *haloID
+			}
+			if s.db != nil {
+				_, _ = s.db.Exec(`UPDATE character_tanks SET external_id=$1, halo_id=$2 WHERE tank_uuid=$3`,
+					c.Tanks[i].ExternalID, c.Tanks[i].HaloID, c.Tanks[i].TankUuid)
+			}
+			t := c.Tanks[i]
+			return &t
+		}
+	}
+	return nil
+}
+
+// RenameCharacter updates character name if not taken.
+func (s *Store) RenameCharacter(charID uint32, newName string) error {
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return fmt.Errorf("tên không hợp lệ")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ch := range s.characters {
+		if ch.CharID != charID && strings.EqualFold(ch.Name, newName) {
+			return fmt.Errorf("tên đã có người sử dụng")
+		}
+	}
+	c := s.characters[charID]
+	if c == nil {
+		return fmt.Errorf("không tìm thấy nhân vật")
+	}
+	c.Name = newName
+	if s.db != nil {
+		_, _ = s.db.Exec(`UPDATE characters SET name=$1, updated_at=NOW() WHERE char_id=$2`, newName, charID)
+	}
+	return nil
+}
+
+// AddThew adds stamina to a character.
+func (s *Store) AddThew(charID uint32, add int32) int32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 0
+	}
+	c.Thew += add
+	if s.db != nil {
+		_, _ = s.db.Exec(`UPDATE characters SET thew=$1, updated_at=NOW() WHERE char_id=$2`, c.Thew, charID)
+	}
+	return c.Thew
+}
+
+// SetEquippedHonor updates EquippedHonorID for charID.
+func (s *Store) SetEquippedHonor(charID uint32, honorID uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.characters[charID]; c != nil {
+		if c.Stats == nil {
+			c.Stats = newCharacterStats()
+		}
+		c.Stats.EquippedHonorID = honorID
+	}
+}
+
+// GetMilitaryStar returns total military stars earned from tank levels (sum of TankLevel - 1 across owned tanks).
+func (s *Store) GetMilitaryStar(charID uint32) uint32 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 0
+	}
+	var stars uint32
+	for _, t := range c.Tanks {
+		if t.TankLevel > 1 {
+			stars += uint32(t.TankLevel - 1)
+		}
+	}
+	return stars
+}
+
+// CharRankRow represents one row for /crankquery.php & /cchallengerankquery.php.
+type CharRankRow struct {
+	CharOid      uint32 `json:"char_oid"`
+	CharUuid     string `json:"char_uuid"`
+	CharName     string `json:"char_name"`
+	CharLevel    uint8  `json:"charLevel"`
+	CharAvatar   uint32 `json:"charAvatar"`
+	CharVipPoint uint32 `json:"char_vippoints"`
+	CharPoint    int32  `json:"char_point"`
+	CharMainTank uint32 `json:"char_maintank"`
+	TankLv       uint8  `json:"tank_lv"`
+	TankHpLv     uint8  `json:"tank_hplv"`
+	BoosterID    uint32 `json:"char_booster_id"`
+}
+
+// ListRankRows builds sorted leaderboard rows for rt (4=elo, 6=pet, 10=tank, 11=military, etc.).
+func (s *Store) ListRankRows(rt int, tid uint32) []CharRankRow {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows := make([]CharRankRow, 0, len(s.characters))
+	for _, c := range s.characters {
+		mainTank := uint32(10000001)
+		var tankLv, tankStth uint8
+		var stars int32
+		for _, t := range c.Tanks {
+			if t.TankLevel > 1 {
+				stars += int32(t.TankLevel - 1)
+			}
+			if tid > 0 && t.TankID == tid {
+				mainTank = t.TankID
+				tankLv = t.TankLevel
+				tankStth = t.StthLevel
+			} else if tid == 0 && t.TankLevel >= tankLv {
+				mainTank = t.TankID
+				tankLv = t.TankLevel
+				tankStth = t.StthLevel
+			}
+		}
+		if tid > 0 && tankLv == 0 {
+			continue
+		}
+		var boosterID uint32
+		var petScore int32
+		for _, it := range c.Items {
+			if it.ContType == 5 {
+				sc := int32(it.Level)*100 + int32(it.Rank)*500 + int32(it.UpLevel)*50
+				if sc > petScore {
+					petScore = sc
+					boosterID = it.TemplateID
+				}
+			}
+		}
+		pt := c.Elo
+		switch rt {
+		case 11: // military
+			pt = stars
+		case 10: // tank
+			pt = int32(tankLv)*1000 + int32(tankStth)*100
+		case 6: // pet
+			pt = petScore
+		}
+		rows = append(rows, CharRankRow{
+			CharOid:      c.CharID,
+			CharUuid:     c.CharUuid,
+			CharName:     c.Name,
+			CharLevel:    c.Level,
+			CharAvatar:   c.AvatarID,
+			CharVipPoint: c.VipPoints,
+			CharPoint:    pt,
+			CharMainTank: mainTank,
+			TankLv:       tankLv,
+			TankHpLv:     tankStth,
+			BoosterID:    boosterID,
+		})
+	}
+	// Insertion sort descending by CharPoint
+	for i := 1; i < len(rows); i++ {
+		cur := rows[i]
+		j := i - 1
+		for j >= 0 && rows[j].CharPoint < cur.CharPoint {
+			rows[j+1] = rows[j]
+			j--
+		}
+		rows[j+1] = cur
+	}
+	return rows
 }
 
 func generateUUID() string {

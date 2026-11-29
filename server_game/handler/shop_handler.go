@@ -53,8 +53,16 @@ func NewShopHandler(catalogPath string) *ShopHandler {
 		return h
 	}
 
-	// Bổ sung các vật phẩm thời trang (tab 3) và trang trí (tab 9)
-	avatars := []int{2801010, 2801123, 990030114, 990030117, 990030120}
+	// Bổ sung các vật phẩm thời trang (tab 3) và trang trí (tab 9) đã có đủ ảnh hiển thị
+	avatars := []int{
+		2801001, 2801002, 2801003, 2801004, 2801005, 2801006, 2801007, 2801008,
+		2801011, 2801014, 2801015, 2801017, 2801018, 2801019, 2801022, 2801023,
+		2801024, 2801025, 2801028, 2801030, 2801031, 2801032, 2801034, 2801035,
+		2801036, 2801039, 2801041, 2801046, 2801060,
+		2802001, 2802002, 2802003, 2802005, 2802006, 2802007, 2802008, 2802010,
+		2802011, 2802012, 2802014, 2802015, 2802016, 2802017, 2802018, 2802019,
+		2802021, 2802025, 2802026, 2802030, 2802032, 2802034, 2802036, 2802126,
+	}
 	for _, av := range avatars {
 		h.catalog.Offers = append(h.catalog.Offers, CatalogOffer{
 			GoodsID:       70000000 + av,
@@ -71,7 +79,10 @@ func NewShopHandler(catalogPath string) *ShopHandler {
 		})
 	}
 
-	decors := []int{990020026, 990030109, 990030111}
+	decors := []int{
+		2900001, 2900002, 2900004, 2900005, 2900006, 2900007,
+		2900008, 2900009, 2900011, 2900014, 5200002, 990020004,
+	}
 	for _, dec := range decors {
 		h.catalog.Offers = append(h.catalog.Offers, CatalogOffer{
 			GoodsID:       70000000 + dec,
@@ -86,6 +97,42 @@ func NewShopHandler(catalogPath string) *ShopHandler {
 			},
 			Available: true,
 		})
+	}
+
+	// Bổ sung Thẻ tháng (2600008) và Thẻ VIP (2200002, 2200003) vào cả tab Đề cử (1) và VP (4)
+	specialCards := []struct {
+		itemID   int
+		price    int
+		coinType int
+		maxCount int
+	}{
+		{2600008, 188, 1, 1},  // Thẻ tháng: 188 Xu
+		{2200002, 50, 1, 99},  // Thẻ VIP Tuần (7 ngày): 50 Xu
+		{2200003, 180, 1, 99}, // Thẻ VIP Tháng (30 ngày): 180 Xu
+	}
+	for _, sc := range specialCards {
+		h.catalog.Offers = append(h.catalog.Offers,
+			CatalogOffer{
+				GoodsID:       70000000 + sc.itemID,
+				ItemID:        sc.itemID,
+				Tab:           4, // VP
+				GrantKind:     "item",
+				ContainerType: 2,
+				MaxCount:      sc.maxCount,
+				Payments:      []CatalogPayment{{Key: "primary", CoinType: sc.coinType, Price: sc.price, Quantity: 1}},
+				Available:     true,
+			},
+			CatalogOffer{
+				GoodsID:       71000000 + sc.itemID,
+				ItemID:        sc.itemID,
+				Tab:           1, // Đề cử (để màn Sự kiện nhảy tới)
+				GrantKind:     "item",
+				ContainerType: 2,
+				MaxCount:      sc.maxCount,
+				Payments:      []CatalogPayment{{Key: "primary", CoinType: sc.coinType, Price: sc.price, Quantity: 1}},
+				Available:     true,
+			},
+		)
 	}
 
 	for _, o := range h.catalog.Offers {
@@ -115,6 +162,36 @@ func (h *ShopHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	q := r.URL.Query()
+	if r.URL.Path == "/goodsshopquickquery.php" {
+		tid, _ := strconv.Atoi(q.Get("tid"))
+		var matched []CatalogOffer
+		if tid > 0 {
+			for _, o := range h.catalog.Offers {
+				if o.Available && o.ItemID == tid {
+					matched = append(matched, o)
+					break
+				}
+			}
+		}
+		writeShopOffersXML(w, matched, len(matched))
+		return
+	}
+	if r.URL.Path == "/cTankRelateGoods.php" {
+		tid, _ := strconv.Atoi(q.Get("tid"))
+		var matched []CatalogOffer
+		if tid > 0 {
+			for _, o := range h.catalog.Offers {
+				if !o.Available {
+					continue
+				}
+				if (o.GrantKind == "tank" || o.Tab == 2) && o.ItemID == tid {
+					matched = append(matched, o)
+				}
+			}
+		}
+		writeShopOffersXML(w, matched, len(matched))
+		return
+	}
 	gt, _ := strconv.Atoi(q.Get("gt"))
 	st, _ := strconv.Atoi(q.Get("st"))
 	page, _ := strconv.Atoi(q.Get("p"))
@@ -161,6 +238,10 @@ func (h *ShopHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		end = total
 	}
 	paged := filtered[start:end]
+	writeShopOffersXML(w, paged, total)
+}
+
+func writeShopOffersXML(w http.ResponseWriter, paged []CatalogOffer, total int) {
 
 	var sb strings.Builder
 	sb.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
@@ -213,14 +294,22 @@ func (h *ShopHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			canGift = 1
 		}
 
+		price2 := 0
+		price3 := 0
+		if o.Tab == 3 || o.Tab == 9 {
+			price2 = 270
+			price3 = 900
+		}
+
 		sb.WriteString(fmt.Sprintf(
 			`  <row goods_id="%d" template_oid="%d" goods_type="%d" first_label="%d" second_label="1" `+
 				`coin_type="%d" coin_type2="%d" price1="%d" price2_1="%d" count_1="%d" count_2="0" count_3="0" `+
-				`price2="0" price3="0" price2_2="0" price2_3="0" agio_price1="0" agio_price2="0" agio_price3="0" `+
+				`price2="%d" price3="%d" price2_2="0" price2_3="0" agio_price1="0" agio_price2="0" agio_price3="0" `+
 				`agio_price2_1="0" agio_price2_2="0" agio_price2_3="0" is_agio="0" is_hot="1" is_new="0" `+
 				`limit_level="0" vip_level="0" can_use_gift="%d" is_limit_count="0" char_limit_count="0" is_limit_time="0"/>`+"\n",
 			o.GoodsID, o.ItemID, goodsType, o.Tab,
 			coinType1, coinType2, price1, price2_1, cnt1,
+			price2, price3,
 			canGift,
 		))
 	}

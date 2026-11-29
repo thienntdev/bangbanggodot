@@ -42,6 +42,7 @@ const MysticalShop = preload("mystical_shop.gd")
 const MysteriousStore = preload("mysterious_store.gd")
 const MysteriousAtlas = preload("mysterious_store_atlas.gd")
 const PresentTank = preload("present_tank.gd")
+const HallScreen = preload("hall_screen.gd")
 const NameStyles = preload("name_styles.gd")
 const RandAtlas = preload("rand_quest_atlas.gd")
 const RandRules = preload("rand_quest_rules.gd")
@@ -424,14 +425,14 @@ func _string(text: String, font: Font, px: float, color: Color, align: String, a
 
 
 
-func _words(text: String, font: Font, px: float, color: Color, align: String, at: Vector2, wide: float, edge: float = 0.0, high: float = 0.0, shrink: bool = true) -> float:
+func _words(text: String, font: Font, px: float, color: Color, align: String, at: Vector2, wide: float, edge: float = 0.0, high: float = 0.0, shrink: bool = true, rim: Color = SHADE) -> float:
 	var shown: float = px
 	if shrink:
 		while shown > 8.0 and font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, maxi(6, roundi(shown * _f))).x > wide * _f:
 			shown -= 1.0
 	var middle: float = at.y + (high / 2.0 if high > 0.0 else 2.0 + px * 0.55)
 	var x: float = at.x if align == "l" else (at.x + wide / 2.0 if align == "c" else at.x + wide)
-	return _string(text, font, shown * 2.0, color, align, Vector2(x, middle) * _f, wide * _f, SHADE, edge * 2.0) / _f
+	return _string(text, font, shown * 2.0, color, align, Vector2(x, middle) * _f, wide * _f, rim, edge * 2.0) / _f
 
 
 func _face(font: Font) -> Font:
@@ -633,8 +634,9 @@ func _draw_player() -> void :
 	_level_fx(level, base + Vector2(64, 6), 40.0)
 	var love_me: bool = Love.has(client, Love.me(client))
 	var love_room: float = 136.0 - (18.0 if love_me else 0.0)
+	var name_look: Array = HallScreen.name_style(vip)
 	var own_ink: bool = NameStyles.paint(self, str(basic.get("name", client.account.get("name", ""))), REGULAR, 13.0, "l", base + Vector2(108, 7), love_room, 1.0)
-	var love_used: float = _words(str(basic.get("name", client.account.get("name", ""))), REGULAR, 13.0, Color(1, 1, 1, 0) if own_ink else Color.WHITE, "l", base + Vector2(108, 7), love_room, 1.0)
+	var love_used: float = _words(str(basic.get("name", client.account.get("name", ""))), REGULAR, 13.0, Color(1, 1, 1, 0) if own_ink else name_look[0], "l", base + Vector2(108, 7), love_room, 1.0, 0.0, true, name_look[1])
 	if love_me:
 		Love.fdraw(self, base + Vector2(108.0 + love_used + Love.NAME_GAP, 9.0), Love.SIDE)
 
