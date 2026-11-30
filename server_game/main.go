@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -36,7 +35,37 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
+func loadDotEnv(paths ...string) {
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, rawLine := range strings.Split(string(data), "\n") {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			eq := strings.IndexByte(line, '=')
+			if eq <= 0 {
+				continue
+			}
+			key := strings.TrimSpace(line[:eq])
+			val := strings.TrimSpace(line[eq+1:])
+			if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+				val = val[1 : len(val)-1]
+			}
+			if os.Getenv(key) == "" {
+				_ = os.Setenv(key, val)
+			}
+		}
+		log.Printf("[env] loaded %s", p)
+		return
+	}
+}
+
 func main() {
+	loadDotEnv(".env", "../.env")
 	flag.Parse()
 
 	// Determine DB connection string
@@ -84,11 +113,15 @@ func main() {
 	broadcast := game.NewBroadcaster()
 	questMgr := game.NewQuestManager()
 	signMgr := game.NewSignInManager()
+	signMgr.SetDB(store.DB())
 	talentMgr := game.NewTalentManager()
+	talentMgr.SetDB(store.DB())
 	crystalMgr := game.NewCrystalManager()
+	crystalMgr.SetDB(store.DB())
 	mailMgr := game.NewMailManager()
 	mailMgr.SetDB(store.DB())
 	pveMgr := game.NewPveManager()
+	pveMgr.SetDB(store.DB())
 
 	// --- Shop Catalog path ---
 	catalogPath := "normal_shop_catalog.json"
@@ -98,6 +131,7 @@ func main() {
 
 	// --- Item Catalog (gift box, presents & sign-in definitions) ---
 	absStatic, _ := filepath.Abs(*staticDir)
+	game.LoadBuildCatalog(absStatic)
 	itemCatalog := game.NewItemCatalog()
 	if err := itemCatalog.LoadCatalog(catalogPath); err != nil {
 		log.Printf("[catalog] ⚠️ Could not load catalog: %v (gift boxes will not work)", err)
@@ -153,25 +187,9 @@ func main() {
 		awardHandler.SetDB(store.GetDB())
 		game.GetGlobalSocialManager().SetDB(store.GetDB())
 		game.GetGlobalGuildManager().SetDB(store.GetDB())
+		game.GetGlobalLeagueManager().SetDB(store.GetDB())
+		game.GetGlobalWorldBoss().SetDB(store.GetDB())
 	}
-	mux.HandleFunc("/cGuildInfo.php", func(w http.ResponseWriter, r *http.Request) {
-		gn := strings.TrimSpace(r.URL.Query().Get("gn"))
-		g := game.GetGlobalGuildManager().FindByName(gn)
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if g == nil {
-			_, _ = w.Write([]byte(`{"nGuildId":0}`))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"nGuildId":   g.ID,
-			"strName":    g.Name,
-			"nLevel":     g.Level,
-			"leaderUuid": g.LeaderUUID,
-			"strNotice":  g.Notice,
-			"nActiveNum": len(g.Members),
-			"iCoin":      g.Coin,
-		})
-	})
 	mux.Handle("/awardquery.php", awardHandler)
 	mux.Handle("/getuseraward.php", awardHandler)
 
@@ -228,6 +246,24 @@ func main() {
 
 	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
+
+	handler.StartMatchmakerLoop(sigCtx, store, roomMgr, broadcast, questMgr, signMgr, talentMgr, crystalMgr, mailMgr, pveMgr, itemCatalog)
+
+	// Periodic session cleanup to prevent unbounded memory growth under high load
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-sigCtx.Done():
+				return
+			case <-t.C:
+				if removed := store.CleanExpiredSessions(); removed > 0 {
+					log.Printf("[session] Cleaned %d expired sessions", removed)
+				}
+			}
+		}
+	}()
 
 	go func() {
 		log.Printf("🚀 Server starting on %s", *addr)

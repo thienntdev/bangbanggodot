@@ -50,6 +50,7 @@ var pk2: Node
 
 var phase: String = "idle"
 var percent: float = 0.0
+var status_text: String = STATUS
 var files: int = 0
 var settled: int = 0
 var _seen: String = ""
@@ -92,7 +93,7 @@ func sync() -> bool:
 				_stop()
 			phase = "idle"
 			_later.clear()
-		elif state == "lobby" and phase == "idle" and before in ["connecting", "characters"] and not pack.base.is_empty():
+		elif state == "lobby" and phase == "idle" and before != "lobby" and not pack.base.is_empty():
 			_begin()
 		elif state != "lobby" and phase == "wait":
 			_release("rời sảnh")
@@ -117,6 +118,7 @@ func holding() -> bool:
 func _begin() -> void :
 	phase = "wait"
 	percent = 0.0
+	status_text = "Đang tải dữ liệu..."
 	settled = 0
 	files = 0
 	_begun = Time.get_ticks_msec()
@@ -175,14 +177,24 @@ func _measure() -> void :
 	percent = shown
 	settled = have
 	files = all
+	if data.count(false) > 0:
+		status_text = "Đang tải dữ liệu (%d/%d)..." % [data.count(true), data.size()]
+	elif art.count(false) > 0:
+		status_text = "Đang tải giao diện sảnh (%d/%d)..." % [have, all]
+	elif not own_ok:
+		status_text = "Đang tải hình ảnh Tank..."
+	else:
+		status_text = STATUS
 	var elapsed: int = int(_waited * 1000.0)
-	if not pk_ok:
+	if pack.state == "failed" and elapsed >= 3000:
+		_release("lỗi tải tài nguyên")
+	elif not pk_ok:
 		pass
 	elif have == all and own_ok:
 		_release("đủ")
 	elif elapsed >= HALO_SOFT_MS and own_ok and data.count(false) == 0 and art.slice(0, art.size() - 2).count(false) == 0:
 		_release("còn vòng sáng")
-	elif elapsed >= CAP_MS and pack.startup.has("lobby") and pack.startup.has("index"):
+	elif elapsed >= CAP_MS:
 		_release("quá %d s" % int(CAP_MS / 1000.0))
 
 

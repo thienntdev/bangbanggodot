@@ -130,6 +130,7 @@ const (
 	MsgNotifyRoomMap         int16 = 1704 // S→C: notify room map changed
 	MsgNotifyStartGame       int16 = 1705 // S→C: notify start game (enter battle)
 	MsgNotifyLoadedRate      int16 = 1709 // S→C: notify player map load rate
+	MsgNotifyRoomCharChange  int16 = 1711 // S→C: notify room member brief/tank change
 	MsgNotifyHallDisplayList int16 = 1724 // S→C: notify hall display list
 	MsgNotifyTankSelect      int16 = 1727 // S→C: notify tank changed in room
 	MsgNotifyStartMatch      int16 = 1719 // S→C: notify match started (pairing timer)

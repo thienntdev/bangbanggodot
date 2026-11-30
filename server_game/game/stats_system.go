@@ -179,6 +179,17 @@ type CharacterStats struct {
 	VipPoints       uint32                      `json:"vip_points"`
 	VipTime         uint32                      `json:"vip_time"`
 	SuperVipTime    uint32                      `json:"super_vip_time"`
+	ExpDoubleTime   uint32                      `json:"exp_double_time"`
+	ThewBuy         int32                       `json:"thew_buy"`
+	ThewBuyDay      string                      `json:"thew_buy_day"`
+	PvpDropDay      string                      `json:"pvp_drop_day"`
+	PvpDropCount    int32                       `json:"pvp_drop_count"`
+	LuckStage       uint32                      `json:"luck_stage"`
+	LuckSpins       uint32                      `json:"luck_spins"`
+	GoldDoubleUse   int32                       `json:"gold_double_use"`
+	SprayID         uint32                      `json:"spray_id"`
+	Sprays          []uint32                    `json:"sprays"`
+	EquippedPetUUID string                      `json:"equipped_pet_uuid"`
 }
 
 func newCharacterStats() *CharacterStats {

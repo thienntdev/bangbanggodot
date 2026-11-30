@@ -430,7 +430,8 @@ func _ease(delta: float) -> void :
 		var target: float = float(TARGETS[client.status])
 		_percent = clampf(_percent + (target - _percent) * (1.0 - exp( - delta * 1.5)), 1.0, 99.0)
 	if client.state in ["lobby", "hall", "room"] and lobby_wait != null:
-		_percent = clampf(float(lobby_wait.get("percent")), 1.0, 100.0)
+		var target_pct: float = 50.0 + clampf(float(lobby_wait.get("percent")), 0.0, 100.0) * 0.5
+		_percent = clampf(maxf(_percent, target_pct), 1.0, 100.0)
 
 func _shown() -> void :
 	if is_visible_in_tree() and client != null and client.state == "login":
@@ -920,7 +921,12 @@ func _loading() -> void :
 	_fblit("gate_spark", spark, 0, 0, Color(1, 1, 1, 169.0 / 256.0))
 	_fblit("gate_spark", spark, 0, 0, Color(1, 1, 1, SPARK[int(_time * 24.0) % SPARK.size()]))
 	_fblit("gate_streak", at + Vector2(-59.5 + 8.1 * (done - 1), 9.95))
-	_fwords(LOBBY_STATUS if client.state in ["lobby", "hall", "room"] else client.status, ARIAL_BOLD, 16, Color.WHITE, "c", Vector2(_fw / 2.0 - 300.0, _fh - 160.0), 600, 2, 30, true, Color("2e4b9f", 0.8))
+	var wait_msg: String = LOBBY_STATUS
+	if client.state in ["lobby", "hall", "room"] and lobby_wait != null:
+		var custom_msg: String = str(lobby_wait.get("status_text"))
+		if not custom_msg.is_empty():
+			wait_msg = custom_msg
+	_fwords(wait_msg if client.state in ["lobby", "hall", "room"] else client.status, ARIAL_BOLD, 16, Color.WHITE, "c", Vector2(_fw / 2.0 - 300.0, _fh - 160.0), 600, 2, 30, true, Color("2e4b9f", 0.8))
 	_fwords("%d%%" % done, ARIAL, 16, Color("c1f0ff"), "c", Vector2(_fw / 2.0 - 100.0, _fh - 114.5), 200, 2, 30, false, Color("717183", 0.8))
 
 

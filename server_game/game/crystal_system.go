@@ -1,6 +1,9 @@
 package game
 
 import (
+	"database/sql"
+	"encoding/json"
+	"log"
 	"sync"
 )
 
@@ -42,6 +45,7 @@ type PlayerCrystalData struct {
 // CrystalManager manages crystal data for all players.
 type CrystalManager struct {
 	mu      sync.RWMutex
+	db      *sql.DB
 	players map[uint32]*PlayerCrystalData
 }
 
@@ -49,6 +53,62 @@ func NewCrystalManager() *CrystalManager {
 	return &CrystalManager{
 		players: make(map[uint32]*PlayerCrystalData),
 	}
+}
+
+// SetDB attaches PostgreSQL and loads persisted crystal schemes.
+func (m *CrystalManager) SetDB(db *sql.DB) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.db = db
+	if db == nil {
+		return
+	}
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS crystal_data (
+			char_id BIGINT PRIMARY KEY,
+			data_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`)
+	if err != nil {
+		log.Printf("[crystal] table init error: %v", err)
+		return
+	}
+	rows, err := db.Query(`SELECT char_id, data_json FROM crystal_data`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid uint32
+		var raw string
+		if rows.Scan(&cid, &raw) == nil {
+			var pd PlayerCrystalData
+			if json.Unmarshal([]byte(raw), &pd) == nil {
+				if pd.Schemes == nil {
+					pd.Schemes = map[uint32]*CrystalScheme{1: {SchemeID: 1}}
+				}
+				if pd.Names == nil {
+					pd.Names = map[uint32]string{1: "Nhóm 1"}
+				}
+				m.players[cid] = &pd
+			}
+		}
+	}
+}
+
+func (m *CrystalManager) savePlayerLocked(charID uint32, data *PlayerCrystalData) {
+	if m.db == nil || data == nil {
+		return
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	_, _ = m.db.Exec(`
+		INSERT INTO crystal_data (char_id, data_json, updated_at)
+		VALUES ($1, $2, NOW())
+		ON CONFLICT (char_id) DO UPDATE SET data_json = EXCLUDED.data_json, updated_at = NOW()`,
+		charID, string(b))
 }
 
 func (m *CrystalManager) getOrCreate(charID uint32) *PlayerCrystalData {
@@ -111,9 +171,14 @@ func (m *CrystalManager) SaveScheme(charID uint32, schemeID uint32, slots [Cryst
 	}
 	scheme, ok := data.Schemes[schemeID]
 	if !ok {
-		return false
+		scheme = &CrystalScheme{SchemeID: schemeID}
+		data.Schemes[schemeID] = scheme
+		if data.Names[schemeID] == "" {
+			data.Names[schemeID] = "Nhóm"
+		}
 	}
 	scheme.Slots = slots
+	m.savePlayerLocked(charID, data)
 	return true
 }
 
@@ -127,6 +192,7 @@ func (m *CrystalManager) RenameScheme(charID uint32, schemeID uint32, name strin
 		return false
 	}
 	data.Names[schemeID] = name
+	m.savePlayerLocked(charID, data)
 	return true
 }
 
@@ -146,6 +212,7 @@ func (m *CrystalManager) CrystalMake(charID uint32, kind uint32) uint32 {
 	// For free make (kind=2), set cooldown
 	if kind == 2 {
 		data.FreeAt = uint32(0) // no cooldown for now
+		m.savePlayerLocked(charID, data)
 	}
 	return data.FreeAt
 }

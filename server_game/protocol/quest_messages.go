@@ -138,6 +138,24 @@ func EncodeNotifySignInInfo(flag, vipFlag, year, month, day, count, stage uint32
 	return BuildFrame(MsgNotifySignInInfo, 0, w.Bytes())
 }
 
+// LimitEntry represents a single limit counter sent in message 1045.
+type LimitEntry struct {
+	ID    uint32
+	Value int32
+}
+
+// EncodeNotifyLimitEntries builds message 1045 preserving entry order.
+// Client parses: u16 count, [count × (u32 limitID, s32 value)]
+func EncodeNotifyLimitEntries(entries []LimitEntry) []byte {
+	w := NewWriter()
+	w.PutU16(uint16(len(entries)))
+	for _, e := range entries {
+		w.PutU32(e.ID)
+		w.PutI32(e.Value)
+	}
+	return BuildFrame(MsgNotifyLimitList, 0, w.Bytes())
+}
+
 // EncodeNotifyLimitList builds message 1045.
 // Client parses: u16 count, [count × (u32 limitID, s32 value)]
 func EncodeNotifyLimitList(limits map[uint32]int32) []byte {

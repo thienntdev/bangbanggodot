@@ -143,7 +143,6 @@ func (s *Store) SellItem(charID uint32, contType uint8, slot int16) int32 {
 	return 0
 }
 
-
 // SetTankTalentPage sets the talent page UUID for a specific tank.
 func (s *Store) SetTankTalentPage(charID uint32, tankUUID, pageUUID string) {
 	s.mu.Lock()
@@ -370,7 +369,24 @@ func (s *Store) ActivateMonthlyCard(charID, days uint32) (cardUntil, cardPicked 
 	} else {
 		c.CardUntil += days * uint32(daySec)
 	}
+	s.saveMonthlyCardLocked(charID, c.CardUntil, c.CardPicked)
 	return c.CardUntil, c.CardPicked
+}
+
+func (s *Store) saveMonthlyCardLocked(charID, cardUntil, cardPicked uint32) {
+	if s.db == nil {
+		return
+	}
+	_, _ = s.db.Exec(`
+		UPDATE characters
+		SET data = jsonb_set(
+				jsonb_set(COALESCE(data, '{}'::jsonb), '{card_until}', to_jsonb($1::bigint), true),
+				'{card_picked}', to_jsonb($2::bigint), true
+			),
+			updated_at = NOW()
+		WHERE char_id = $3`,
+		int64(cardUntil), int64(cardPicked), charID,
+	)
 }
 
 // PickMonthlyCard claims accumulated monthly card days and returns days claimed.
@@ -397,6 +413,7 @@ func (s *Store) PickMonthlyCard(charID uint32) (days int32, cardUntil, cardPicke
 		return 0, c.CardUntil, c.CardPicked
 	}
 	c.CardPicked += uint32(d) * uint32(daySec)
+	s.saveMonthlyCardLocked(charID, c.CardUntil, c.CardPicked)
 	return d, c.CardUntil, c.CardPicked
 }
 
@@ -431,4 +448,38 @@ func (s *Store) GetUsedItemTemplate(charID uint32, contType uint8, slotNo int16)
 		}
 	}
 	return 0
+}
+
+// GetExpeditionState returns the character's persisted expedition timers and tank slots.
+func (s *Store) GetExpeditionState(charID uint32) (times [3]uint32, tanks [9]uint32) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if c := s.characters[charID]; c != nil {
+		return c.ExpTimes, c.ExpTanks
+	}
+	return
+}
+
+// SetExpeditionState updates and persists the character's expedition state in PostgreSQL.
+func (s *Store) SetExpeditionState(charID uint32, times [3]uint32, tanks [9]uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return
+	}
+	c.ExpTimes = times
+	c.ExpTanks = tanks
+	if s.db != nil {
+		payload, err := json.Marshal(struct {
+			Times [3]uint32 `json:"times"`
+			Tanks [9]uint32 `json:"tanks"`
+		}{Times: times, Tanks: tanks})
+		if err == nil {
+			_, _ = s.db.Exec(
+				`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{expedition}', $1::jsonb, true), updated_at = NOW() WHERE char_id = $2`,
+				string(payload), charID,
+			)
+		}
+	}
 }

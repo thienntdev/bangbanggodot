@@ -83,7 +83,7 @@ func writeMemberInfo(w *Writer, m *game.GuildMember) {
 	w.PutUTF8(m.CharUUID)
 	w.PutU32(m.AcctID)
 	w.PutU32(m.JoinTime)
-	w.PutU32(0)
+	w.PutU32(m.TransferredAt)
 	w.PutI32(m.Merit)
 	w.PutI32(m.AllMerit)
 	w.PutU32(100)
@@ -179,19 +179,59 @@ func EncodeNotifyBonfireDone(completed uint32) []byte {
 	return BuildFrame(MsgNotifyBonfireDone, 0, w.Bytes())
 }
 
+// EncodeNotifyGuildBossInfo builds message 1833 matching client parse_guild_boss.
 func EncodeNotifyGuildBossInfo(live bool, now uint32) []byte {
+	return EncodeNotifyGuildBossInfoFor(live, now, "", 0)
+}
+
+// EncodeNotifyGuildBossInfoFor builds message 1833 with guild name and member role.
+func EncodeNotifyGuildBossInfoFor(live bool, now uint32, guildName string, role uint8) []byte {
 	w := NewWriter()
-	w.PutU16(0) // flash
+	w.PutU16(0) // flash count
 	if live {
-		w.PutU8(1)
+		w.PutU32(1)
 	} else {
-		w.PutU8(0)
+		w.PutU32(0)
 	}
 	w.PutU32(now)
+	w.PutU8(role)
+	w.PutU16(0)  // entries used
+	w.PutU16(3)  // entries max
+	w.PutU32(0)  // cooldown
+	w.PutUTF8(guildName)
 	w.PutU16(1) // 1 boss
-	w.PutU32(1) // boss id 1
-	w.PutU32(1000000)
-	w.PutU32(1000000)
-	w.PutU32(0)
+	w.PutU32(1) // boss id
+	w.PutU16(1) // tier
+	w.PutU32(1) // map
+	w.PutUTF8("Boss Quân Đoàn")
+	w.PutUTF8("Thử thách Boss Quân Đoàn")
+	w.PutU32(1000000) // max_hp
+	w.PutU32(1000000) // hp
+	w.PutU8(1)        // status
+	w.PutU32(now + 3600)
+	w.PutU8(0)  // summons
+	w.PutU8(1)  // tank_ok
+	w.PutU16(0) // need_a[0]
+	w.PutU16(0) // need_a[1]
+	w.PutU16(0) // need_b[0]
+	w.PutU16(0) // need_b[1]
+	w.PutU32(100)
+	w.PutU32(50)
+	w.PutU16(1)
+	w.PutUTF8("boss")
 	return BuildFrame(MsgNotifyGuildBossInfo, 0, w.Bytes())
+}
+
+// EncodeNotifyGuildGiftTime builds message 1032 (NotifyGuildGiftTime).
+func EncodeNotifyGuildGiftTime(giftTime uint32) []byte {
+	w := NewWriter()
+	w.PutU32(giftTime)
+	return BuildFrame(1032, 0, w.Bytes())
+}
+
+// EncodeNotifyJoinApplyLogin builds message 1824 (NotifyJoinApplyLogin).
+func EncodeNotifyJoinApplyLogin(count int32) []byte {
+	w := NewWriter()
+	w.PutI32(count)
+	return BuildFrame(1824, 0, w.Bytes())
 }

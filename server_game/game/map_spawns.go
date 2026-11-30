@@ -2,10 +2,13 @@ package game
 
 import "math/rand"
 
-// AllMapIDs returns a slice of all configured map IDs.
+// AllMapIDs returns a slice of all standard playable map IDs.
 func AllMapIDs() []uint32 {
 	ids := make([]uint32, 0, len(mapSpawnConfigs))
 	for id := range mapSpawnConfigs {
+		if id == DefaultWorldBossMapID {
+			continue
+		}
 		ids = append(ids, id)
 	}
 	return ids
@@ -63,8 +66,9 @@ var mapBattleRules = map[uint32]MapBattleRule{
 	169:  {DurationSec: 900, WinTarget: 0, ModeType: 1},
 	170:  {DurationSec: 600, WinTarget: 1000, ModeType: 2},
 	175:  {DurationSec: 600, WinTarget: 1000, ModeType: 2},
-	177:  {DurationSec: 600, WinTarget: 1000, ModeType: 2},
-	2002: {DurationSec: 600, WinTarget: 0, ModeType: 1},
+	177:   {DurationSec: 600, WinTarget: 1000, ModeType: 2},
+	2002:  {DurationSec: 600, WinTarget: 0, ModeType: 1},
+	40002: {DurationSec: 1800, WinTarget: 0, ModeType: 3},
 }
 
 // GetMapBattleRule returns (durationMS, winTarget, modeType) for mapID from MapTemplate.
@@ -79,6 +83,9 @@ func GetMapBattleRule(mapID uint32) (int64, int32, uint8) {
 			wt = WinKills
 		}
 		return dur, wt, r.ModeType
+	}
+	if _, _, isPve := pveCityByMap(mapID); isPve {
+		return 900 * 1000, 0, 2 // MapTemplate_table.xml: PvE iTime=900s (15 min), iMapType=2
 	}
 	return DefaultDuration, WinKills, 3
 }
@@ -363,6 +370,16 @@ var mapSpawnConfigs = map[uint32]*MapSpawnConfig{
 		Respawns: [2][]Point{
 			{{492, 732}, {492, 660}, {492, 804}, {492, 588}, {492, 876}},
 			{{2532, 1212}, {2532, 1284}, {2532, 1140}, {2532, 1356}, {2532, 1068}},
+		},
+	},
+	40002: {
+		Spawns: [2][]Point{
+			{{636, 756}, {564, 756}, {708, 756}, {636, 828}, {492, 756}},
+			{{636, 300}},
+		},
+		Respawns: [2][]Point{
+			{{636, 756}, {564, 756}, {708, 756}, {636, 828}, {492, 756}},
+			{{636, 300}},
 		},
 	},
 }

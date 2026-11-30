@@ -97,20 +97,35 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		}
 		hitRaw := raw
 		hitPierce := pierce
+		var critBonus float64
 		if hasAttacker {
 			atkParam := AttrPhysAtk
 			pierceParam := AttrPhysPierce
+			flatBuildATK := float64(attacker.BonusATK)
+			flatBuildPierce := float64(attacker.BonusPierce)
 			if ev.School == "energy" {
 				atkParam = AttrEnergyAtk
 				pierceParam = AttrEnergyPierce
+				flatBuildATK = float64(attacker.BonusEnergyATK)
+				flatBuildPierce = float64(attacker.BonusEnergyPierce)
 			}
-			hitRaw = hitRaw*(1+AttrBonusLocked(attacker, now, AttrAllAtk, atkParam)) + AttrFlatBonusLocked(attacker, now, AttrAllAtk, atkParam)
-			hitPierce = hitPierce*(1+AttrBonusLocked(attacker, now, AttrAllPierce, pierceParam)) + AttrFlatBonusLocked(attacker, now, AttrAllPierce, pierceParam)
+			hitRaw = (hitRaw+flatBuildATK)*(1+attacker.BonusPctATK+AttrBonusLocked(attacker, now, AttrAllAtk, atkParam)) + AttrFlatBonusLocked(attacker, now, AttrAllAtk, atkParam)
+			hitPierce = (hitPierce+flatBuildPierce)*(1+AttrBonusLocked(attacker, now, AttrAllPierce, pierceParam)) + AttrFlatBonusLocked(attacker, now, AttrAllPierce, pierceParam)
+			critBonus = attacker.CritRateBonus
 		}
-		defBonusPct := AttrBonusLocked(state, now, AttrAllArmor, armorParam)
+		defBonusPct := state.BonusPctArmor + AttrBonusLocked(state, now, AttrAllArmor, armorParam)
 		defBonusFlat := AttrFlatBonusLocked(state, now, AttrAllArmor, armorParam)
+		if ev.School == "energy" {
+			defBonusFlat += float64(state.BonusEnergyArmor)
+		} else {
+			defBonusFlat += float64(state.BonusArmor)
+		}
 		reductions, incomingBonus := DamageModifiersLocked(state, ev.Basic, now)
-		isCrit := ev.ForceCrit || (ev.Basic && ev.School != "true" && rand.Float64() < 0.15)
+		critChance := 0.15 + critBonus
+		if critChance > 0.75 {
+			critChance = 0.75
+		}
+		isCrit := ev.ForceCrit || (ev.Basic && ev.School != "true" && rand.Float64() < critChance)
 		dmgF := CalculateDamage(DamageParams{
 			Raw:           hitRaw,
 			School:        ev.School,
@@ -163,6 +178,23 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		hpLoss := hpBefore - state.HP
 		if hasAttacker {
 			attacker.DamageOut += shieldAbsorbed + hpLoss
+			if hpLoss > 0 && attacker.Alive {
+				vampPct := attacker.SkillLifesteal
+				if ev.Basic {
+					vampPct = attacker.BasicLifesteal
+				}
+				if vampHeal := LifestealAmount(hpLoss, vampPct); vampHeal > 0 {
+					atkBefore := attacker.HP
+					attacker.HP += vampHeal
+					if attacker.HP > attacker.MaxHP {
+						attacker.HP = attacker.MaxHP
+					}
+					if actualVamp := attacker.HP - atkBefore; actualVamp > 0 {
+						result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: ownerID, HP: attacker.HP})
+						result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: ownerID, Delta: actualVamp, CasterID: ownerID})
+					}
+				}
+			}
 		}
 		state.DamageIn += shieldAbsorbed + hpLoss
 		if ev.Lifesteal > 0 && hpLoss > 0 {

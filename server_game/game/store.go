@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -48,6 +48,8 @@ type Character struct {
 	SuperVipTime   uint32
 	CardUntil      uint32
 	CardPicked     uint32
+	ExpTimes       [3]uint32
+	ExpTanks       [9]uint32
 	Elo            int32
 	CharOption     string // JSON key binding / smartcast settings (persisted in DB `data` JSONB)
 	SettingFlag    uint32 // client setting flags (persisted in DB `data` JSONB)
@@ -117,6 +119,7 @@ type Store struct {
 	characters map[uint32]*Character  // char_id -> Character
 	userChars  map[uint32][]uint32    // user_id -> [char_id, ...]
 	sessions   map[uint32]*Session    // session_key -> Session
+	dirtyChars map[uint32]bool        // char_id -> touched/logged-in since startup
 	nextUserID atomic.Uint32
 	nextCharID atomic.Uint32
 	nextSess   atomic.Uint32
@@ -385,8 +388,9 @@ func NewStoreWithDB(databaseURL string) (*Store, error) {
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
 
-	db.SetMaxOpenConns(10)
-	db.SetMaxIdleConns(5)
+	db.SetMaxOpenConns(64)
+	db.SetMaxIdleConns(32)
+	db.SetConnMaxIdleTime(5 * time.Minute)
 	db.SetConnMaxLifetime(30 * time.Minute)
 
 	s := &Store{
@@ -394,6 +398,7 @@ func NewStoreWithDB(databaseURL string) (*Store, error) {
 		characters: make(map[uint32]*Character),
 		userChars:  make(map[uint32][]uint32),
 		sessions:   make(map[uint32]*Session),
+		dirtyChars: make(map[uint32]bool),
 		db:         db,
 	}
 	s.nextUserID.Store(10001)
@@ -465,6 +470,9 @@ func (s *Store) loadAllDataFromDB() error {
 		       COALESCE((data->>'setting_flag')::INT, 0) AS setting_flag,
 		       COALESCE((data->>'decorate_id')::INT, 0) AS decorate_id,
 		       COALESCE(data->>'stats', '') AS stats_json,
+		       COALESCE((data->>'card_until')::BIGINT, 0) AS card_until,
+		       COALESCE((data->>'card_picked')::BIGINT, 0) AS card_picked,
+		       COALESCE(data->>'expedition', '') AS exp_json,
 		       created_at
 		FROM characters
 	`)
@@ -477,12 +485,12 @@ func (s *Store) loadAllDataFromDB() error {
 	for charRows.Next() {
 		var cid, uid, avatar, decorate int64
 		var lvl, vip int16
-		var settingFlag int64
-		var statsJSON string
+		var settingFlag, cardUntil, cardPicked int64
+		var statsJSON, expJSON string
 		c := &Character{}
 		if err := charRows.Scan(
 			&cid, &uid, &c.CharUuid, &c.Name, &lvl, &c.Exp, &c.Cash, &c.Golden, &c.Silver,
-			&c.Thew, &avatar, &vip, &c.Elo, &c.CharOption, &settingFlag, &decorate, &statsJSON, &c.Created,
+			&c.Thew, &avatar, &vip, &c.Elo, &c.CharOption, &settingFlag, &decorate, &statsJSON, &cardUntil, &cardPicked, &expJSON, &c.Created,
 		); err != nil {
 			return fmt.Errorf("scan character: %w", err)
 		}
@@ -493,6 +501,18 @@ func (s *Store) loadAllDataFromDB() error {
 		c.DecorateID = uint32(decorate)
 		c.VipLevel = uint8(vip)
 		c.SettingFlag = uint32(settingFlag)
+		c.CardUntil = uint32(cardUntil)
+		c.CardPicked = uint32(cardPicked)
+		if expJSON != "" {
+			var expState struct {
+				Times [3]uint32 `json:"times"`
+				Tanks [9]uint32 `json:"tanks"`
+			}
+			if json.Unmarshal([]byte(expJSON), &expState) == nil {
+				c.ExpTimes = expState.Times
+				c.ExpTanks = expState.Tanks
+			}
+		}
 		if statsJSON != "" {
 			st := newCharacterStats()
 			if err := json.Unmarshal([]byte(statsJSON), st); err == nil {
@@ -1348,6 +1368,10 @@ func (s *Store) CreateSession(c *Character) *Session {
 		ExpiresAt:  time.Now().Add(24 * time.Hour),
 	}
 	s.mu.Lock()
+	if s.dirtyChars == nil {
+		s.dirtyChars = make(map[uint32]bool)
+	}
+	s.dirtyChars[c.CharID] = true
 	// Invalidate any older sessions for this character
 	for k, oldSess := range s.sessions {
 		if oldSess.CharID == c.CharID {
@@ -1370,7 +1394,8 @@ func (s *Store) GetSession(key uint32) *Session {
 	return sess
 }
 
-// SaveCharacter persists a character's core state, tanks, and items to PostgreSQL.
+// SaveCharacter persists a character's core state, tanks, and items to PostgreSQL
+// inside a single transaction using batch UNNEST updates (3 queries instead of N+1).
 func (s *Store) SaveCharacter(charID uint32) {
 	s.mu.RLock()
 	c := s.characters[charID]
@@ -1395,73 +1420,250 @@ func (s *Store) SaveCharacter(charID uint32) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, _ = s.db.ExecContext(ctx, `
-		UPDATE characters SET
-			level = $1, exp = $2, cash = $3, golden = $4, silver = $5,
-			thew = $6, avatar_id = $7, vip_level = $8, elo = $9,
-			data = jsonb_set(
-				jsonb_set(
-					jsonb_set(
-						COALESCE(data, '{}'),
-						'{decorate_id}', to_jsonb($10::int)
-					),
-					'{setting_flag}', to_jsonb($11::int)
-				),
-				'{char_option}', to_jsonb($12::text)
-			),
-			updated_at = NOW()
-		WHERE char_id = $13`,
-		level, exp, cash, golden, silver,
-		thew, avatarID, vipLevel, elo,
-		decorateID, settingFlag, charOption,
-		charID,
-	)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		log.Printf("[db] SaveCharacter(%d) begin tx error: %v", charID, err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	if len(statsBytes) > 0 {
-		_, _ = s.db.ExecContext(ctx,
-			`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
-			string(statsBytes), charID)
-	}
-
-	for _, t := range tanks {
-		_, _ = s.db.ExecContext(ctx, `
-			UPDATE character_tanks SET
-				tank_level = $1, tank_exp = $2, stth_level = $3, stth_count = $4,
-				ext_flag = $5, external_id = $6, halo_id = $7,
-				war_count = $8, week_war_count = $9, proficiency_val = $10,
-				battle_gains = $11, tal_page_uuid = $12, updated_at = NOW()
-			WHERE tank_uuid = $13`,
-			t.TankLevel, t.TankExp, t.StthLevel, t.StthCount,
-			t.ExtFlag, t.ExternalID, t.HaloID,
-			t.WarCount, t.WeekWarCount, t.ProficiencyVal,
-			t.BattleGains, t.TalPageUuid, t.TankUuid,
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE characters SET
+				level = $1, exp = $2, cash = $3, golden = $4, silver = $5,
+				thew = $6, avatar_id = $7, vip_level = $8, elo = $9,
+				data = jsonb_set(
+					jsonb_set(
+						jsonb_set(
+							jsonb_set(COALESCE(data, '{}'), '{decorate_id}', to_jsonb($10::int)),
+							'{setting_flag}', to_jsonb($11::int)
+						),
+						'{char_option}', to_jsonb($12::text)
+					),
+					'{stats}', to_jsonb($13::text)
+				),
+				updated_at = NOW()
+			WHERE char_id = $14`,
+			level, exp, cash, golden, silver,
+			thew, avatarID, vipLevel, elo,
+			decorateID, settingFlag, charOption, string(statsBytes),
+			charID,
+		)
+	} else {
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE characters SET
+				level = $1, exp = $2, cash = $3, golden = $4, silver = $5,
+				thew = $6, avatar_id = $7, vip_level = $8, elo = $9,
+				data = jsonb_set(
+					jsonb_set(
+						jsonb_set(COALESCE(data, '{}'), '{decorate_id}', to_jsonb($10::int)),
+						'{setting_flag}', to_jsonb($11::int)
+					),
+					'{char_option}', to_jsonb($12::text)
+				),
+				updated_at = NOW()
+			WHERE char_id = $13`,
+			level, exp, cash, golden, silver,
+			thew, avatarID, vipLevel, elo,
+			decorateID, settingFlag, charOption,
+			charID,
 		)
 	}
 
-	for _, it := range items {
-		_, _ = s.db.ExecContext(ctx, `
-			UPDATE character_items SET
-				slot_no = $1, count = $2, ext_flag = $3, updated_at = NOW()
-			WHERE item_uuid = $4`,
-			it.SlotNo, it.Count, it.ExtFlag, it.ItemUuid,
+	if len(tanks) > 0 {
+		uuids := make([]string, len(tanks))
+		lvls := make([]int32, len(tanks))
+		exps := make([]int64, len(tanks))
+		stLvls := make([]int32, len(tanks))
+		stCnts := make([]int32, len(tanks))
+		extFlags := make([]int64, len(tanks))
+		extIDs := make([]int64, len(tanks))
+		haloIDs := make([]int64, len(tanks))
+		wars := make([]int32, len(tanks))
+		weekWars := make([]int32, len(tanks))
+		profs := make([]int32, len(tanks))
+		gains := make([]int32, len(tanks))
+		talUUIDs := make([]string, len(tanks))
+		for i, t := range tanks {
+			uuids[i] = t.TankUuid
+			lvls[i] = int32(t.TankLevel)
+			exps[i] = int64(t.TankExp)
+			stLvls[i] = int32(t.StthLevel)
+			stCnts[i] = int32(t.StthCount)
+			extFlags[i] = int64(t.ExtFlag)
+			extIDs[i] = int64(t.ExternalID)
+			haloIDs[i] = int64(t.HaloID)
+			wars[i] = int32(t.WarCount)
+			weekWars[i] = int32(t.WeekWarCount)
+			profs[i] = int32(t.ProficiencyVal)
+			gains[i] = t.BattleGains
+			talUUIDs[i] = t.TalPageUuid
+		}
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE character_tanks AS ct SET
+				tank_level = v.tank_level,
+				tank_exp = v.tank_exp,
+				stth_level = v.stth_level,
+				stth_count = v.stth_count,
+				ext_flag = v.ext_flag,
+				external_id = v.external_id,
+				halo_id = v.halo_id,
+				war_count = v.war_count,
+				week_war_count = v.week_war_count,
+				proficiency_val = v.proficiency_val,
+				battle_gains = v.battle_gains,
+				tal_page_uuid = v.tal_page_uuid,
+				updated_at = NOW()
+			FROM UNNEST(
+				$1::text[], $2::int[], $3::bigint[], $4::int[], $5::int[],
+				$6::bigint[], $7::bigint[], $8::bigint[], $9::int[], $10::int[],
+				$11::int[], $12::int[], $13::text[]
+			) AS v(
+				tank_uuid, tank_level, tank_exp, stth_level, stth_count,
+				ext_flag, external_id, halo_id, war_count, week_war_count,
+				proficiency_val, battle_gains, tal_page_uuid
+			)
+			WHERE ct.tank_uuid = v.tank_uuid`,
+			pq.Array(uuids), pq.Array(lvls), pq.Array(exps), pq.Array(stLvls), pq.Array(stCnts),
+			pq.Array(extFlags), pq.Array(extIDs), pq.Array(haloIDs), pq.Array(wars), pq.Array(weekWars),
+			pq.Array(profs), pq.Array(gains), pq.Array(talUUIDs),
 		)
+	}
+
+	if len(items) > 0 {
+		uuids := make([]string, len(items))
+		slots := make([]int32, len(items))
+		counts := make([]int32, len(items))
+		extFlags := make([]int64, len(items))
+		for i, it := range items {
+			uuids[i] = it.ItemUuid
+			slots[i] = int32(it.SlotNo)
+			counts[i] = it.Count
+			extFlags[i] = int64(it.ExtFlag)
+		}
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE character_items AS ci SET
+				slot_no = v.slot_no,
+				count = v.count,
+				ext_flag = v.ext_flag,
+				updated_at = NOW()
+			FROM UNNEST($1::text[], $2::int[], $3::int[], $4::bigint[])
+			AS v(item_uuid, slot_no, count, ext_flag)
+			WHERE ci.item_uuid = v.item_uuid`,
+			pq.Array(uuids), pq.Array(slots), pq.Array(counts), pq.Array(extFlags),
+		)
+	}
+
+	if err := tx.Commit(); err != nil {
+		log.Printf("[db] SaveCharacter(%d) commit error: %v", charID, err)
 	}
 }
 
-// SaveAll persists all in-memory characters to PostgreSQL (used before server shutdown).
+// SaveAll persists all touched/active in-memory characters to PostgreSQL in parallel (used before server shutdown).
 func (s *Store) SaveAll() {
 	if s.db == nil {
 		return
 	}
 	s.mu.RLock()
-	ids := make([]uint32, 0, len(s.characters))
-	for cid := range s.characters {
-		ids = append(ids, cid)
+	var ids []uint32
+	if len(s.dirtyChars) > 0 {
+		ids = make([]uint32, 0, len(s.dirtyChars))
+		for cid := range s.dirtyChars {
+			if s.characters[cid] != nil {
+				ids = append(ids, cid)
+			}
+		}
 	}
 	s.mu.RUnlock()
-	for _, cid := range ids {
-		s.SaveCharacter(cid)
+	if len(ids) == 0 {
+		log.Println("[db] No active characters to save on shutdown.")
+		return
 	}
-	log.Printf("[db] Saved %d characters to PostgreSQL.", len(ids))
+
+	const workers = 8
+	ch := make(chan uint32, len(ids))
+	for _, cid := range ids {
+		ch <- cid
+	}
+	close(ch)
+
+	var wg sync.WaitGroup
+	n := workers
+	if len(ids) < n {
+		n = len(ids)
+	}
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+			for cid := range ch {
+				s.SaveCharacter(cid)
+			}
+		}()
+	}
+	wg.Wait()
+	log.Printf("[db] Saved %d active characters to PostgreSQL.", len(ids))
+}
+
+// CleanExpiredSessions removes expired login sessions to prevent memory growth under high load.
+func (s *Store) CleanExpiredSessions() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	removed := 0
+	for k, sess := range s.sessions {
+		if now.After(sess.ExpiresAt) {
+			delete(s.sessions, k)
+			removed++
+		}
+	}
+	return removed
+}
+
+// AddGoldDoubleUse adds charges of the +150% PvP Gold card (2320004) and persists to DB.
+func (s *Store) AddGoldDoubleUse(charID uint32, uses int32) int32 {
+	if uses <= 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 0
+	}
+	if c.Stats == nil {
+		c.Stats = newCharacterStats()
+	}
+	c.Stats.GoldDoubleUse += uses
+	if s.db != nil {
+		if statsBytes, err := json.Marshal(c.Stats); err == nil {
+			_, _ = s.db.Exec(
+				`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
+				string(statsBytes), charID,
+			)
+		}
+	}
+	return c.Stats.GoldDoubleUse
+}
+
+// ConsumeGoldDoubleOnWin consumes 1 charge of the +150% Gold card if active.
+func (s *Store) ConsumeGoldDoubleOnWin(charID uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || c.Stats == nil || c.Stats.GoldDoubleUse <= 0 {
+		return false
+	}
+	c.Stats.GoldDoubleUse--
+	if s.db != nil {
+		if statsBytes, err := json.Marshal(c.Stats); err == nil {
+			_, _ = s.db.Exec(
+				`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
+				string(statsBytes), charID,
+			)
+		}
+	}
+	return true
 }
 
 // Close closes DB connection.
@@ -1479,6 +1681,23 @@ func (s *Store) GetDB() *sql.DB {
 
 // ChangeBattleTank sets active battle tank (ext_flag = 2) and clears it from all other tanks.
 func (s *Store) ChangeBattleTank(charID uint32, tankUUID string) (oldTank *PlayerTank, newTank *PlayerTank, err error) {
+	return s.changeBattleTank(charID, fmt.Sprintf("tank %s not found", tankUUID), func(t *PlayerTank) bool {
+		return t.TankUuid == tankUUID
+	})
+}
+
+// ChangeBattleTankByID sets active battle tank (ext_flag = 2) by template TankID and clears it from all other tanks.
+// Prefers owned garage tanks (ContType == 0) when multiple entries share the same TankID.
+func (s *Store) ChangeBattleTankByID(charID uint32, tankID uint32) (oldTank *PlayerTank, newTank *PlayerTank, err error) {
+	return s.changeBattleTank(
+		charID,
+		fmt.Sprintf("tank %d not found", tankID),
+		func(t *PlayerTank) bool { return t.TankID == tankID && t.ContType == 0 },
+		func(t *PlayerTank) bool { return t.TankID == tankID },
+	)
+}
+
+func (s *Store) changeBattleTank(charID uint32, notFoundMsg string, matchers ...func(*PlayerTank) bool) (oldTank *PlayerTank, newTank *PlayerTank, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1488,17 +1707,23 @@ func (s *Store) ChangeBattleTank(charID uint32, tankUUID string) (oldTank *Playe
 	}
 
 	var foundNew *PlayerTank
-	for i := range c.Tanks {
-		if c.Tanks[i].TankUuid == tankUUID {
-			foundNew = &c.Tanks[i]
+	for _, match := range matchers {
+		for i := range c.Tanks {
+			if match(&c.Tanks[i]) {
+				foundNew = &c.Tanks[i]
+				break
+			}
+		}
+		if foundNew != nil {
+			break
 		}
 	}
 	if foundNew == nil {
-		return nil, nil, fmt.Errorf("tank %s not found", tankUUID)
+		return nil, nil, fmt.Errorf("%s", notFoundMsg)
 	}
 
 	for i := range c.Tanks {
-		if c.Tanks[i].TankUuid != tankUUID && (c.Tanks[i].ExtFlag&2) != 0 {
+		if &c.Tanks[i] != foundNew && (c.Tanks[i].ExtFlag&2) != 0 {
 			c.Tanks[i].ExtFlag &= ^uint32(2)
 			copied := c.Tanks[i]
 			oldTank = &copied
@@ -1513,7 +1738,7 @@ func (s *Store) ChangeBattleTank(charID uint32, tankUUID string) (oldTank *Playe
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		s.db.ExecContext(ctx, `UPDATE character_tanks SET ext_flag = ext_flag & ~2, updated_at = NOW() WHERE char_id = $1 AND (ext_flag & 2) != 0`, charID)
-		s.db.ExecContext(ctx, `UPDATE character_tanks SET ext_flag = ext_flag | 2, updated_at = NOW() WHERE char_id = $1 AND tank_uuid = $2`, charID, tankUUID)
+		s.db.ExecContext(ctx, `UPDATE character_tanks SET ext_flag = ext_flag | 2, updated_at = NOW() WHERE char_id = $1 AND tank_uuid = $2`, charID, foundNew.TankUuid)
 	}
 
 	return oldTank, newTank, nil
@@ -2289,6 +2514,355 @@ func (s *Store) AddThew(charID uint32, add int32) int32 {
 	return c.Thew
 }
 
+var thewBuyCostTable = []int32{30, 30, 60, 60, 100, 100, 150, 150, 150, 200}
+
+const thewBuyAddAmount int32 = 200
+
+// GetThewBuyToday returns today's stamina purchase count (auto-resetting on a new day).
+func (s *Store) GetThewBuyToday(charID uint32) int32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || c.Stats == nil {
+		return 0
+	}
+	today := time.Now().Format("2006-01-02")
+	if c.Stats.ThewBuyDay != today {
+		c.Stats.ThewBuy = 0
+		c.Stats.ThewBuyDay = today
+	}
+	return c.Stats.ThewBuy
+}
+
+// BuyThew purchases +200 stamina using Silver (Xu Khóa) first and Cash (Xu) for any remainder,
+// matching client paypower_atlas.gd COST table and increment rules.
+func (s *Store) BuyThew(charID uint32) (int32, int32, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 0, 0, fmt.Errorf("không tìm thấy nhân vật")
+	}
+	if c.Stats == nil {
+		c.Stats = newCharacterStats()
+	}
+	today := time.Now().Format("2006-01-02")
+	if c.Stats.ThewBuyDay != today {
+		c.Stats.ThewBuy = 0
+		c.Stats.ThewBuyDay = today
+	}
+	idx := int(c.Stats.ThewBuy)
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(thewBuyCostTable) {
+		idx = len(thewBuyCostTable) - 1
+	}
+	cost := thewBuyCostTable[idx]
+	availSilver := c.Silver
+	if availSilver < 0 {
+		availSilver = 0
+	}
+	availCash := c.Cash
+	if availCash < 0 {
+		availCash = 0
+	}
+	if availSilver+availCash < cost {
+		return c.Thew, c.Stats.ThewBuy, fmt.Errorf("không đủ Xu để mua thể lực")
+	}
+	if availSilver >= cost {
+		c.Silver -= cost
+	} else {
+		rem := cost - availSilver
+		c.Silver -= availSilver
+		c.Cash -= rem
+	}
+	c.Thew += thewBuyAddAmount
+	c.Stats.ThewBuy++
+	if s.db != nil {
+		_, _ = s.db.Exec(
+			`UPDATE characters SET cash=$1, silver=$2, thew=$3, updated_at=NOW() WHERE char_id=$4`,
+			c.Cash, c.Silver, c.Thew, charID,
+		)
+		if statsBytes, err := json.Marshal(c.Stats); err == nil {
+			_, _ = s.db.Exec(
+				`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
+				string(statsBytes), charID,
+			)
+		}
+	}
+	return c.Thew, c.Stats.ThewBuy, nil
+}
+
+// AddExpDoubleTime extends the character's 2x EXP expiration timestamp by addSeconds.
+func (s *Store) AddExpDoubleTime(charID uint32, addSeconds uint32) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 0
+	}
+	if c.Stats == nil {
+		c.Stats = newCharacterStats()
+	}
+	now := uint32(time.Now().Unix())
+	base := c.Stats.ExpDoubleTime
+	if base < now {
+		base = now
+	}
+	c.Stats.ExpDoubleTime = base + addSeconds
+	if s.db != nil {
+		if statsBytes, err := json.Marshal(c.Stats); err == nil {
+			_, _ = s.db.Exec(
+				`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
+				string(statsBytes), charID,
+			)
+		}
+	}
+	return c.Stats.ExpDoubleTime
+}
+
+var vipExpBonusPctTable = [12]int32{50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 62, 64}
+
+// ApplyBattleExpBonuses applies active 2x EXP card and active VIP EXP% bonus (from events.json)
+// to a base match EXP reward.
+func (s *Store) ApplyBattleExpBonuses(charID uint32, baseExp int32) int32 {
+	if baseExp <= 0 {
+		return baseExp
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.characters[charID]
+	if c == nil {
+		return baseExp
+	}
+	now := uint32(time.Now().Unix())
+	mult := int32(100)
+	if c.Stats != nil && c.Stats.ExpDoubleTime > now {
+		mult += 100 // +100% (x2 EXP card)
+	}
+	var vipTime uint32
+	var vipPts uint32
+	if c.Stats != nil {
+		vipTime = c.Stats.VipTime
+		vipPts = c.Stats.VipPoints
+	}
+	if c.VipTime > vipTime {
+		vipTime = c.VipTime
+	}
+	if c.VipPoints > vipPts {
+		vipPts = c.VipPoints
+	}
+	if vipTime > now {
+		lv := 0
+		for i, req := range vipThresholds {
+			if vipPts >= req {
+				lv = i + 1
+			}
+		}
+		if lv == 0 && c.VipLevel > 0 {
+			lv = int(c.VipLevel)
+		}
+		if lv >= 1 {
+			if lv > len(vipExpBonusPctTable) {
+				lv = len(vipExpBonusPctTable)
+			}
+			mult += vipExpBonusPctTable[lv-1]
+		}
+	}
+	return baseExp * mult / 100
+}
+
+// CanClaimPvpDropToday checks and increments today's PvP item drop counter up to maxPerDay.
+func (s *Store) CanClaimPvpDropToday(charID uint32, maxPerDay int32) bool {
+	if maxPerDay <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return false
+	}
+	if c.Stats == nil {
+		c.Stats = newCharacterStats()
+	}
+	today := time.Now().Format("2006-01-02")
+	if c.Stats.PvpDropDay != today {
+		c.Stats.PvpDropDay = today
+		c.Stats.PvpDropCount = 0
+	}
+	if c.Stats.PvpDropCount >= maxPerDay {
+		return false
+	}
+	c.Stats.PvpDropCount++
+	if s.db != nil {
+		if statsBytes, err := json.Marshal(c.Stats); err == nil {
+			_, _ = s.db.Exec(
+				`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
+				string(statsBytes), charID,
+			)
+		}
+	}
+	return true
+}
+
+// AddTankExp adds experience to an owned tank and persists it to PostgreSQL.
+func (s *Store) AddTankExp(charID uint32, tankID uint32, addExp uint32) uint32 {
+	if addExp == 0 || tankID == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 0
+	}
+	for i := range c.Tanks {
+		if c.Tanks[i].TankID == tankID {
+			c.Tanks[i].TankExp += addExp
+			if s.db != nil {
+				_, _ = s.db.Exec(
+					`UPDATE character_tanks SET tank_exp = $1, updated_at = NOW() WHERE tank_uuid = $2`,
+					c.Tanks[i].TankExp, c.Tanks[i].TankUuid,
+				)
+			}
+			return c.Tanks[i].TankExp
+		}
+	}
+	return 0
+}
+
+var luckStageNeed = map[uint32]uint32{
+	1000: 20,
+	1001: 50,
+	1002: 80,
+	1003: 120,
+	1004: 180,
+}
+
+func luckStageRewardFlag(stage, spins uint32) uint32 {
+	if need, ok := luckStageNeed[stage]; ok && spins >= need {
+		return 1
+	}
+	return 0
+}
+
+// GetLuckStageState returns current roulette milestone stage (1000..1004), spin count, and claimable flag.
+func (s *Store) GetLuckStageState(charID uint32) (stage, spins, reward uint32) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.characters[charID]
+	if c == nil || c.Stats == nil || c.Stats.LuckStage < 1000 || c.Stats.LuckStage > 1004 {
+		return 1000, 0, 0
+	}
+	return c.Stats.LuckStage, c.Stats.LuckSpins, luckStageRewardFlag(c.Stats.LuckStage, c.Stats.LuckSpins)
+}
+
+// AddLuckSpins increments the roulette spin counter and persists to DB.
+func (s *Store) AddLuckSpins(charID uint32, add uint32) (stage, spins, reward uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 1000, 0, 0
+	}
+	if c.Stats == nil {
+		c.Stats = newCharacterStats()
+	}
+	if c.Stats.LuckStage < 1000 || c.Stats.LuckStage > 1004 {
+		c.Stats.LuckStage = 1000
+	}
+	c.Stats.LuckSpins += add
+	if s.db != nil {
+		if statsBytes, err := json.Marshal(c.Stats); err == nil {
+			_, _ = s.db.Exec(
+				`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
+				string(statsBytes), charID,
+			)
+		}
+	}
+	return c.Stats.LuckStage, c.Stats.LuckSpins, luckStageRewardFlag(c.Stats.LuckStage, c.Stats.LuckSpins)
+}
+
+// ReapLuckStage claims a roulette milestone chest (1000..1004).
+// After claiming the final chest (1004), it resets back to stage 1000 with 0 spins so all chests are unclaimed again.
+func (s *Store) ReapLuckStage(charID uint32, stageID uint32) (result uint32, nextStage, nextSpins, nextReward uint32, rewards []GrantedReward) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 2, 1000, 0, 0, nil
+	}
+	if c.Stats == nil {
+		c.Stats = newCharacterStats()
+	}
+	if c.Stats.LuckStage < 1000 || c.Stats.LuckStage > 1004 {
+		c.Stats.LuckStage = 1000
+	}
+	cur := c.Stats.LuckStage
+	if stageID < cur {
+		return 1, cur, c.Stats.LuckSpins, luckStageRewardFlag(cur, c.Stats.LuckSpins), nil // already claimed
+	}
+	need, ok := luckStageNeed[stageID]
+	if !ok || stageID > cur || c.Stats.LuckSpins < need {
+		return 2, cur, c.Stats.LuckSpins, luckStageRewardFlag(cur, c.Stats.LuckSpins), nil // not enough spins
+	}
+
+	switch stageID {
+	case 1000:
+		rewards = []GrantedReward{
+			{Kind: "silver", Quantity: 10000},
+			{Kind: "cash", Quantity: 10},
+			{Kind: "item", ID: 3000051, Quantity: 20},
+			{Kind: "item", ID: 3000001, Quantity: 20},
+		}
+	case 1001:
+		rewards = []GrantedReward{
+			{Kind: "silver", Quantity: 20000},
+			{Kind: "cash", Quantity: 20},
+			{Kind: "item", ID: 3700002, Quantity: 20},
+		}
+	case 1002:
+		rewards = []GrantedReward{
+			{Kind: "silver", Quantity: 30000},
+			{Kind: "cash", Quantity: 30},
+			{Kind: "item", ID: 3000052, Quantity: 20},
+			{Kind: "item", ID: 3000001, Quantity: 20},
+		}
+	case 1003:
+		rewards = []GrantedReward{
+			{Kind: "silver", Quantity: 50000},
+			{Kind: "cash", Quantity: 60},
+			{Kind: "item", ID: 3700003, Quantity: 20},
+		}
+	case 1004:
+		rewards = []GrantedReward{
+			{Kind: "silver", Quantity: 100000},
+			{Kind: "cash", Quantity: 80},
+			{Kind: "item", ID: 3000053, Quantity: 20},
+			{Kind: "item", ID: 3000001, Quantity: 40},
+		}
+	}
+
+	if stageID >= 1004 {
+		// All 5 chests claimed: loop back to the beginning and mark all chests unclaimed
+		c.Stats.LuckStage = 1000
+		c.Stats.LuckSpins = 0
+	} else {
+		c.Stats.LuckStage = stageID + 1
+	}
+	if s.db != nil {
+		if statsBytes, err := json.Marshal(c.Stats); err == nil {
+			_, _ = s.db.Exec(
+				`UPDATE characters SET data = jsonb_set(COALESCE(data, '{}'), '{stats}', to_jsonb($1::text)) WHERE char_id = $2`,
+				string(statsBytes), charID,
+			)
+		}
+	}
+	return 0, c.Stats.LuckStage, c.Stats.LuckSpins, luckStageRewardFlag(c.Stats.LuckStage, c.Stats.LuckSpins), rewards
+}
+
 // SetEquippedHonor updates EquippedHonorID for charID.
 func (s *Store) SetEquippedHonor(charID uint32, honorID uint32) {
 	s.mu.Lock()
@@ -2410,4 +2984,109 @@ func generateUUID() string {
 	b := make([]byte, 16)
 	rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// GetSprayState returns the character's equipped spray ID and owned spray list (defaulting to [1]).
+func (s *Store) GetSprayState(charID uint32) (uint32, []uint32) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 1, []uint32{1}
+	}
+	st := c.Stats
+	if st == nil {
+		return 1, []uint32{1}
+	}
+	sprays := make([]uint32, len(st.Sprays))
+	copy(sprays, st.Sprays)
+	if len(sprays) == 0 {
+		sprays = []uint32{1}
+	}
+	sprayID := st.SprayID
+	if sprayID == 0 {
+		sprayID = sprays[0]
+	}
+	return sprayID, sprays
+}
+
+// SetSpray equips sprayID if owned (sprayID == 1 is always owned).
+func (s *Store) SetSpray(charID, sprayID uint32) bool {
+	s.mu.Lock()
+	c := s.characters[charID]
+	if c == nil {
+		s.mu.Unlock()
+		return false
+	}
+	st := c.ensureStats()
+	if len(st.Sprays) == 0 {
+		st.Sprays = []uint32{1}
+	}
+	owned := sprayID == 1
+	for _, id := range st.Sprays {
+		if id == sprayID {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		s.mu.Unlock()
+		return false
+	}
+	st.SprayID = sprayID
+	s.mu.Unlock()
+	go s.SaveCharacter(charID)
+	return true
+}
+
+// SetEquippedPet persists the character's equipped Pet/Helper UUID (cont=5).
+func (s *Store) SetEquippedPet(charID uint32, uuid string) {
+	s.mu.Lock()
+	c := s.characters[charID]
+	if c == nil {
+		s.mu.Unlock()
+		return
+	}
+	st := c.ensureStats()
+	st.EquippedPetUUID = uuid
+	s.mu.Unlock()
+	go s.SaveCharacter(charID)
+}
+
+// GetEquippedPet returns the character's equipped Pet/Helper UUID.
+func (s *Store) GetEquippedPet(charID uint32) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.characters[charID]
+	if c == nil || c.Stats == nil {
+		return ""
+	}
+	return c.Stats.EquippedPetUUID
+}
+
+// ConsumeItemByTemplate consumes count of templateID from contType if available.
+func (s *Store) ConsumeItemByTemplate(charID uint32, contType uint8, templateID uint32, count int32) (int32, string, int32, bool) {
+	s.mu.Lock()
+	c := s.characters[charID]
+	if c == nil || count <= 0 {
+		s.mu.Unlock()
+		return 0, "", 0, false
+	}
+	for i := range c.Items {
+		it := &c.Items[i]
+		if it.ContType == contType && it.TemplateID == templateID && it.Count >= count {
+			slot := it.SlotNo
+			uuid := it.ItemUuid
+			it.Count -= count
+			rem := it.Count
+			if rem <= 0 {
+				c.Items = append(c.Items[:i], c.Items[i+1:]...)
+			}
+			s.mu.Unlock()
+			go s.SaveCharacter(charID)
+			return int32(slot), uuid, rem, true
+		}
+	}
+	s.mu.Unlock()
+	return 0, "", 0, false
 }

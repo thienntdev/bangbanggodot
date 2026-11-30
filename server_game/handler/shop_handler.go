@@ -109,6 +109,7 @@ func NewShopHandler(catalogPath string) *ShopHandler {
 		{2600008, 188, 1, 1},  // Thẻ tháng: 188 Xu
 		{2200002, 50, 1, 99},  // Thẻ VIP Tuần (7 ngày): 50 Xu
 		{2200003, 180, 1, 99}, // Thẻ VIP Tháng (30 ngày): 180 Xu
+		{2600004, 20, 1, 99},  // Bóng Thần Bí (Vòng Quay): 20 Xu
 	}
 	for _, sc := range specialCards {
 		h.catalog.Offers = append(h.catalog.Offers,

@@ -1,6 +1,8 @@
 package game
 
 import (
+	"database/sql"
+	"log"
 	"sync"
 	"time"
 )
@@ -8,6 +10,7 @@ import (
 // LeagueManager manages League (Giải đấu) seasons, enrollments, rounds, and awards.
 type LeagueManager struct {
 	mu      sync.RWMutex
+	db      *sql.DB
 	enrolls map[uint32]map[uint32]uint32 // sid -> teamID -> zoneID
 	claimed map[string]map[uint32]bool   // charUUID -> awardID -> claimed
 }
@@ -22,6 +25,60 @@ func GetGlobalLeagueManager() *LeagueManager {
 	return globalLeagueManager
 }
 
+// SetDB attaches PostgreSQL and loads persisted league enrollments and claimed awards.
+func (lm *LeagueManager) SetDB(db *sql.DB) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	lm.db = db
+	if db == nil {
+		return
+	}
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS league_enrolls (
+			season_id INT NOT NULL,
+			team_id BIGINT NOT NULL,
+			zone_id INT NOT NULL DEFAULT 0,
+			PRIMARY KEY (season_id, team_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS league_awards (
+			char_uuid TEXT NOT NULL,
+			award_id INT NOT NULL,
+			PRIMARY KEY (char_uuid, award_id)
+		)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			log.Printf("[league] table init error: %v", err)
+			return
+		}
+	}
+	if rows, err := db.Query(`SELECT season_id, team_id, zone_id FROM league_enrolls`); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var sid, tid, zid uint32
+			if rows.Scan(&sid, &tid, &zid) == nil {
+				if lm.enrolls[sid] == nil {
+					lm.enrolls[sid] = make(map[uint32]uint32)
+				}
+				lm.enrolls[sid][tid] = zid
+			}
+		}
+	}
+	if rows, err := db.Query(`SELECT char_uuid, award_id FROM league_awards`); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var cu string
+			var aid uint32
+			if rows.Scan(&cu, &aid) == nil {
+				if lm.claimed[cu] == nil {
+					lm.claimed[cu] = make(map[uint32]bool)
+				}
+				lm.claimed[cu][aid] = true
+			}
+		}
+	}
+}
+
 // Enroll registers a team into league season sid.
 func (lm *LeagueManager) Enroll(sid, teamID, zoneID uint32, _ string) {
 	lm.mu.Lock()
@@ -30,6 +87,13 @@ func (lm *LeagueManager) Enroll(sid, teamID, zoneID uint32, _ string) {
 		lm.enrolls[sid] = make(map[uint32]uint32)
 	}
 	lm.enrolls[sid][teamID] = zoneID
+	if lm.db != nil {
+		_, _ = lm.db.Exec(
+			`INSERT INTO league_enrolls (season_id, team_id, zone_id) VALUES ($1, $2, $3)
+			 ON CONFLICT (season_id, team_id) DO UPDATE SET zone_id = EXCLUDED.zone_id`,
+			sid, teamID, zoneID,
+		)
+	}
 }
 
 // IsEnrolled returns whether teamID is enrolled in sid.
@@ -54,6 +118,12 @@ func (lm *LeagueManager) ClaimAward(charUUID string, awardID uint32) bool {
 		return false
 	}
 	lm.claimed[charUUID][awardID] = true
+	if lm.db != nil {
+		_, _ = lm.db.Exec(
+			`INSERT INTO league_awards (char_uuid, award_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+			charUUID, awardID,
+		)
+	}
 	return true
 }
 

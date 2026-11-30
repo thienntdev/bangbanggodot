@@ -347,6 +347,9 @@ func ClampDest(startX, startY, destX, destY, maxRange int16) (int16, int16) {
 // ClampToArena keeps coordinates inside safe playable arena bounds.
 // Uses dynamic bounds from map data (matches Python clamp_tank_position).
 func ClampToArena(x, y int16, b ArenaBounds) (int16, int16) {
+	if b.Right <= b.Left || b.Bottom <= b.Top {
+		return x, y
+	}
 	if x < b.Left {
 		x = b.Left
 	} else if x > b.Right {

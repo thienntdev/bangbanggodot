@@ -1,6 +1,9 @@
 package game
 
 import (
+	"database/sql"
+	"encoding/json"
+	"log"
 	"sync"
 	"time"
 
@@ -57,6 +60,7 @@ type PlayerTalentData struct {
 // TalentManager manages talent data for all players.
 type TalentManager struct {
 	mu      sync.RWMutex
+	db      *sql.DB
 	players map[uint32]*PlayerTalentData // charID -> data
 }
 
@@ -64,6 +68,56 @@ func NewTalentManager() *TalentManager {
 	return &TalentManager{
 		players: make(map[uint32]*PlayerTalentData),
 	}
+}
+
+// SetDB attaches PostgreSQL and loads persisted talent pages.
+func (m *TalentManager) SetDB(db *sql.DB) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.db = db
+	if db == nil {
+		return
+	}
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS talent_data (
+			char_id BIGINT PRIMARY KEY,
+			data_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`)
+	if err != nil {
+		log.Printf("[talent] table init error: %v", err)
+		return
+	}
+	rows, err := db.Query(`SELECT char_id, data_json FROM talent_data`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid uint32
+		var raw string
+		if rows.Scan(&cid, &raw) == nil {
+			var pd PlayerTalentData
+			if json.Unmarshal([]byte(raw), &pd) == nil && len(pd.Pages) > 0 {
+				m.players[cid] = &pd
+			}
+		}
+	}
+}
+
+func (m *TalentManager) savePlayerLocked(charID uint32, data *PlayerTalentData) {
+	if m.db == nil || data == nil {
+		return
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	_, _ = m.db.Exec(`
+		INSERT INTO talent_data (char_id, data_json, updated_at)
+		VALUES ($1, $2, NOW())
+		ON CONFLICT (char_id) DO UPDATE SET data_json = EXCLUDED.data_json, updated_at = NOW()`,
+		charID, string(b))
 }
 
 func (m *TalentManager) getOrCreate(charID uint32) *PlayerTalentData {
@@ -112,6 +166,7 @@ func (m *TalentManager) AddPage(charID uint32, name string, buyType uint8) *Tale
 		CreateTime: uint32(time.Now().Unix()),
 	}
 	data.Pages = append(data.Pages, page)
+	m.savePlayerLocked(charID, data)
 	return &data.Pages[len(data.Pages)-1]
 }
 
@@ -125,6 +180,7 @@ func (m *TalentManager) SavePage(charID uint32, page TalentPage) *TalentPage {
 		if data.Pages[i].UUID == page.UUID {
 			data.Pages[i].Name = page.Name
 			data.Pages[i].Tree = page.Tree
+			m.savePlayerLocked(charID, data)
 			return &data.Pages[i]
 		}
 	}
@@ -140,6 +196,7 @@ func (m *TalentManager) ResetPage(charID uint32, pageUUID string) bool {
 	for i := range data.Pages {
 		if data.Pages[i].UUID == pageUUID {
 			data.Pages[i].Tree = nil
+			m.savePlayerLocked(charID, data)
 			return true
 		}
 	}
@@ -159,6 +216,7 @@ func (m *TalentManager) DeletePage(charID uint32, pageUUID string) bool {
 	for i := range data.Pages {
 		if data.Pages[i].UUID == pageUUID {
 			data.Pages = append(data.Pages[:i], data.Pages[i+1:]...)
+			m.savePlayerLocked(charID, data)
 			return true
 		}
 	}

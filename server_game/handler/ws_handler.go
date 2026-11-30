@@ -92,6 +92,7 @@ func (c *WSConn) Close() {
 
 // HandleLoop reads and dispatches messages from the client.
 func (c *WSConn) HandleLoop() {
+	c.conn.SetReadLimit(65536) // protect against oversized frame DoS
 	defer c.Close()
 	defer func() {
 		if r := recover(); r != nil {
@@ -99,31 +100,42 @@ func (c *WSConn) HandleLoop() {
 		}
 	}()
 	defer func() {
-		// Cleanup on disconnect: remove from online tracker and room
+		// Cleanup on disconnect: remove from online tracker, matchmaking queue, and room
 		if c.session != nil && c.session.Character != nil {
 			charID := c.session.Character.CharID
+			game.GetGlobalMatchmaker().Dequeue(charID)
 			c.broadcast.Unregister(charID, c)
 			if !c.broadcast.Has(charID) {
 				c.onlineMgr.Remove(charID)
 			}
-			// Notify room members if in a room
+			// Handle room/battle disconnect
 			if c.roomID != 0 {
-				room := c.roomMgr.GetRoom(c.roomID)
-				_, newOwner := c.roomMgr.RemoveMemberWithTransfer(charID)
-				if room != nil {
-					remaining := c.roomMgr.GetMembers(room.ID)
-					// Broadcast leave (RoomOp 1 = leave) to remaining members
-					leaveFrame := protocol.EncodeNotifyRoomOp(1, charID, charID)
-					c.broadcast.SendToAll(remaining, charID, leaveFrame)
-					if newOwner != 0 {
-						ownerFrame := protocol.EncodeNotifyRoomOp(26, newOwner, newOwner)
-						c.broadcast.SendToAll(remaining, 0, ownerFrame)
-						log.Printf("[%s] transferred room %d ownership to %d", c.role, room.ID, newOwner)
+				if battleRoom, held := c.roomMgr.MarkBattleDisconnected(charID); held {
+					remaining := c.roomMgr.GetMembers(battleRoom.ID)
+					tip := protocol.EncodeSystemTip(fmt.Sprintf("%s đã mất kết nối.", c.session.Character.Name))
+					c.broadcast.SendToAll(remaining, charID, tip)
+					// If still in battle_loading, don't block other players from starting
+					if battleRoom.Battle == nil && c.roomMgr.AllLoaded(battleRoom.ID) && c.roomMgr.SetBattleStarted(battleRoom.ID) {
+						c.startBattle(battleRoom)
+					}
+				} else {
+					room := c.roomMgr.GetRoom(c.roomID)
+					_, newOwner := c.roomMgr.RemoveMemberWithTransfer(charID)
+					if room != nil {
+						remaining := c.roomMgr.GetMembers(room.ID)
+						// Broadcast leave (RoomOp 1 = leave) to remaining members
+						leaveFrame := protocol.EncodeNotifyRoomOp(1, charID, charID)
+						c.broadcast.SendToAll(remaining, charID, leaveFrame)
+						if newOwner != 0 {
+							ownerFrame := protocol.EncodeNotifyRoomOp(26, newOwner, newOwner)
+							c.broadcast.SendToAll(remaining, 0, ownerFrame)
+							log.Printf("[%s] transferred room %d ownership to %d", c.role, room.ID, newOwner)
+						}
 					}
 				}
 			}
-			// Persist player progress on disconnect/logout
-			c.store.SaveCharacter(charID)
+			// Persist player progress asynchronously on disconnect/logout so WS cleanup never blocks
+			go c.store.SaveCharacter(charID)
 			log.Printf("[%s] player %s (id=%d) went offline", c.role, c.session.Character.Name, charID)
 		}
 	}()
@@ -380,6 +392,24 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		})
 		var frames [][]byte
 		frames = append(frames, okFrame, curFrame)
+		if req.GoodsID == 8000001 || req.GoodsID == 8000002 {
+			amt := req.Price * req.Count
+			if amt <= 0 {
+				amt = req.Count
+			}
+			if req.CoinType == 1 {
+				amt *= 10
+			}
+			if req.GoodsID == 8000001 {
+				if g := game.GetGlobalGuildManager().Donate(c.session.Character.CharUuid, amt); g != nil {
+					frames = append(frames, protocol.EncodeNotifyUpdateGuild(g))
+				}
+			} else {
+				if g, _, ok := game.GetGlobalGuildManager().DonateToTeam(c.session.Character.CharUuid, amt); ok && g != nil {
+					frames = append(frames, protocol.EncodeNotifyUpdateGuild(g))
+				}
+			}
+		}
 		if addedTank != nil {
 			frames = append(frames, protocol.EncodeUpdateTankInstance(toProtocolTank(addedTank), 1))
 			// notifyType=2, contType=0 updates client.tanks and emits tank_achieved MV
@@ -663,6 +693,67 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			} else {
 				frames = append(frames, c.encodeItemList(req.ContType, 1))
 			}
+			return c.SendMulti(frames...)
+		case 3205525: // Bonfire wood toss
+			removedUUID, remaining := c.store.RemoveItem(charID, uint8(req.ContType), req.SlotNo, 1)
+			cnt := game.GetGlobalGuildManager().TossBonfire()
+			w := protocol.NewWriter()
+			w.PutU8(1)
+			frames := [][]byte{
+				protocol.EncodeNotifyBonfireInfo(cnt, 1, 0),
+				protocol.EncodeNotifyBonfireDone(cnt / 10),
+				protocol.BuildFrame(1114, 0, w.Bytes()),
+			}
+			if remaining <= 0 && removedUUID != "" {
+				frames = append(frames, protocol.EncodeNotifyItemRemove(req.ContType, []int16{req.SlotNo}, []string{removedUUID}))
+			} else {
+				frames = append(frames, c.encodeItemList(req.ContType, 1))
+			}
+			return c.SendMulti(frames...)
+		case 2300001, 2300002, 2300003, 2300004: // 2x EXP cards (2h, 24h, 168h, 720h)
+			hoursByTpl := map[uint32]uint32{
+				2300001: 2,
+				2300002: 24,
+				2300003: 168,
+				2300004: 720,
+			}
+			count := req.Count
+			if count <= 0 {
+				count = 1
+			}
+			if count > item.Count {
+				count = item.Count
+			}
+			removedUUID, remaining := c.store.RemoveItem(charID, uint8(req.ContType), req.SlotNo, count)
+			c.store.AddExpDoubleTime(charID, hoursByTpl[templateID]*3600*uint32(count))
+			var frames [][]byte
+			if ch := c.store.GetCharacter(charID); ch != nil {
+				frames = append(frames, c.encodeCharDataFrame(ch))
+			}
+			if remaining <= 0 && removedUUID != "" {
+				frames = append(frames, protocol.EncodeNotifyItemRemove(req.ContType, []int16{req.SlotNo}, []string{removedUUID}))
+			} else {
+				frames = append(frames, c.encodeItemList(req.ContType, 1))
+			}
+			frames = append(frames, protocol.EncodeSystemTip("Đã kích hoạt thời gian x2 EXP nhân vật!"))
+			return c.SendMulti(frames...)
+		case 2320004: // Thẻ tăng Vàng (20 trận thắng +150% Vàng)
+			count := req.Count
+			if count <= 0 {
+				count = 1
+			}
+			if count > item.Count {
+				count = item.Count
+			}
+			removedUUID, remaining := c.store.RemoveItem(charID, uint8(req.ContType), req.SlotNo, count)
+			left := c.store.AddGoldDoubleUse(charID, 20*count)
+			var frames [][]byte
+			if remaining <= 0 && removedUUID != "" {
+				frames = append(frames, protocol.EncodeNotifyItemRemove(req.ContType, []int16{req.SlotNo}, []string{removedUUID}))
+			} else {
+				frames = append(frames, c.encodeItemList(req.ContType, 1))
+			}
+			frames = append(frames, protocol.EncodeSystemTip(fmt.Sprintf("Đã kích hoạt Thẻ tăng Vàng (+150%% Vàng khi thắng), còn %d lượt!", left)))
 			return c.SendMulti(frames...)
 		}
 
@@ -1046,6 +1137,11 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		if leader := c.store.GetCharacterByUUID(g.LeaderUUID); leader != nil {
 			c.broadcast.SendTo(leader.CharID, protocol.BuildFrame(protocol.MsgNotifyJoinApply, 0, nil))
 		}
+		if g.ViceUUID != "" && g.ViceUUID != g.LeaderUUID {
+			if vice := c.store.GetCharacterByUUID(g.ViceUUID); vice != nil {
+				c.broadcast.SendTo(vice.CharID, protocol.BuildFrame(protocol.MsgNotifyJoinApply, 0, nil))
+			}
+		}
 		return c.Send(protocol.EncodeSystemTip("Đã gửi đơn xin gia nhập quân đoàn."))
 
 	case protocol.MsgRequestApplyList: // 657
@@ -1094,7 +1190,21 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		r := protocol.NewReader(body)
 		gid, _ := r.GetU32()
 		tid, _ := r.GetU32()
-		g, mem := game.GetGlobalGuildManager().JoinGuildByInvite(c.session.Character, gid, tid)
+		gm := game.GetGlobalGuildManager()
+		if gm.GetByChar(c.session.Character.CharUuid) != nil {
+			return c.Send(protocol.EncodeSystemTip("Bạn đã tham gia quân đoàn."))
+		}
+		g := gm.FindByID(gid)
+		if g == nil {
+			return c.Send(protocol.EncodeSystemTip("Quân đoàn không tồn tại."))
+		}
+		if tid == 0 && len(g.Teams) > 0 {
+			tid = g.Teams[0].ID
+		}
+		if !gm.ConsumeInvite(c.session.Character.CharUuid, gid, tid) && !g.AutoJoin {
+			return c.Send(protocol.EncodeSystemTip("Lời mời gia nhập quân đoàn không hợp lệ hoặc đã hết hạn."))
+		}
+		g, mem := gm.JoinGuildByInvite(c.session.Character, gid, tid)
 		if g != nil && mem != nil {
 			brief := c.buildBuddyBrief(c.session.Character)
 			joinFrame := protocol.EncodeNotifyJoinGuild(&brief, mem)
@@ -1151,6 +1261,34 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		}
 		return nil
 
+	case 661: // RequestSetAnnouncement (variant of 662 for broadcast)
+		if c.session == nil || c.session.Character == nil {
+			return nil
+		}
+		r := protocol.NewReader(body)
+		notice, _ := r.GetUTF8()
+		if g := game.GetGlobalGuildManager().SetAnnouncement(c.session.Character.CharUuid, notice); g != nil {
+			upd := protocol.EncodeNotifyUpdateGuild(g)
+			for _, m := range g.Members {
+				if m.AcctID != 0 {
+					c.broadcast.SendTo(m.AcctID, upd)
+				}
+			}
+			return nil
+		}
+		return nil
+
+	case 665: // RequestDisbandTeam (officer dissolves an empty team)
+		if c.session == nil || c.session.Character == nil {
+			return nil
+		}
+		r := protocol.NewReader(body)
+		tid, _ := r.GetU32()
+		if g := game.GetGlobalGuildManager().DisbandTeam(c.session.Character.CharUuid, tid); g != nil {
+			return c.sendFullGuildState(g, c.session.Character.CharUuid)
+		}
+		return c.Send(protocol.EncodeSystemTip("Không thể giải tán đội: đội chưa rỗng hoặc bạn không có quyền."))
+
 	case protocol.MsgRequestGuildUpgrade: // 660
 		if c.session == nil || c.session.Character == nil {
 			return nil
@@ -1160,18 +1298,47 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		}
 		return nil
 
-	case protocol.MsgRequestGuildGift: // 70 (donate / gift)
+	case 71: // RequestTransferTeamCoin (DEFERRED)
 		if c.session == nil || c.session.Character == nil {
 			return nil
 		}
-		if g := game.GetGlobalGuildManager().Donate(c.session.Character.CharUuid, 100); g != nil {
-			return c.Send(protocol.EncodeNotifyUpdateGuild(g))
+		return c.Send(protocol.EncodeSystemTip("Tính năng này chưa được mở."))
+
+	case protocol.MsgRequestGuildGift: // 70 (daily guild gift)
+		if c.session == nil || c.session.Character == nil {
+			return nil
 		}
-		return nil
+		now := uint32(time.Now().Unix())
+		giftTime, isNew := game.GetGlobalGuildManager().ClaimGuildGift(c.session.Character.CharUuid, now)
+		if giftTime == 0 {
+			return nil
+		}
+		frames := [][]byte{protocol.EncodeNotifyGuildGiftTime(giftTime)}
+		if isNew {
+			rewards := []game.GrantedReward{{Kind: "silver", Quantity: 500}}
+			frames = append(frames, c.grantRewardsFrames(c.session.CharID, rewards, 0, 0, "", 0, false)...)
+		} else {
+			frames = append(frames, protocol.EncodeSystemTip("Hôm nay bạn đã nhận quà quân đoàn rồi!"))
+		}
+		return c.SendMulti(frames...)
 
 	case protocol.MsgRequestGuildOp: // 655
 		if c.session == nil || c.session.Character == nil {
 			return nil
+		}
+		var opType, param int32
+		if len(body) >= 8 {
+			r := protocol.NewReader(body)
+			opType, _ = r.GetI32()
+			param, _ = r.GetI32()
+		} else if len(body) >= 5 {
+			r := protocol.NewReader(body)
+			b, _ := r.GetU8()
+			opType = int32(b)
+			param, _ = r.GetI32()
+		}
+		if g := game.GetGlobalGuildManager().SetGuildOp(c.session.Character.CharUuid, opType, param); g != nil {
+			return c.Send(protocol.EncodeNotifyUpdateGuild(g))
 		}
 		if g := game.GetGlobalGuildManager().GetByChar(c.session.Character.CharUuid); g != nil {
 			return c.Send(protocol.EncodeNotifyUpdateGuild(g))
@@ -1182,10 +1349,18 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		if c.session == nil || c.session.Character == nil {
 			return nil
 		}
-		if g := game.GetGlobalGuildManager().GetByChar(c.session.Character.CharUuid); g != nil {
-			return c.Send(protocol.EncodeNotifyGuildSkillInfo(g.Skills))
+		var skillID uint32
+		if len(body) >= 4 {
+			r := protocol.NewReader(body)
+			skillID, _ = r.GetU32()
 		}
-		return nil
+		if g, _, ok := game.GetGlobalGuildManager().ResearchGuildSkill(c.session.Character.CharUuid, skillID); ok && g != nil {
+			return c.SendMulti(
+				protocol.EncodeNotifyGuildSkillInfo(g.Skills),
+				protocol.EncodeNotifyUpdateGuild(g),
+			)
+		}
+		return c.Send(protocol.EncodeSystemTip("Không đủ quỹ quân đoàn hoặc không có quyền nghiên cứu!"))
 
 	case protocol.MsgRequestBonfireOpen: // 354
 		cnt := game.GetGlobalGuildManager().GetBonfireCount()
@@ -1269,6 +1444,7 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				tid, _ := r.GetU32()
 				c.expTanks[idx*3+i] = tid
 			}
+			c.store.SetExpeditionState(c.session.CharID, c.expTimes, c.expTanks)
 		}
 		return c.Send(protocol.EncodeNotifyExpeditionInfo(c.expTimes, c.expTanks, true, uint32(time.Now().Unix()), uint32(len(c.session.Character.Tanks))))
 
@@ -1285,6 +1461,7 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			for i := 0; i < 3; i++ {
 				c.expTanks[idx*3+i] = 0
 			}
+			c.store.SetExpeditionState(c.session.CharID, c.expTimes, c.expTanks)
 			rewards := []game.GrantedReward{
 				{Kind: "currency", CurrName: "silver", Quantity: 5000},
 				{Kind: "item", ID: 3000056, Quantity: 10},
@@ -1306,6 +1483,7 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			for i := 0; i < 3; i++ {
 				c.expTanks[idx*3+i] = 0
 			}
+			c.store.SetExpeditionState(c.session.CharID, c.expTimes, c.expTanks)
 		}
 		return c.Send(protocol.EncodeNotifyExpeditionInfo(c.expTimes, c.expTanks, true, uint32(time.Now().Unix()), uint32(len(c.session.Character.Tanks))))
 
@@ -1483,6 +1661,7 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		}
 		r := protocol.NewReader(body)
 		uuid, _ := r.GetUTF8()
+		c.store.SetEquippedPet(c.session.CharID, uuid)
 		return c.Send(protocol.EncodeNotifyBattleBooster(uuid))
 
 	case protocol.MsgRequestLuckRoll: // 161 (Mystic Ball Roulette spin)
@@ -1527,7 +1706,11 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		// Send 1107 (rolled slot ID) so wheel slows down and stops at slot.SlotID
 		rw := protocol.NewWriter()
 		rw.PutU32(slot.SlotID)
-		frames := [][]byte{protocol.BuildFrame(1107, 0, rw.Bytes())}
+		luckStage, luckSpins, luckReward := c.store.AddLuckSpins(c.session.CharID, uint32(cost))
+		frames := [][]byte{
+			protocol.BuildFrame(1107, 0, rw.Bytes()),
+			protocol.EncodeNotifyStageInfo(luckStage, luckReward, 0, 0, 0, 0, luckSpins),
+		}
 		rewards := []game.GrantedReward{{Kind: "item", ID: slot.ItemID, Quantity: slot.Count}}
 		frames = append(frames, c.grantRewardsFrames(c.session.CharID, rewards, 2, ballSlot, remUUID, rem, false)...)
 		frames = append(frames, c.encodeItemListFrames(2, 1)...)
@@ -1638,16 +1821,15 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		if c.session == nil {
 			return nil
 		}
-		if err := c.store.DeductCurrency(c.session.CharID, "gift", 20); err != nil {
-			if err2 := c.store.DeductCurrency(c.session.CharID, "cash", 20); err2 != nil {
-				return c.Send(protocol.EncodeSystemTip("Không đủ Xu để mua thể lực."))
-			}
+		newThew, thewBuy, err := c.store.BuyThew(c.session.CharID)
+		if err != nil {
+			return c.Send(protocol.EncodeSystemTip(err.Error()))
 		}
-		c.store.AddThew(c.session.CharID, 60)
 		ch := c.session.Character
 		return c.SendMulti(
+			protocol.EncodeNotifyThew(newThew, thewBuy, 0),
 			protocol.EncodeNotifyCharCurrency(&protocol.CharCurrency{Cash: ch.Cash, Golden: ch.Golden, Silver: ch.Silver}),
-			protocol.EncodeSystemTip("Đã mua +60 Thể lực!"),
+			protocol.EncodeSystemTip("Đã mua +200 Thể lực!"),
 		)
 
 	case protocol.MsgRequestProtectPwdOp: // 87
@@ -1761,9 +1943,11 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			origUUID, _ := r.GetUTF8()
 			destTeamID, _ := r.GetU32()
 			destUUID, _ := r.GetUTF8()
-			if g := game.GetGlobalGuildManager().MoveMember(c.session.Character.CharUuid, origUUID, destTeamID, destUUID); g != nil {
-				return c.sendFullGuildState(g, c.session.Character.CharUuid)
+			g, err := game.GetGlobalGuildManager().MoveMember(c.session.Character.CharUuid, origUUID, destTeamID, destUUID)
+			if err != nil {
+				return c.Send(protocol.EncodeSystemTip(err.Error()))
 			}
+			return c.sendFullGuildState(g, c.session.Character.CharUuid)
 		}
 		return nil
 
@@ -1772,16 +1956,12 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			r := protocol.NewReader(body)
 			tid, _ := r.GetU32()
 			targetUUID, _ := r.GetUTF8()
-			g := game.GetGlobalGuildManager().GetByChar(c.session.Character.CharUuid)
+			gm := game.GetGlobalGuildManager()
+			g := gm.GetByChar(c.session.Character.CharUuid)
 			target := c.store.GetCharacterByUUID(targetUUID)
-			if g != nil && target != nil && c.broadcast.Has(target.CharID) {
-				teamName := ""
-				for _, t := range g.Teams {
-					if t.ID == tid {
-						teamName = t.Name
-						break
-					}
-				}
+			teamName, validTeam := findGuildTeamName(g, tid)
+			if g != nil && target != nil && g.Members[target.CharUuid] != nil && validTeam && c.broadcast.Has(target.CharID) {
+				gm.CreateInvite(target.CharUuid, g.ID, tid, c.session.Character.CharUuid)
 				iw := protocol.NewWriter()
 				iw.PutUTF8(c.session.Character.Name)
 				iw.PutUTF8(c.session.Character.CharUuid)
@@ -1799,9 +1979,19 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			r := protocol.NewReader(body)
 			tid, _ := r.GetU32()
 			_, _ = r.GetUTF8()
-			if g := game.GetGlobalGuildManager().MoveMember(c.session.Character.CharUuid, c.session.Character.CharUuid, tid, ""); g != nil {
-				return c.sendFullGuildState(g, c.session.Character.CharUuid)
+			gm := game.GetGlobalGuildManager()
+			curGuild := gm.GetByChar(c.session.Character.CharUuid)
+			if curGuild == nil {
+				return nil
 			}
+			if !gm.ConsumeInvite(c.session.Character.CharUuid, curGuild.ID, tid) {
+				return c.Send(protocol.EncodeSystemTip("Lời mời chuyển tiểu đội không hợp lệ hoặc đã hết hạn."))
+			}
+			g, err := gm.MoveMember(c.session.Character.CharUuid, c.session.Character.CharUuid, tid, "")
+			if err != nil {
+				return c.Send(protocol.EncodeSystemTip(err.Error()))
+			}
+			return c.sendFullGuildState(g, c.session.Character.CharUuid)
 		}
 		return nil
 
@@ -1810,7 +2000,8 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			r := protocol.NewReader(body)
 			targetName, _ := r.GetUTF8()
 			tid, _ := r.GetU32()
-			g := game.GetGlobalGuildManager().GetByChar(c.session.Character.CharUuid)
+			gm := game.GetGlobalGuildManager()
+			g := gm.GetByChar(c.session.Character.CharUuid)
 			target := c.store.GetCharacterByName(strings.TrimSpace(targetName))
 			if target == nil {
 				target = c.store.GetCharacterByUUID(strings.TrimSpace(targetName))
@@ -1821,19 +2012,17 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			if target == nil || !c.broadcast.Has(target.CharID) {
 				return c.Send(protocol.EncodeSystemTip("Người chơi không tồn tại hoặc đang offline."))
 			}
-			if game.GetGlobalGuildManager().GetByChar(target.CharUuid) != nil {
+			if gm.GetByChar(target.CharUuid) != nil {
 				return c.Send(protocol.EncodeSystemTip("Người chơi đã có quân đoàn."))
 			}
 			if tid == 0 && len(g.Teams) > 0 {
 				tid = g.Teams[0].ID
 			}
-			teamName := ""
-			for _, t := range g.Teams {
-				if t.ID == tid {
-					teamName = t.Name
-					break
-				}
+			teamName, validTeam := findGuildTeamName(g, tid)
+			if !validTeam {
+				return c.Send(protocol.EncodeSystemTip("Tiểu đội không tồn tại."))
 			}
+			gm.CreateInvite(target.CharUuid, g.ID, tid, c.session.Character.CharUuid)
 			iw := protocol.NewWriter()
 			iw.PutUTF8(c.session.Character.Name)
 			iw.PutU32(g.ID)
@@ -1846,22 +2035,25 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		}
 		return nil
 
-	case 671: // RequestChangeTeamPveFlag
-		if c.session != nil && c.session.Character != nil && len(body) >= 1 {
-			r := protocol.NewReader(body)
-			open, _ := r.GetU8()
-			if g := game.GetGlobalGuildManager().SetTeamPveFlag(c.session.Character.CharUuid, open == 1); g != nil {
-				return c.sendFullGuildState(g, c.session.Character.CharUuid)
-			}
+	case 671: // RequestChangeTeamPveFlag (DEFERRED)
+		if c.session == nil || c.session.Character == nil {
+			return nil
 		}
-		return nil
+		return c.Send(protocol.EncodeSystemTip("Tính năng này chưa được mở."))
 
 	case 320: // RequestLearnGuildSkill
 		if c.session != nil && c.session.Character != nil && len(body) >= 4 {
 			r := protocol.NewReader(body)
 			skillID, _ := r.GetU32()
-			st := game.GetGlobalGuildManager().LearnCharSkill(c.session.Character.CharUuid, skillID)
-			return c.Send(encodeGuildSkillLearnedFrame(1351, st.Learned))
+			st, _, ok := game.GetGlobalGuildManager().LearnCharSkillWithMerit(c.session.Character.CharUuid, skillID)
+			if !ok {
+				return c.Send(protocol.EncodeSystemTip("Không đủ điểm cống hiến để học kỹ năng!"))
+			}
+			frames := [][]byte{encodeGuildSkillLearnedFrame(1351, st.Learned)}
+			if g := game.GetGlobalGuildManager().GetByChar(c.session.Character.CharUuid); g != nil {
+				frames = append(frames, protocol.EncodeNotifyUpdateGuild(g))
+			}
+			return c.SendMulti(frames...)
 		}
 		return nil
 
@@ -1887,7 +2079,59 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 
 	case 567: // TeamMatchStartPair
 		if c.session != nil && c.session.Character != nil {
-			return c.Send(protocol.EncodeSystemTip("Đã bắt đầu ghép trận Tiểu Đội!"))
+			ch := c.session.Character
+			g := game.GetGlobalGuildManager().GetByChar(ch.CharUuid)
+			var teamID uint32
+			if g != nil {
+				if mem := g.Members[ch.CharUuid]; mem != nil {
+					teamID = mem.TeamID
+				}
+			}
+			_, elo := c.store.GetCharStatsSnapshot(ch.CharID)
+			brief := c.buildCharBrief(1)
+			qCount, avgWait := game.GetGlobalMatchmaker().Enqueue(ch.CharID, 8, elo, teamID, brief)
+			return c.SendMulti(
+				protocol.EncodeNotifyStartMatch(0, 8, avgWait, uint32(qCount)),
+				protocol.EncodeSystemTip("Đã bắt đầu ghép trận Tiểu Đội!"),
+			)
+		}
+		return nil
+
+	case 568: // TeamMatchStopPair
+		if c.session != nil && c.session.Character != nil {
+			ch := c.session.Character
+			g := game.GetGlobalGuildManager().GetByChar(ch.CharUuid)
+			var teamID uint32
+			if g != nil {
+				if mem := g.Members[ch.CharUuid]; mem != nil {
+					teamID = mem.TeamID
+				}
+			}
+			if teamID != 0 {
+				removed := game.GetGlobalMatchmaker().DequeueTeam(teamID)
+				for _, cid := range removed {
+					c.broadcast.SendTo(cid, protocol.EncodeNotifyStopMatch())
+				}
+			} else {
+				game.GetGlobalMatchmaker().Dequeue(ch.CharID)
+			}
+			return c.SendMulti(
+				protocol.EncodeNotifyStopMatch(),
+				protocol.EncodeSystemTip("Đã hủy ghép trận Tiểu Đội."),
+			)
+		}
+		return nil
+
+	case 663: // RequestSetRecruitNotice
+		if c.session != nil && c.session.Character != nil {
+			r := protocol.NewReader(body)
+			text, _ := r.GetUTF8()
+			if g := game.GetGlobalGuildManager().SetRecruitNotice(c.session.Character.CharUuid, text); g != nil {
+				return c.SendMulti(
+					protocol.EncodeNotifyUpdateGuild(g),
+					protocol.EncodeSystemTip("Đã cập nhật thông báo tuyển thành viên!"),
+				)
+			}
 		}
 		return nil
 
@@ -1934,7 +2178,10 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		return c.SendMulti(frames...)
 
 	case protocol.MsgRequestSoloPveInfo:
-		return c.Send(protocol.EncodeNotifyCityInfoInit())
+		if c.session == nil {
+			return nil
+		}
+		return c.Send(c.encodeCityInfoInit(c.session.CharID))
 
 	case protocol.MsgOpenBossActUI:
 		return c.SendMulti(
@@ -2086,17 +2333,25 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		return nil
 
 	case protocol.MsgRequestStartMatch:
-		var roomType uint8 = 1
+		var roomType uint8 = 2
 		if len(body) > 0 {
 			roomType = body[0]
 		}
-		log.Printf("[%s] match requested: roomType=%d", c.role, roomType)
-		// Send NotifyStartMatch (1719) so the client shows the pairing timer.
-		// pairTime=0 (just started), matchType=roomType, avgTime=10s, count=1
-		return c.Send(protocol.EncodeNotifyStartMatch(0, roomType, 10, 1))
+		if c.session == nil || c.session.Character == nil {
+			return nil
+		}
+		ch := c.session.Character
+		_, elo := c.store.GetCharStatsSnapshot(ch.CharID)
+		brief := c.buildCharBrief(1)
+		qCount, avgWait := game.GetGlobalMatchmaker().Enqueue(ch.CharID, roomType, elo, 0, brief)
+		log.Printf("[%s] match queued: char=%d roomType=%d elo=%d queueCount=%d", c.role, ch.CharID, roomType, elo, qCount)
+		return c.Send(protocol.EncodeNotifyStartMatch(0, roomType, avgWait, uint32(qCount)))
 
 	case protocol.MsgRequestStopMatch:
-		log.Printf("[%s] match stop requested", c.role)
+		if c.session != nil && c.session.Character != nil {
+			game.GetGlobalMatchmaker().Dequeue(c.session.Character.CharID)
+			log.Printf("[%s] match stop requested: char=%d", c.role, c.session.Character.CharID)
+		}
 		return c.Send(protocol.EncodeNotifyStopMatch())
 
 	case protocol.MsgRequestSetMap:
@@ -2271,6 +2526,8 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				}
 				startFrame := protocol.EncodeNotifyStartGame(room.ID, room.MapID, startRoomType, briefs, 0)
 				c.broadcast.SendToAll(room.Members, 0, startFrame)
+				// Force battle start after 61s (matching client battle_loading WAIT=61) so one hung player never blocks the match
+				c.scheduleLoadingDeadline(room.ID)
 			}
 			return nil
 		}
@@ -2307,7 +2564,13 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 		}
 		if room != nil {
-			c.broadcast.SendToAll(room.Members, 0, rateFrame)
+			members := c.roomMgr.GetMembers(room.ID)
+			c.broadcast.SendToAll(members, 0, rateFrame)
+			for _, mid := range members {
+				if !c.broadcast.Has(mid) {
+					c.broadcast.SendToAll(members, 0, protocol.EncodeNotifyLoadedRate(mid, 10, 100))
+				}
+			}
 			if loaded >= 100 {
 				c.roomMgr.MarkLoaded(room.ID, tankID)
 				if c.roomMgr.AllLoaded(room.ID) && c.roomMgr.SetBattleStarted(room.ID) {
@@ -2318,6 +2581,247 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			return nil
 		}
 		return c.Send(rateFrame)
+
+	case 619: // Match confirmation accept (u32 sceneID)
+		if c.session == nil || len(body) < 4 {
+			return nil
+		}
+		r := protocol.NewReader(body)
+		sceneID, _ := r.GetU32()
+		ConfirmMatchedRoom(c.session.CharID, sceneID)
+		return nil
+
+	case 72: // Legacy protocol echo — ignored, client may send on old Flash builds
+		return nil
+
+	case 215: // RequestPreBattleSelect (pre-battle tank pick)
+		// Client sends: u32 sceneID, u32 tankID, u32 contType, u8 type (13 bytes)
+		if c.session == nil || c.session.Character == nil || len(body) < 13 {
+			return nil
+		}
+		r := protocol.NewReader(body)
+		sceneID, _ := r.GetU32()
+		tankID, _ := r.GetU32()
+		contType, _ := r.GetU32()
+		selType, _ := r.GetU8()
+		log.Printf("[%s] pre-battle tank select: char=%d scene=%d tank=%d cont=%d type=%d",
+			c.role, c.session.CharID, sceneID, tankID, contType, selType)
+
+		if contType != 0 {
+			return c.Send(protocol.EncodeSystemTip("Xe tăng không hợp lệ."))
+		}
+
+		// Validate tank ownership
+		p := c.session.Character
+		var found *game.PlayerTank
+		for i := range p.Tanks {
+			if p.Tanks[i].TankID == tankID {
+				found = &p.Tanks[i]
+				if found.ContType == 0 {
+					break
+				}
+			}
+		}
+		if found == nil {
+			return c.Send(protocol.EncodeSystemTip("Xe tăng không hợp lệ."))
+		}
+
+		// Update active battle tank (ext_flag |= 2)
+		if _, newTank, err := c.store.ChangeBattleTankByID(p.CharID, tankID); err == nil && newTank != nil {
+			found = newTank
+		} else {
+			for i := range p.Tanks {
+				if p.Tanks[i].TankUuid == found.TankUuid {
+					p.Tanks[i].ExtFlag |= 2
+				} else {
+					p.Tanks[i].ExtFlag &^= 2
+				}
+			}
+		}
+
+		room := c.roomMgr.GetRoom(sceneID)
+		if room != nil && c.roomMgr.FindRoomByMember(p.CharID) != room {
+			room = nil
+		}
+		if room == nil {
+			room = c.roomMgr.FindRoomByMember(p.CharID)
+		}
+		if room != nil {
+			c.notifyRoomTankChange(room, p, found, contType)
+		}
+		return nil
+
+	case 350: // ActivityEnterBoss (World Boss enter)
+		if c.session == nil || c.session.Character == nil {
+			return nil
+		}
+		// Python requires empty payload; Godot client's ActivityEnterBoss sends 4-byte i32 m_iResetCD.
+		if len(body) != 0 && len(body) != 4 {
+			return nil
+		}
+		p := c.session.Character
+		existingRoom := c.roomMgr.GetRoom(c.roomID)
+		if existingRoom == nil {
+			existingRoom = c.roomMgr.FindRoomByMember(p.CharID)
+		}
+		if existingRoom != nil && existingRoom.Battle != nil && existingRoom.Battle.IsFinished() {
+			c.roomMgr.RemoveMember(p.CharID)
+			c.roomID = 0
+			existingRoom = nil
+		}
+		if c.roomID != 0 || existingRoom != nil {
+			return c.Send(protocol.EncodeSystemTip("Bạn đang trong trận, không thể vào Boss."))
+		}
+
+		wbs := game.GetWorldBossState()
+		if wbs == nil || !wbs.IsActive() {
+			cooldown := 60
+			if wbs != nil && wbs.CooldownSeconds() > 0 {
+				cooldown = wbs.CooldownSeconds()
+			}
+			return c.Send(protocol.EncodeSystemTip(fmt.Sprintf("Boss đang nghỉ. Đợt tiếp theo mở sau tối đa %d giây.", cooldown)))
+		}
+
+		mapID := wbs.MapID()
+		if mapID == 0 {
+			mapID = game.DefaultWorldBossMapID
+		}
+		creatorBrief := c.buildCharBrief(1)
+		room := c.roomMgr.CreateRoom("Boss Thế Giới", 7, 1, mapID, 0, p.CharID, creatorBrief)
+		if t := activeBattleTank(p); t != nil {
+			c.roomMgr.SetMemberTank(room.ID, p.CharID, t.TankID)
+		}
+		c.roomID = room.ID
+		room.State = 1
+		c.roomMgr.ResetLoaded(room.ID)
+		briefs := c.roomMgr.GetMemberBriefs(room.ID)
+		startFrame := protocol.EncodeNotifyStartGame(room.ID, room.MapID, room.Type, briefs, 0)
+		if err := c.Send(startFrame); err != nil {
+			return err
+		}
+		c.scheduleLoadingDeadline(room.ID)
+		return nil
+
+	case 509: // RequestExitBattle (solo/sandbox exit)
+		// Client sends: u32 sceneID (4 bytes)
+		if c.session == nil || c.session.Character == nil || len(body) < 4 {
+			return nil
+		}
+		r := protocol.NewReader(body)
+		sceneID, _ := r.GetU32()
+		charID := c.session.Character.CharID
+		room := c.roomMgr.GetRoom(sceneID)
+		if room == nil {
+			room = c.roomMgr.FindRoomByMember(charID)
+			if room != nil {
+				c.roomID = room.ID
+			}
+		}
+		if room != nil {
+			c.roomMgr.RemoveMember(charID)
+			c.roomID = 0
+			return c.SendMulti(
+				protocol.EncodeNotifyExitBattle(0, sceneID, charID, 2, 0),
+				protocol.BuildFrame(1017, 0, nil),
+			)
+		}
+		return nil
+
+	case 510: // RequestBattleEmoji (quick chat emoji in battle)
+		if c.session == nil || c.session.Character == nil {
+			return nil
+		}
+		charID := c.session.Character.CharID
+		room := c.roomMgr.GetRoom(c.roomID)
+		if room == nil {
+			room = c.roomMgr.FindRoomByMember(charID)
+			if room != nil {
+				c.roomID = room.ID
+			}
+		}
+		if room != nil {
+			// Prepend sender charID to the emoji payload so receivers know who sent it
+			w := protocol.NewWriter()
+			w.PutU32(charID)
+			w.PutBytes(body)
+			emojiFrame := protocol.BuildFrame(1510, 0, w.Bytes())
+			c.broadcast.SendToAll(room.Members, 0, emojiFrame)
+		}
+		return nil
+
+	case 514: // RequestBattleChat (text chat in battle)
+		if c.session == nil || c.session.Character == nil {
+			return nil
+		}
+		charID := c.session.Character.CharID
+		room := c.roomMgr.GetRoom(c.roomID)
+		if room == nil {
+			room = c.roomMgr.FindRoomByMember(charID)
+			if room != nil {
+				c.roomID = room.ID
+			}
+		}
+		if room != nil {
+			// Prepend sender charID + name to the chat payload
+			w := protocol.NewWriter()
+			w.PutU32(charID)
+			w.PutUTF8(c.session.Character.Name)
+			w.PutBytes(body)
+			chatFrame := protocol.BuildFrame(1514, 0, w.Bytes())
+			c.broadcast.SendToAll(room.Members, 0, chatFrame)
+		}
+		return nil
+
+	case 560: // RequestCrystalTalentPassthrough
+		// Python: reads u32 kind; if kind==20 returns (1524, pack('<IH', 20, 0))
+		if c.session == nil || c.session.Character == nil || len(body) < 4 {
+			return nil
+		}
+		r := protocol.NewReader(body)
+		kind, _ := r.GetU32()
+		if kind == 20 {
+			w := protocol.NewWriter()
+			w.PutU32(20)
+			w.PutU16(0)
+			return c.Send(protocol.BuildFrame(1524, 0, w.Bytes()))
+		}
+		return nil
+
+	case 614: // RequestFinishTankSelection (ranked mode confirm pick)
+		// Client sends: u32 sceneID (4 bytes)
+		if c.session == nil || c.session.Character == nil || len(body) < 4 {
+			return nil
+		}
+		r := protocol.NewReader(body)
+		sceneID, _ := r.GetU32()
+		log.Printf("[%s] finish tank selection: char=%d scene=%d", c.role, c.session.CharID, sceneID)
+		// Find the room and transition to battle if all players confirmed
+		room := c.roomMgr.GetRoom(sceneID)
+		if room == nil {
+			room = c.roomMgr.FindRoomByMember(c.session.Character.CharID)
+		}
+		if room != nil {
+			charID := c.session.Character.CharID
+			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
+			if tankID == 0 {
+				for i := range c.session.Character.Tanks {
+					if c.session.Character.Tanks[i].ExtFlag&2 != 0 {
+						tankID = c.session.Character.Tanks[i].TankID
+						break
+					}
+				}
+				if tankID == 0 && len(c.session.Character.Tanks) > 0 {
+					tankID = c.session.Character.Tanks[0].TankID
+				}
+			}
+			w := protocol.NewWriter()
+			w.PutU32(charID)
+			w.PutU32(tankID)
+			w.PutU32(0)
+			lockFrame := protocol.BuildFrame(1728, 0, w.Bytes())
+			c.broadcast.SendToAll(c.roomMgr.GetMembers(room.ID), 0, lockFrame)
+		}
+		return nil
 
 	case protocol.MsgRequestMoveForward:
 		req, err := protocol.DecodeRequestMoveForward(body)
@@ -2337,8 +2841,9 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 		}
 		if room != nil && charID != 0 {
-			// Block movement if dead, stunned, or battle finished
-			if room.Battle != nil && (!room.Battle.IsAlive(charID) || room.Battle.IsFinished() || room.Battle.IsStunned(charID, time.Now().UnixMilli())) {
+			nowMS := time.Now().UnixMilli()
+			// Block movement during 3s intro lock, or if dead, stunned, or battle finished
+			if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || room.Battle.IsStunned(charID, nowMS)) {
 				return nil
 			}
 			// Server-side movement validation: reject position inside movement walls (solid + water)
@@ -2378,9 +2883,26 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 		}
 		if room != nil && charID != 0 {
-			// Check if player is alive, not CC'd, battle is not finished, and slot is off cooldown
+			// Check if intro-locked, dead, CC'd, battle finished, or slot on cooldown
 			nowMS := time.Now().UnixMilli()
-			if room.Battle != nil && (!room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !room.Battle.CanCastSlot(charID, req.SlotNo, nowMS) || room.Battle.IsSlotOnCooldown(charID, req.SlotNo, nowMS)) {
+			if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !room.Battle.CanCastSlot(charID, req.SlotNo, nowMS) || room.Battle.IsSlotOnCooldown(charID, req.SlotNo, nowMS)) {
+				return nil
+			}
+			// Handle Guild Active Skill (Slot 4 or 13)
+			if (req.SlotNo == 4 || req.SlotNo == 13) && room.Battle != nil {
+				gSkillID, _ := room.Battle.GetActiveGuildSkill(charID)
+				if gSkillID == 0 {
+					return nil
+				}
+				tankID := c.roomMgr.GetMemberTank(room.ID, charID)
+				startX, startY := c.roomMgr.GetMemberPos(room.ID, charID)
+				res, cdMS := room.Battle.ExecuteGuildActiveSkill(charID, gSkillID, req.TargetID, req.DestX, req.DestY, nowMS)
+				if cdMS > 0 {
+					room.Battle.SetSlotCooldown(charID, req.SlotNo, cdMS, nowMS)
+					c.broadcast.SendToAll(room.Members, 0, protocol.EncodeNotifySkillCooldown(charID, gSkillID, req.SlotNo, uint64(nowMS+int64(cdMS))))
+				}
+				c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneSkill(charID, req.TargetID, gSkillID, startX, startY, req.DestX, req.DestY, 0))
+				c.dispatchActionResult(room, charID, tankID, req.SlotNo, res)
 				return nil
 			}
 			startX, startY := c.roomMgr.GetMemberPos(room.ID, charID)
@@ -2547,6 +3069,27 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		}
 		return nil
 
+	case 73: // RequestUseSpray (u32 sprayID)
+		if len(body) < 4 || c.session == nil {
+			return nil
+		}
+		r := protocol.NewReader(body)
+		sprayID, _ := r.GetU32()
+		charID := c.session.CharID
+		curSpray, _ := c.store.GetSprayState(charID)
+		if sprayID == 0 || sprayID == curSpray {
+			return nil
+		}
+		if _, _, _, ok := c.store.ConsumeItemByTemplate(charID, 2, 2600001, 1); !ok {
+			return c.Send(protocol.EncodeSystemTip("Cần 1 Bình Sơn để đổi hình phun!"))
+		}
+		if !c.store.SetSpray(charID, sprayID) {
+			return c.Send(protocol.EncodeSystemTip("Bạn chưa sở hữu hình phun này!"))
+		}
+		frames := [][]byte{protocol.EncodeNotifyChangeSpray(sprayID)}
+		frames = append(frames, c.encodeItemListFrames(2, 1)...)
+		return c.SendMulti(frames...)
+
 	case protocol.MsgRequestOpSpray: // 507 — spray paint
 		if len(body) < 8 {
 			return nil
@@ -2569,12 +3112,8 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		if room == nil {
 			return nil
 		}
-		// Use the player's equipped spray ID (from CharBasic.SprayID)
-		sprayID := uint32(0)
-		if c.session.Character.AvatarID > 0 {
-			// Default spray 1 for now — TODO: store equipped spray per character
-			sprayID = 1
-		}
+		// Use the player's equipped spray ID (from CharacterStats.SprayID)
+		sprayID, _ := c.store.GetSprayState(charID)
 		sprayFrame := protocol.EncodeNotifySpray(sprayID, x, y)
 		c.broadcast.SendToAll(room.Members, 0, sprayFrame)
 		log.Printf("[%s] spray from %d at (%d,%d) sprayID=%d", c.role, charID, x, y, sprayID)
@@ -2761,8 +3300,15 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		}
 		r := protocol.NewReader(body)
 		questID, _ := r.GetU32()
-		log.Printf("[gate] rand quest switch: quest=%d", questID)
-		// For now, just acknowledge — no random quest pool implemented yet
+		if newQ, ok := c.questMgr.SwitchRandQuest(c.session.CharID, questID); ok {
+			return c.SendMulti(
+				protocol.EncodeNotifyQuestRemove([]uint32{questID}),
+				protocol.EncodeNotifyQuestUpdate(protocol.QuestData{
+					QuestID: newQ.QuestID, State: newQ.State, Count: newQ.Count,
+					Field3: newQ.Field3, Field4: newQ.Field4, Field5: newQ.Field5, Field6: newQ.Field6,
+				}),
+			)
+		}
 		return nil
 
 	case protocol.MsgRequestStageReap: // 74 — reap stage reward
@@ -2773,6 +3319,17 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		stageID, _ := r.GetU32()
 		show, _ := r.GetU8()
 		log.Printf("[gate] stage reap: stage=%d show=%d", stageID, show)
+		if stageID >= 1000 && stageID <= 1004 {
+			res, nextStage, nextSpins, nextReward, rewards := c.store.ReapLuckStage(c.session.CharID, stageID)
+			frames := [][]byte{
+				protocol.EncodeNotifyStageReaped(res, stageID),
+				protocol.EncodeNotifyStageInfo(nextStage, nextReward, 0, 0, 0, 0, nextSpins),
+			}
+			if res == 0 && len(rewards) > 0 {
+				frames = append(frames, c.grantRewardsFrames(c.session.CharID, rewards, 0, 0, "", 0, show == 1)...)
+			}
+			return c.SendMulti(frames...)
+		}
 		result, ok := c.questMgr.ReapStage(c.session.CharID, stageID)
 		if !ok {
 			return nil
@@ -3226,13 +3783,26 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 
 	// === PvE Extended ===
 	case protocol.MsgRequestSelectTutorMap: // 304
-		if len(body) < 4 || c.session == nil {
+		if len(body) < 4 || c.session == nil || c.session.Character == nil {
 			return nil
 		}
 		r := protocol.NewReader(body)
 		mapID, _ := r.GetU32()
-		log.Printf("[gate] select tutor map: map=%d", mapID)
-		// TODO: start PvE battle
+		p := c.session.Character
+		log.Printf("[gate] select tutor map: char=%d map=%d", p.CharID, mapID)
+		creatorBrief := c.buildCharBrief(1)
+		roomName := fmt.Sprintf("PB %d", mapID)
+		room := c.roomMgr.CreateRoom(roomName, 4, 0, mapID, 0, p.CharID, creatorBrief)
+		room.MaxSlots = 1
+		room.State = 1 // in-battle (loading)
+		c.roomID = room.ID
+		c.roomMgr.ResetLoaded(room.ID)
+		briefs := c.roomMgr.GetMemberBriefs(room.ID)
+		startFrame := protocol.EncodeNotifyStartGame(room.ID, room.MapID, 4, briefs, 0)
+		if err := c.Send(startFrame); err != nil {
+			return err
+		}
+		c.scheduleLoadingDeadline(room.ID)
 		return nil
 
 	case protocol.MsgRequestResetMapEnterCount: // 306
@@ -3242,6 +3812,13 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		r := protocol.NewReader(body)
 		mapID, _ := r.GetU32()
 		log.Printf("[gate] reset map enter: map=%d", mapID)
+		if updated := c.pveMgr.ResetCityCount(c.session.CharID, mapID); updated != nil {
+			return c.Send(protocol.EncodeUpdateCityInfo([]protocol.CityInfoWire{{
+				CityID: updated.CityID, Value: updated.Value,
+				EvalEasy: updated.EvalEasy, EvalDiff: updated.EvalDiff,
+				DiffPass: updated.DiffPass, ResetTime: updated.ResetTime,
+			}}))
+		}
 		return nil
 
 	case protocol.MsgRequestSweepSoloMap: // 307
@@ -3251,9 +3828,78 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		r := protocol.NewReader(body)
 		cityID, _ := r.GetU32()
 		count, _ := r.GetU32()
+		if count == 0 {
+			count = 1
+		}
+		if count > 10 {
+			count = 10
+		}
 		log.Printf("[gate] sweep solo: city=%d count=%d", cityID, count)
-		// Return empty sweep awards
-		return nil
+		updated, chapter, ok := c.pveMgr.SweepCity(c.session.CharID, cityID, count)
+		if !ok {
+			return c.Send(protocol.EncodeSystemTip("Không tìm thấy ải phụ bản."))
+		}
+		// Deduct sweep tickets (8000006) if available, otherwise 10 Cash per sweep
+		const sweepTicketID uint32 = 8000006
+		var ticketSlot int16 = -1
+		var haveTickets int32
+		for _, it := range c.store.GetPlayerItems(c.session.CharID, 2) {
+			if it.TemplateID == sweepTicketID && it.Count > 0 {
+				haveTickets += it.Count
+				if ticketSlot < 0 {
+					ticketSlot = it.SlotNo
+				}
+			}
+		}
+		var frames [][]byte
+		if haveTickets >= int32(count) && ticketSlot >= 0 {
+			c.store.RemoveItem(c.session.CharID, 2, ticketSlot, int32(count))
+			frames = append(frames, c.encodeItemListFrames(2, 1)...)
+		} else if err := c.store.DeductCurrency(c.session.CharID, "cash", int32(count)*10); err != nil {
+			return c.Send(protocol.EncodeSystemTip("Không đủ Vé Càn Quét hoặc Xu."))
+		}
+
+		// Compute per-run rewards scaled by chapter
+		crystalID := uint32(3800001 + uint32(chapter-1))
+		if chapter > 7 {
+			crystalID = 3800007
+		}
+		var runs []protocol.SettleAwardInfo
+		var allRewards []game.GrantedReward
+		for i := uint32(0); i < count; i++ {
+			silverAmt := int32(500 + int32(chapter)*250)
+			expAmt := int32(80 + int32(chapter)*20)
+			c.store.AddCurrency(c.session.CharID, 0, 0, silverAmt)
+			c.store.AddCharExp(c.session.CharID, expAmt)
+			runItems := []protocol.AwardItem{
+				{ItemID: crystalID, Count: 1},
+				{ItemID: 3300201, Count: 2},
+				{ItemID: 3300401, Count: 2},
+			}
+			runs = append(runs, protocol.SettleAwardInfo{
+				Golden: silverAmt,
+				Exp:    expAmt,
+				Groups: []protocol.AwardGroup{{GroupType: 0, Items: runItems}},
+			})
+			allRewards = append(allRewards,
+				game.GrantedReward{Kind: "item", ID: crystalID, Quantity: 1},
+				game.GrantedReward{Kind: "item", ID: 3300201, Quantity: 2},
+				game.GrantedReward{Kind: "item", ID: 3300401, Quantity: 2},
+			)
+		}
+		frames = append(frames, c.grantRewardsFrames(c.session.CharID, allRewards, 0, 0, "", 0, false)...)
+		frames = append(frames, protocol.EncodeNotifySweepSoloAward(runs))
+		frames = append(frames, protocol.EncodeUpdateCityInfo([]protocol.CityInfoWire{{
+			CityID: updated.CityID, Value: updated.Value,
+			EvalEasy: updated.EvalEasy, EvalDiff: updated.EvalDiff,
+			DiffPass: updated.DiffPass, ResetTime: updated.ResetTime,
+		}}))
+		if ch := c.store.GetCharacter(c.session.CharID); ch != nil {
+			frames = append(frames, protocol.EncodeNotifyCharCurrency(&protocol.CharCurrency{
+				Cash: ch.Cash, Golden: ch.Golden, Silver: ch.Silver,
+			}))
+		}
+		return c.SendMulti(frames...)
 
 	case protocol.MsgRequestPveRecord: // 558
 		if len(body) < 4 || c.session == nil {
@@ -3538,37 +4184,8 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 	// 1005: World enter confirm
 	enterConfirm := protocol.EncodeWorldEnterConfirm(p.CharID, sess.SessionKey)
 
-	charStats, _ := c.store.GetCharStatsSnapshot(p.CharID)
 	// 1016: Char data
-	basic := protocol.CharBasic{
-		AccountOid:   p.CharID,
-		Sexes:        1,
-		Level:        p.Level,
-		VipTime:      charStats.VipTime,
-		Exp:          p.Exp,
-		VipPoints:    charStats.VipPoints,
-		AvatarID:     avID,
-		DecorateID:   p.DecorateID,
-		SuperVipTime: charStats.SuperVipTime,
-		Thew:         int16(p.Thew),
-		ThewBuy:      0,
-		CreateTime:   uint32(p.Created.Unix()),
-		OnlineTime:   uint32(time.Now().Unix()),
-		HonorID:      charStats.EquippedHonorID,
-		NMilitaryStar: c.store.GetMilitaryStar(p.CharID),
-		Name:         p.Name,
-		CharUuid:     p.CharUuid,
-		GmLevel:      0,
-	}
-	currency := protocol.CharCurrency{
-		Cash:    p.Cash,
-		Golden:  p.Golden,
-		Silver:  p.Silver,
-		Honor:   0,
-		Crystal: 0,
-	}
-	technoVec := make([]int32, 11)
-	charData := protocol.EncodeNotifyCharData(&basic, &currency, "", technoVec)
+	charData := c.encodeCharDataFrame(p)
 
 	// Additional init data
 	firstCharge := protocol.EncodeNotifyFirstCharge(0)
@@ -3583,7 +4200,11 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 		bagFrames = append(bagFrames, c.encodeItemListFrames(ct, 1)...)
 	}
 
-	currencyUpdate := protocol.EncodeNotifyCharCurrency(&currency)
+	currencyUpdate := protocol.EncodeNotifyCharCurrency(&protocol.CharCurrency{
+		Cash:   p.Cash,
+		Golden: p.Golden,
+		Silver: p.Silver,
+	})
 	settingFlag := protocol.EncodeNotifySettingFlag(c.store.GetSettingFlag(p.CharID))
 
 	// Key binding / smartcast options (load saved data or default)
@@ -3642,8 +4263,10 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 	signInfo := protocol.EncodeNotifySignInInfo(signData.Flag, signData.VipFlag,
 		signData.Year, signData.Month, signData.Day, signData.Count, signData.Stage)
 
-	// 1309: Stage progress (empty initial)
+	// 1309: Stage progress (empty initial) + 1306: Luck wheel stage (1000..1004)
 	stageProgress := protocol.EncodeNotifyStageProgress(0, nil, nil)
+	luckStage, luckSpins, luckReward := c.store.GetLuckStageState(p.CharID)
+	luckStageFrame := protocol.EncodeNotifyStageInfo(luckStage, luckReward, 0, 0, 0, 0, luckSpins)
 
 	// 1045: Limit list (empty initial)
 	limitList := protocol.EncodeNotifyLimitList(nil)
@@ -3681,16 +4304,7 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 	mailList := c.encodeMailList(p.CharID)
 
 	// PvE: 1303 city info on login
-	pveCities := c.pveMgr.GetCities(p.CharID)
-	wirePveCities := make([]protocol.CityInfoWire, len(pveCities))
-	for i, city := range pveCities {
-		wirePveCities[i] = protocol.CityInfoWire{
-			CityID: city.CityID, Value: city.Value,
-			EvalEasy: city.EvalEasy, EvalDiff: city.EvalDiff,
-			DiffPass: city.DiffPass, ResetTime: city.ResetTime,
-		}
-	}
-	pveInfo := protocol.EncodeNotifyCityInfoInitFull(wirePveCities)
+	pveInfo := c.encodeCityInfoInit(p.CharID)
 
 	frames := [][]byte{
 		enterConfirm, // 1005
@@ -3706,20 +4320,26 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 		charOption,     // 1047
 	)
 	frames = append(frames, questFrames...)
+	_, ownedSprays := c.store.GetSprayState(p.CharID)
 	frames = append(frames,
-		signInfo,      // 1400
-		stageProgress, // 1309
-		limitList,     // 1045
-		vipInfo,       // 1049
-		cashbackInfo,  // 81
-		talentInfo,    // 1452
-		crystalInfo,   // 1454
-		crystalNames,  // 1455
-		crystalCool,   // 1461
-		mailUnread,    // 1230
-		mailList,      // 1231
-		pveInfo,       // 1303
-		protocol.EncodeNotifyExpeditionInfo(c.expTimes, c.expTanks, true, uint32(time.Now().Unix()), uint32(len(p.Tanks))), // 1409
+		signInfo,       // 1400
+		stageProgress,  // 1309
+		luckStageFrame, // 1306
+		limitList,      // 1045
+		vipInfo,        // 1049
+		cashbackInfo,   // 81
+		talentInfo,     // 1452
+		crystalInfo,    // 1454
+		crystalNames,   // 1455
+		crystalCool,    // 1461
+		mailUnread,     // 1230
+		mailList,       // 1231
+		pveInfo,        // 1303
+		protocol.EncodeNotifySprayList(ownedSprays), // 1115
+		func() []byte {
+			c.expTimes, c.expTanks = c.store.GetExpeditionState(p.CharID)
+			return protocol.EncodeNotifyExpeditionInfo(c.expTimes, c.expTanks, true, uint32(time.Now().Unix()), uint32(len(p.Tanks)))
+		}(), // 1409
 	)
 	if err := c.SendMulti(frames...); err != nil {
 		return err
@@ -3730,6 +4350,22 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 	if g := game.GetGlobalGuildManager().GetByChar(p.CharUuid); g != nil {
 		if err := c.sendFullGuildState(g, p.CharUuid); err != nil {
 			return err
+		}
+	}
+	if rejoinRoom := c.roomMgr.ReconnectBattleMember(p.CharID); rejoinRoom != nil {
+		if rejoinRoom.Battle != nil {
+			c.rejoinBattle(rejoinRoom, p.CharID)
+		} else {
+			c.roomID = rejoinRoom.ID
+			briefs := c.roomMgr.GetMemberBriefs(rejoinRoom.ID)
+			startRoomType := rejoinRoom.Type
+			if startRoomType >= 1 && startRoomType <= 9 {
+				startRoomType = 2
+			}
+			_ = c.SendMulti(
+				protocol.EncodeEnterRoomOk(rejoinRoom.ID, rejoinRoom.OwnerID, rejoinRoom.Name, rejoinRoom.Type, rejoinRoom.Mode, rejoinRoom.MapID, rejoinRoom.Password, briefs...),
+				protocol.EncodeNotifyStartGame(rejoinRoom.ID, rejoinRoom.MapID, startRoomType, briefs, 0),
+			)
 		}
 	}
 	return nil
@@ -3924,6 +4560,19 @@ func (c *WSConn) handleWorldEnter(body []byte) error {
 	return c.sendWorldEnterData(p, c.session)
 }
 
+func (c *WSConn) encodeCityInfoInit(charID uint32) []byte {
+	pveCities := c.pveMgr.GetCities(charID)
+	wirePveCities := make([]protocol.CityInfoWire, len(pveCities))
+	for i, city := range pveCities {
+		wirePveCities[i] = protocol.CityInfoWire{
+			CityID: city.CityID, Value: city.Value,
+			EvalEasy: city.EvalEasy, EvalDiff: city.EvalDiff,
+			DiffPass: city.DiffPass, ResetTime: city.ResetTime,
+		}
+	}
+	return protocol.EncodeNotifyCityInfoInitFull(wirePveCities)
+}
+
 func (c *WSConn) encodeMailList(charID uint32) []byte {
 	if c.mailMgr == nil {
 		return nil
@@ -3972,45 +4621,124 @@ func (c *WSConn) claimMailAndNotify(charID uint32, mailUUID string) error {
 	return c.SendMulti(frames...)
 }
 
-// buildCharBrief builds a pre-encoded ROOM_CHAR_BRIEF for the current connection's character.
-func (c *WSConn) buildCharBrief(camp uint8) []byte {
-	p := c.session.Character
-	var activeTank *game.PlayerTank
+func activeBattleTank(p *game.Character) *game.PlayerTank {
+	if p == nil || len(p.Tanks) == 0 {
+		return nil
+	}
 	for i := range p.Tanks {
 		if p.Tanks[i].ExtFlag&2 != 0 {
-			activeTank = &p.Tanks[i]
-			break
+			return &p.Tanks[i]
 		}
 	}
-	if activeTank == nil && len(p.Tanks) > 0 {
-		activeTank = &p.Tanks[0]
+	return &p.Tanks[0]
+}
+
+func (c *WSConn) buildPlayerBriefData(p *game.Character, activeTank *game.PlayerTank) (protocol.PlayerBriefData, uint32, uint8, uint32) {
+	if p == nil {
+		return protocol.PlayerBriefData{}, 10000019, 1, 0
+	}
+	if activeTank == nil {
+		activeTank = activeBattleTank(p)
 	}
 	var tankID uint32 = 10000019
 	var tankLvl uint8 = 1
 	var extID uint32 = 0
+	var haloID uint32 = 0
+	var skinFrameType uint8 = 0
 	if activeTank != nil {
 		tankID = activeTank.TankID
 		tankLvl = activeTank.TankLevel
 		extID = activeTank.ExternalID
+		haloID = activeTank.HaloID
+		skinFrameType = activeTank.SkinFrameType
 	}
 	avID := p.AvatarID
 	if avID == 0 {
 		avID = 2801001
 	}
 	st, elo := c.store.GetCharStatsSnapshot(p.CharID)
-	brief := protocol.PlayerBriefData{
-		AcctID:     p.CharID,
-		CharUUID:   p.CharUuid,
-		Name:       p.Name,
-		Level:      p.Level,
-		AvatarID:   avID,
-		VipLevel:   p.VipLevel,
-		EloSection: uint8(game.EloSectionID(elo)),
-		Elo:        int16(elo),
-		DecorateID: p.DecorateID,
-		HonorID:    st.EquippedHonorID,
+	sprayID, _ := c.store.GetSprayState(p.CharID)
+	equippedPetUUID := c.store.GetEquippedPet(p.CharID)
+	var petItemID uint32
+	var petRank, petLevel, petUpLevel uint8
+	var bestPetScore int32 = -1
+	for _, it := range p.Items {
+		if it.ContType == 5 {
+			if equippedPetUUID != "" && it.ItemUuid == equippedPetUUID {
+				petItemID = it.TemplateID
+				petRank = it.Rank
+				petLevel = it.Level
+				petUpLevel = it.UpLevel
+				break
+			}
+			sc := int32(it.Level)*100 + int32(it.Rank)*500 + int32(it.UpLevel)*50
+			if sc > bestPetScore {
+				bestPetScore = sc
+				petItemID = it.TemplateID
+				petRank = it.Rank
+				petLevel = it.Level
+				petUpLevel = it.UpLevel
+			}
+		}
 	}
+	gState := game.GetGlobalGuildManager().GetCharSkillState(p.CharUuid)
+	brief := protocol.PlayerBriefData{
+		AcctID:           p.CharID,
+		CharUUID:         p.CharUuid,
+		Name:             p.Name,
+		Level:            p.Level,
+		AvatarID:         avID,
+		VipLevel:         p.VipLevel,
+		EloSection:       uint8(game.EloSectionID(elo)),
+		Elo:              int16(elo),
+		DecorateID:       p.DecorateID,
+		HonorID:          st.EquippedHonorID,
+		PetItemID:        petItemID,
+		PetRank:          petRank,
+		PetLevel:         petLevel,
+		PetUpLevel:       petUpLevel,
+		HaloID:           haloID,
+		SkinFrameType:    skinFrameType,
+		SprayID:          sprayID,
+		ActiveGuildSkill: gState.Slots[4],
+	}
+	return brief, tankID, tankLvl, extID
+}
+
+// buildCharBrief builds a pre-encoded ROOM_CHAR_BRIEF for the current connection's character.
+func (c *WSConn) buildCharBrief(camp uint8) []byte {
+	brief, tankID, tankLvl, extID := c.buildPlayerBriefData(c.session.Character, nil)
 	return protocol.EncodeRoomCharBrief(brief, tankID, tankLvl, extID, camp)
+}
+
+// notifyRoomTankChange updates the room's tank state & brief and broadcasts 1711 + 1727 to all members.
+func (c *WSConn) notifyRoomTankChange(room *game.Room, p *game.Character, tank *game.PlayerTank, tankCont uint32) {
+	if room == nil || p == nil || tank == nil {
+		return
+	}
+	c.roomMgr.SetMemberTank(room.ID, p.CharID, tank.TankID)
+	brief, tankID, tankLvl, extID := c.buildPlayerBriefData(p, tank)
+	camp := c.roomMgr.GetMemberCamp(room.ID, p.CharID)
+	c.roomMgr.SetMemberBrief(room.ID, p.CharID, protocol.EncodeRoomCharBrief(brief, tankID, tankLvl, extID, camp))
+
+	members := c.roomMgr.GetMembers(room.ID)
+	changeFrame := protocol.EncodeNotifyRoomCharChange(brief, tankID, tankLvl, extID)
+	tankFrame := protocol.EncodeNotifyTankSelected(p.CharID, tankID, tankCont, extID, uint32(tank.SkinFrameType), brief.ActiveGuildSkill)
+	c.broadcast.SendToAll(members, 0, changeFrame)
+	c.broadcast.SendToAll(members, 0, tankFrame)
+}
+
+func (c *WSConn) scheduleLoadingDeadline(roomID uint32) {
+	time.AfterFunc(61*time.Second, func() {
+		r := c.roomMgr.GetRoom(roomID)
+		if r == nil || r.State != 1 || r.Battle != nil {
+			return
+		}
+		if c.roomMgr.SetBattleStarted(r.ID) {
+			log.Printf("[battle] 61s loading deadline reached for room %d — forcing start!", r.ID)
+			c.startBattle(r)
+		}
+	})
 }
 
 func (c *WSConn) buildBuddyBrief(ch *game.Character) protocol.BuddyBrief {
@@ -4035,6 +4763,46 @@ func (c *WSConn) buildBuddyBrief(ch *game.Character) protocol.BuddyBrief {
 	}
 }
 
+func (c *WSConn) encodeCharDataFrame(p *game.Character) []byte {
+	avID := p.AvatarID
+	if avID == 0 {
+		avID = 2801001
+	}
+	charStats, _ := c.store.GetCharStatsSnapshot(p.CharID)
+	sprayID, _ := c.store.GetSprayState(p.CharID)
+	basic := protocol.CharBasic{
+		AccountOid:    p.CharID,
+		Sexes:         1,
+		Level:         p.Level,
+		VipTime:       charStats.VipTime,
+		Exp:           p.Exp,
+		ExpDoubleTime: charStats.ExpDoubleTime,
+		VipPoints:     charStats.VipPoints,
+		AvatarID:      avID,
+		DecorateID:    p.DecorateID,
+		SprayID:       sprayID,
+		SuperVipTime:  charStats.SuperVipTime,
+		Thew:          int16(p.Thew),
+		ThewBuy:       int16(c.store.GetThewBuyToday(p.CharID)),
+		CreateTime:    uint32(p.Created.Unix()),
+		OnlineTime:    uint32(time.Now().Unix()),
+		HonorID:       charStats.EquippedHonorID,
+		NMilitaryStar: c.store.GetMilitaryStar(p.CharID),
+		Name:          p.Name,
+		CharUuid:      p.CharUuid,
+		GmLevel:       0,
+	}
+	currency := protocol.CharCurrency{
+		Cash:    p.Cash,
+		Golden:  p.Golden,
+		Silver:  p.Silver,
+		Honor:   0,
+		Crystal: 0,
+	}
+	technoVec := make([]int32, 11)
+	return protocol.EncodeNotifyCharData(&basic, &currency, "", technoVec)
+}
+
 func (c *WSConn) encodeGuildMembers(g *game.Guild, teamID uint32) []byte {
 	var members []*game.GuildMember
 	for _, m := range g.Members {
@@ -4045,13 +4813,44 @@ func (c *WSConn) encodeGuildMembers(g *game.Guild, teamID uint32) []byte {
 	return protocol.EncodeNotifyTeamMember(g.ID, teamID, members)
 }
 
-func (c *WSConn) sendFullGuildState(g *game.Guild, selfUUID string) error {
+func findGuildTeamName(g *game.Guild, tid uint32) (string, bool) {
+	if g == nil {
+		return "", false
+	}
+	for _, t := range g.Teams {
+		if t.ID == tid {
+			return t.Name, true
+		}
+	}
+	return "", false
+}
+
+func (c *WSConn) buildFullGuildStateFrames(g *game.Guild, selfUUID string) [][]byte {
+	if g == nil {
+		return nil
+	}
 	selfTeam := uint32(0)
+	joinedToday := int32(0)
+	today := uint32(time.Now().Unix()) / 86400
 	if mem := g.Members[selfUUID]; mem != nil {
 		selfTeam = mem.TeamID
+		if mem.JoinedDay == today {
+			joinedToday = 1
+		}
+	}
+	var buddies []protocol.BuddyBrief
+	for _, mem := range g.Members {
+		fc := c.store.GetCharacter(mem.AcctID)
+		if fc == nil && mem.CharUUID != "" {
+			fc = c.store.GetCharacterByUUID(mem.CharUUID)
+		}
+		if fc != nil {
+			buddies = append(buddies, c.buildBuddyBrief(fc))
+		}
 	}
 	st := game.GetGlobalGuildManager().GetCharSkillState(selfUUID)
 	frames := [][]byte{
+		protocol.EncodeNotifyBuddyBrief(buddies),
 		protocol.EncodeNotifyGuildInfo(g, selfTeam),
 		protocol.EncodeNotifyGuildSkillInfo(g.Skills),
 		encodeGuildSkillSlotsFrame(st),
@@ -4060,13 +4859,29 @@ func (c *WSConn) sendFullGuildState(g *game.Guild, selfUUID string) error {
 	for _, t := range g.Teams {
 		frames = append(frames, c.encodeGuildMembers(g, t.ID))
 	}
+	if len(g.Applies) > 0 && (g.LeaderUUID == selfUUID || g.ViceUUID == selfUUID) {
+		frames = append(frames, protocol.EncodeNotifyJoinApplyLogin(int32(len(g.Applies))))
+	}
+	frames = append(frames, protocol.EncodeNotifyLimitEntries([]protocol.LimitEntry{
+		{ID: 2, Value: joinedToday}, // joined_today
+		{ID: 12, Value: 0},          // silver_donation
+		{ID: 220, Value: 0},         // cash_donation
+	}))
+	return frames
+}
+
+func (c *WSConn) sendFullGuildState(g *game.Guild, selfUUID string) error {
+	frames := c.buildFullGuildStateFrames(g, selfUUID)
+	if len(frames) == 0 {
+		return nil
+	}
 	return c.SendMulti(frames...)
 }
 
 func encodeGuildSkillSlotsFrame(st game.CharGuildSkillState) []byte {
 	w := protocol.NewWriter()
-	w.PutU16(4)
-	for i := uint32(0); i < 4; i++ {
+	w.PutU16(9)
+	for i := uint32(0); i < 9; i++ {
 		sk := st.Slots[i]
 		lv := st.Learned[sk]
 		w.PutU32(i)

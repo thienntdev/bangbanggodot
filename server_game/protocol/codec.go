@@ -53,6 +53,11 @@ func (w *Writer) PutUTF8(s string) {
 	w.buf.Write(raw)
 }
 
+// PutBytes appends raw bytes to the writer.
+func (w *Writer) PutBytes(data []byte) {
+	w.buf.Write(data)
+}
+
 // Bytes returns the body bytes written so far.
 func (w *Writer) Bytes() []byte {
 	return w.buf.Bytes()

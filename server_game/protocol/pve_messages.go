@@ -75,3 +75,31 @@ func EncodeNotifyThew(thew, thewBuy, thewVip int32) []byte {
 	w.PutI32(thewVip)
 	return BuildFrame(1027, 0, w.Bytes())
 }
+
+// EncodeNotifySweepSoloAward encodes S→C 1305 matching client parse_sweep_awards.
+func EncodeNotifySweepSoloAward(runs []SettleAwardInfo) []byte {
+	w := NewWriter()
+	w.PutU16(uint16(len(runs)))
+	for _, info := range runs {
+		w.PutI32(info.Cash)
+		w.PutI32(info.Gift)
+		w.PutI32(info.Golden)
+		w.PutI32(info.Glory)
+		w.PutU16(uint16(len(info.Groups)))
+		for _, g := range info.Groups {
+			w.PutU32(g.GroupType)
+			w.PutU16(uint16(len(g.Items)))
+			for _, it := range g.Items {
+				w.PutU32(it.ItemID)
+				w.PutI32(it.Count)
+			}
+		}
+		w.PutU16(uint16(len(info.TankVec)))
+		for _, tid := range info.TankVec {
+			w.PutU32(tid)
+		}
+		w.PutI32(info.Exp)
+		w.PutU16(info.Fizz)
+	}
+	return BuildFrame(1305, 0, w.Bytes())
+}

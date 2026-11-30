@@ -18,6 +18,7 @@ const (
 	MsgIgnoreAllFriendApply  int16 = 754
 	MsgRequestRefreshFriend  int16 = 756
 
+	MsgNotifyBuddyBrief       int16 = 1508
 	MsgNotifyRelationInit     int16 = 1900
 	MsgNotifyDeleteRelation   int16 = 1902
 	MsgNotifyAddRelationInfo  int16 = 1903
@@ -206,31 +207,30 @@ func EncodeNotifyApplyFriendResult(result uint8) []byte {
 	return BuildFrame(MsgNotifyApplyFriendRes, 0, w.Bytes())
 }
 
-func EncodeNotifyAddFriend(friends []BuddyBrief) []byte {
+func encodeBuddyBriefList(msgID int16, list []BuddyBrief) []byte {
 	w := NewWriter()
-	w.PutU16(uint16(len(friends)))
-	for i := range friends {
-		writeBuddyBrief(w, &friends[i])
+	w.PutU16(uint16(len(list)))
+	for i := range list {
+		writeBuddyBrief(w, &list[i])
 	}
-	return BuildFrame(MsgNotifyAddFriend, 0, w.Bytes())
+	return BuildFrame(msgID, 0, w.Bytes())
+}
+
+// EncodeNotifyBuddyBrief builds message 1508 (guild member buddy briefs).
+func EncodeNotifyBuddyBrief(members []BuddyBrief) []byte {
+	return encodeBuddyBriefList(MsgNotifyBuddyBrief, members)
+}
+
+func EncodeNotifyAddFriend(friends []BuddyBrief) []byte {
+	return encodeBuddyBriefList(MsgNotifyAddFriend, friends)
 }
 
 func EncodeNotifyInitFriendData(friends []BuddyBrief) []byte {
-	w := NewWriter()
-	w.PutU16(uint16(len(friends)))
-	for i := range friends {
-		writeBuddyBrief(w, &friends[i])
-	}
-	return BuildFrame(MsgNotifyInitFriendData, 0, w.Bytes())
+	return encodeBuddyBriefList(MsgNotifyInitFriendData, friends)
 }
 
 func EncodeNotifyRefreshFriendData(friends []BuddyBrief) []byte {
-	w := NewWriter()
-	w.PutU16(uint16(len(friends)))
-	for i := range friends {
-		writeBuddyBrief(w, &friends[i])
-	}
-	return BuildFrame(MsgNotifyRefreshFriend, 0, w.Bytes())
+	return encodeBuddyBriefList(MsgNotifyRefreshFriend, friends)
 }
 
 func EncodeNotifyRelationInit(friendUUIDs, blackUUIDs []string) []byte {

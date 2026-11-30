@@ -3,6 +3,7 @@ package game
 import (
 	"math/rand"
 	"sync"
+	"time"
 )
 
 // Room represents an active game room.
@@ -43,6 +44,10 @@ type Room struct {
 	BattleStarted bool
 	// Battle holds runtime battle state (HP, bullets, timer, scores).
 	Battle *BattleState
+	// DisconnectedAt tracks players who disconnected during loading or mid-battle.
+	DisconnectedAt map[uint32]time.Time
+	// TotalDisconnectedMS tracks cumulative disconnect time (ms) per player for AFK penalty checks.
+	TotalDisconnectedMS map[uint32]int64
 }
 
 // MemberPos represents a 2D coordinate in battle.
@@ -75,6 +80,13 @@ func (m *RoomManager) CreateRoom(name string, roomType uint8, mode uint32, mapID
 	id := m.nextID
 	m.nextID++
 
+	var maxSlots uint32 = 10
+	switch roomType {
+	case 4:
+		maxSlots = 3
+	case 3:
+		maxSlots = 5
+	}
 	r := &Room{
 		ID:              id,
 		Name:            name,
@@ -83,7 +95,7 @@ func (m *RoomManager) CreateRoom(name string, roomType uint8, mode uint32, mapID
 		MapID:           mapID,
 		Password:        password,
 		State:           0,
-		MaxSlots:        10,
+		MaxSlots:        maxSlots,
 		OwnerID:         ownerID,
 		Members:         []uint32{ownerID},
 		MemberBriefs:    map[uint32][]byte{ownerID: ownerBrief},
@@ -490,10 +502,16 @@ func (m *RoomManager) RemoveMemberWithTransfer(charID uint32) (uint32, uint32) {
 				delete(r.MemberSkills, charID)
 				delete(r.MemberTankIDs, charID)
 				delete(r.MemberBehaviors, charID)
+				delete(r.DisconnectedAt, charID)
+				delete(r.TotalDisconnectedMS, charID)
 				rid := r.ID
 				var newOwner uint32
-				if len(r.Members) == 0 {
+				if len(r.Members) == 0 || (IsPveRoom(r) && r.State == 1 && !hasOnlineMemberLocked(r, 0)) {
+					if r.Battle != nil {
+						r.Battle.Stop()
+					}
 					delete(m.rooms, rid)
+					return rid, 0
 				} else if r.OwnerID == charID {
 					newOwner = r.Members[rand.Intn(len(r.Members))]
 					r.OwnerID = newOwner
@@ -504,4 +522,129 @@ func (m *RoomManager) RemoveMemberWithTransfer(charID uint32) (uint32, uint32) {
 		}
 	}
 	return 0, 0
+}
+
+// IsPveRoom reports whether r is a PvE room (types 3, 4, 8).
+func IsPveRoom(r *Room) bool {
+	return r != nil && (r.Type == 3 || r.Type == 4 || r.Type == 8)
+}
+
+func hasOnlineMemberLocked(r *Room, excludeCharID uint32) bool {
+	for _, mid := range r.Members {
+		if mid == excludeCharID {
+			continue
+		}
+		if _, disc := r.DisconnectedAt[mid]; !disc {
+			return true
+		}
+	}
+	return false
+}
+
+// BattleDisconnectGrace is how long a disconnected player's battle slot is held for rejoin.
+const BattleDisconnectGrace = 120 * time.Second
+
+// MarkBattleDisconnected holds a player's slot in an active battle or battle_loading (State == 1).
+// For PvE rooms, the slot is only held if at least one other online player remains in the room;
+// otherwise the PvE match is cancelled and the room is removed so the player returns to lobby.
+// If still in battle_loading (Battle == nil), marks them loaded so remaining players are not blocked.
+func (m *RoomManager) MarkBattleDisconnected(charID uint32) (*Room, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.rooms {
+		if r.State != 1 || (r.Battle != nil && r.Battle.IsFinished()) {
+			continue
+		}
+		for _, mid := range r.Members {
+			if mid == charID {
+				if IsPveRoom(r) && !hasOnlineMemberLocked(r, charID) {
+					if r.Battle != nil {
+						r.Battle.Stop()
+					}
+					delete(m.rooms, r.ID)
+					return nil, false
+				}
+				if r.DisconnectedAt == nil {
+					r.DisconnectedAt = make(map[uint32]time.Time)
+				}
+				r.DisconnectedAt[charID] = time.Now()
+				if r.Battle == nil {
+					if r.LoadedMembers == nil {
+						r.LoadedMembers = make(map[uint32]bool)
+					}
+					r.LoadedMembers[charID] = true
+				}
+				return r, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// ReconnectBattleMember finds an active battle or loading room containing charID and accumulates disconnect time.
+func (m *RoomManager) ReconnectBattleMember(charID uint32) *Room {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for _, r := range m.rooms {
+		if r.State != 1 || (r.Battle != nil && r.Battle.IsFinished()) {
+			continue
+		}
+		for _, mid := range r.Members {
+			if mid == charID {
+				if discAt, ok := r.DisconnectedAt[charID]; ok {
+					if r.TotalDisconnectedMS == nil {
+						r.TotalDisconnectedMS = make(map[uint32]int64)
+					}
+					r.TotalDisconnectedMS[charID] += now.Sub(discAt).Milliseconds()
+					delete(r.DisconnectedAt, charID)
+				}
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+// IsAFK returns true if charID was disconnected for more than 50% of the match duration (elapsedMS).
+func (m *RoomManager) IsAFK(roomID, charID uint32, elapsedMS int64) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r := m.rooms[roomID]
+	if r == nil {
+		return false
+	}
+	var total int64
+	if r.TotalDisconnectedMS != nil {
+		total = r.TotalDisconnectedMS[charID]
+	}
+	if discAt, ok := r.DisconnectedAt[charID]; ok {
+		total += time.Since(discAt).Milliseconds()
+	}
+	if elapsedMS > 0 {
+		return total*2 > elapsedMS
+	}
+	return total >= 120000
+}
+
+// PruneExpiredDisconnects removes battle members whose 120s disconnect grace has expired.
+func (m *RoomManager) PruneExpiredDisconnects(roomID uint32, now time.Time) []uint32 {
+	m.mu.Lock()
+	r := m.rooms[roomID]
+	if r == nil || len(r.DisconnectedAt) == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	var expired []uint32
+	for cid, discAt := range r.DisconnectedAt {
+		if now.Sub(discAt) >= BattleDisconnectGrace {
+			expired = append(expired, cid)
+			delete(r.DisconnectedAt, cid)
+		}
+	}
+	m.mu.Unlock()
+	for _, cid := range expired {
+		m.RemoveMemberWithTransfer(cid)
+	}
+	return expired
 }

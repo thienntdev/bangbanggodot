@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"math/rand"
 	"sync"
 	"time"
 )
@@ -895,6 +896,7 @@ type SignInData struct {
 // SignInManager handles daily check-in.
 type SignInManager struct {
 	mu   sync.RWMutex
+	db   *sql.DB
 	data map[uint32]*SignInData
 }
 
@@ -902,6 +904,64 @@ func NewSignInManager() *SignInManager {
 	return &SignInManager{
 		data: make(map[uint32]*SignInData),
 	}
+}
+
+// SetDB attaches PostgreSQL and loads persisted sign-in states (including VIP sign-in flags).
+func (sm *SignInManager) SetDB(db *sql.DB) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.db = db
+	if db == nil {
+		return
+	}
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS character_sign_ins (
+			char_id BIGINT PRIMARY KEY,
+			flag BIGINT NOT NULL DEFAULT 0,
+			vip_flag BIGINT NOT NULL DEFAULT 0,
+			year INT NOT NULL DEFAULT 0,
+			month INT NOT NULL DEFAULT 0,
+			day INT NOT NULL DEFAULT 0,
+			count INT NOT NULL DEFAULT 0,
+			stage INT NOT NULL DEFAULT 0,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`)
+	if err != nil {
+		log.Printf("[signin] table init error: %v", err)
+		return
+	}
+	rows, err := db.Query(`SELECT char_id, flag, vip_flag, year, month, day, count, stage FROM character_sign_ins`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid uint32
+		d := &SignInData{}
+		if rows.Scan(&cid, &d.Flag, &d.VipFlag, &d.Year, &d.Month, &d.Day, &d.Count, &d.Stage) == nil {
+			sm.data[cid] = d
+		}
+	}
+}
+
+func (sm *SignInManager) saveLocked(charID uint32, d *SignInData) {
+	if sm.db == nil || d == nil {
+		return
+	}
+	_, _ = sm.db.Exec(
+		`INSERT INTO character_sign_ins (char_id, flag, vip_flag, year, month, day, count, stage, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+		 ON CONFLICT (char_id) DO UPDATE SET
+			flag = EXCLUDED.flag,
+			vip_flag = EXCLUDED.vip_flag,
+			year = EXCLUDED.year,
+			month = EXCLUDED.month,
+			day = EXCLUDED.day,
+			count = EXCLUDED.count,
+			stage = EXCLUDED.stage,
+			updated_at = NOW()`,
+		charID, d.Flag, d.VipFlag, d.Year, d.Month, d.Day, d.Count, d.Stage,
+	)
 }
 
 func (sm *SignInManager) GetSignIn(charID uint32) *SignInData {
@@ -946,6 +1006,7 @@ func (sm *SignInManager) SignToday(charID uint32) (*SignInData, bool) {
 
 	d.Flag |= dayBit
 	d.Count++
+	sm.saveLocked(charID, d)
 	log.Printf("[signin] char %d signed day %d (count=%d)", charID, d.Day, d.Count)
 	return d, true
 }
@@ -972,6 +1033,7 @@ func (sm *SignInManager) SignVip(charID uint32) (*SignInData, bool) {
 	}
 
 	d.VipFlag |= dayBit
+	sm.saveLocked(charID, d)
 	log.Printf("[signin] char %d VIP signed day %d", charID, d.Day)
 	return d, true
 }
@@ -992,6 +1054,68 @@ func (sm *SignInManager) ClaimMark(charID, days uint32) (*SignInData, bool) {
 	}
 
 	d.Stage = days
+	sm.saveLocked(charID, d)
 	log.Printf("[signin] char %d claimed milestone %d days", charID, days)
 	return d, true
+}
+
+// SwitchRandQuest replaces oldQuestID with another random quest from the same type (or daily/side pool).
+func (qm *QuestManager) SwitchRandQuest(charID, oldQuestID uint32) (*QuestEntry, bool) {
+	qm.mu.Lock()
+	defer qm.mu.Unlock()
+
+	pq := qm.quests[charID]
+	if pq == nil || qm.catalog == nil {
+		return nil, false
+	}
+	if _, exists := pq[oldQuestID]; !exists {
+		return nil, false
+	}
+	oldTmpl := qm.catalog.GetTemplate(oldQuestID)
+	qType := 1
+	if oldTmpl != nil {
+		qType = oldTmpl.Type
+	}
+	var candidates []*QuestTemplate
+	for _, tmpl := range qm.catalog.ByType[qType] {
+		if tmpl.QuestID == oldQuestID || tmpl.Show == 0 {
+			continue
+		}
+		if _, active := pq[tmpl.QuestID]; !active {
+			candidates = append(candidates, tmpl)
+		}
+	}
+	if len(candidates) == 0 {
+		for _, t := range []int{1, 4, 11} {
+			for _, tmpl := range qm.catalog.ByType[t] {
+				if tmpl.QuestID == oldQuestID || tmpl.Show == 0 {
+					continue
+				}
+				if _, active := pq[tmpl.QuestID]; !active {
+					candidates = append(candidates, tmpl)
+				}
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, false
+	}
+
+	picked := candidates[rand.Intn(len(candidates))]
+	delete(pq, oldQuestID)
+	if qm.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = qm.db.ExecContext(ctx, "DELETE FROM quests WHERE char_id = $1 AND quest_id = $2", charID, oldQuestID)
+		cancel()
+	}
+
+	newQ := &QuestEntry{
+		QuestID: picked.QuestID,
+		State:   QuestStateInProgress,
+		Count:   0,
+	}
+	pq[picked.QuestID] = newQ
+	qm.saveQuestDB(charID, newQ)
+	log.Printf("[quest] char %d switched rand quest %d -> %d", charID, oldQuestID, picked.QuestID)
+	return newQ, true
 }

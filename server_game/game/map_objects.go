@@ -228,6 +228,301 @@ func LoadMapAirDrops(staticDir string, mapID uint32) []AirDropPoint {
 	return pts
 }
 
+// MapWaveRule represents one NPC wave spawn rule loaded from map.json chunk tag 9.
+type MapWaveRule struct {
+	Camp        uint8
+	X, Y        int16
+	BeginMS     int64
+	IntervalMS  int64
+	NextSpawnAt int64
+	NpcIDs      []uint32
+}
+
+// LoadMapPortals loads portals (chunk tag 13) from map.json.
+func LoadMapPortals(staticDir string, mapID uint32) []MapPortal {
+	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Chunks []struct {
+			Tag  int             `json:"tag"`
+			Data json.RawMessage `json:"data"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	type rawPortal struct {
+		Index       int   `json:"nIndex"`
+		X           int16 `json:"iCenterX"`
+		Y           int16 `json:"iCenterY"`
+		DestIndices []int `json:"destIndices"`
+		TransferCD  int64 `json:"nTransferCd"`
+	}
+	byIdx := make(map[int]rawPortal)
+	var all []rawPortal
+	for _, chunk := range doc.Chunks {
+		if chunk.Tag != 13 {
+			continue
+		}
+		var cd struct {
+			Portals []rawPortal `json:"portals"`
+		}
+		if json.Unmarshal(chunk.Data, &cd) == nil {
+			for _, p := range cd.Portals {
+				byIdx[p.Index] = p
+				all = append(all, p)
+			}
+		}
+	}
+	var out []MapPortal
+	for _, p := range all {
+		if len(p.DestIndices) == 0 {
+			continue
+		}
+		dst, ok := byIdx[p.DestIndices[0]]
+		if !ok {
+			continue
+		}
+		cdMS := p.TransferCD * 1000
+		if cdMS <= 0 {
+			cdMS = 5000
+		}
+		out = append(out, MapPortal{
+			X1: p.X, Y1: p.Y,
+			X2: dst.X, Y2: dst.Y,
+			Radius:     55,
+			CooldownMS: cdMS,
+		})
+	}
+	return out
+}
+
+// LoadMapWaveRules loads npcCreateRules and first escort path from map.json chunk tag 9.
+func LoadMapWaveRules(staticDir string, mapID uint32) ([]MapWaveRule, []Point) {
+	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		return nil, nil
+	}
+	var doc struct {
+		Chunks []struct {
+			Tag  int             `json:"tag"`
+			Data json.RawMessage `json:"data"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, nil
+	}
+	var rules []MapWaveRule
+	var pathPts []Point
+	for _, chunk := range doc.Chunks {
+		if chunk.Tag != 9 {
+			continue
+		}
+		var cd struct {
+			Rules []struct {
+				BeginSec    int64    `json:"beginSecond"`
+				IntervalSec int64    `json:"intervalSecond"`
+				Camp        uint8    `json:"camp"`
+				PosX        int16    `json:"posX"`
+				PosY        int16    `json:"posY"`
+				NpcIDs      []uint32 `json:"npcIds"`
+			} `json:"npcCreateRules"`
+			Paths []struct {
+				Points []struct {
+					X int16 `json:"x"`
+					Y int16 `json:"y"`
+				} `json:"points"`
+			} `json:"paths"`
+		}
+		if json.Unmarshal(chunk.Data, &cd) == nil {
+			for _, r := range cd.Rules {
+				if r.Camp == 0 || len(r.NpcIDs) == 0 {
+					continue
+				}
+				iv := r.IntervalSec * 1000
+				if iv < 15000 {
+					iv = 30000
+				}
+				rules = append(rules, MapWaveRule{
+					Camp:       r.Camp,
+					X:          r.PosX,
+					Y:          r.PosY,
+					BeginMS:    r.BeginSec * 1000,
+					IntervalMS: iv,
+					NpcIDs:     r.NpcIDs,
+				})
+			}
+			if len(cd.Paths) > 0 && len(pathPts) == 0 {
+				for _, pt := range cd.Paths[0].Points {
+					pathPts = append(pathPts, Point{X: pt.X, Y: pt.Y})
+				}
+			}
+		}
+	}
+	return rules, pathPts
+}
+
+// PveMapRule represents a PvE NPC spawn rule from map.json chunk tag 9.
+type PveMapRule struct {
+	WaveIndex   int
+	Camp        uint8
+	X, Y        int16
+	BeginMS     int64
+	IntervalMS  int64
+	ReliveCount int
+	NpcIDs      []uint32
+}
+
+// LoadMapCampSpawns loads spawn points for a specific camp from map.json chunk tag 3 (iCamp==camp).
+func LoadMapCampSpawns(staticDir string, mapID uint32, camp uint8) []Point {
+	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Chunks []struct {
+			Tag  int             `json:"tag"`
+			Data json.RawMessage `json:"data"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	var pts []Point
+	for _, chunk := range doc.Chunks {
+		if chunk.Tag != 3 {
+			continue
+		}
+		var cd struct {
+			Points []struct {
+				Camp uint8 `json:"iCamp"`
+				X    int16 `json:"iCenterX"`
+				Y    int16 `json:"iCenterY"`
+			} `json:"points"`
+		}
+		if json.Unmarshal(chunk.Data, &cd) == nil {
+			for _, p := range cd.Points {
+				if p.Camp == camp {
+					pts = append(pts, Point{X: p.X, Y: p.Y})
+				}
+			}
+		}
+	}
+	return pts
+}
+
+// LoadMapPveRules loads PvE npcCreateRules (including waveIndex and camp==0) from map.json chunk tag 9.
+func LoadMapPveRules(staticDir string, mapID uint32) []PveMapRule {
+	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Chunks []struct {
+			Tag  int             `json:"tag"`
+			Data json.RawMessage `json:"data"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	var rules []PveMapRule
+	for _, chunk := range doc.Chunks {
+		if chunk.Tag != 9 {
+			continue
+		}
+		var cd struct {
+			Rules []struct {
+				WaveIndex   int      `json:"waveIndex"`
+				BeginSec    int64    `json:"beginSecond"`
+				IntervalSec int64    `json:"intervalSecond"`
+				ReliveCount int      `json:"reliveCount"`
+				Camp        uint8    `json:"camp"`
+				PosX        int16    `json:"posX"`
+				PosY        int16    `json:"posY"`
+				NpcIDs      []uint32 `json:"npcIds"`
+			} `json:"npcCreateRules"`
+		}
+		if json.Unmarshal(chunk.Data, &cd) == nil {
+			for _, r := range cd.Rules {
+				if len(r.NpcIDs) == 0 {
+					continue
+				}
+				rules = append(rules, PveMapRule{
+					WaveIndex:   r.WaveIndex,
+					Camp:        r.Camp,
+					X:           r.PosX,
+					Y:           r.PosY,
+					BeginMS:     r.BeginSec * 1000,
+					IntervalMS:  r.IntervalSec * 1000,
+					ReliveCount: r.ReliveCount,
+					NpcIDs:      r.NpcIDs,
+				})
+			}
+		}
+	}
+	return rules
+}
+
+// LoadMapCamp2Spawns loads enemy/Boss spawn points from map.json chunk tag 3 (iCamp==2) and tag 9 (npcCreateRules).
+func LoadMapCamp2Spawns(staticDir string, mapID uint32) []Point {
+	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Chunks []struct {
+			Tag  int             `json:"tag"`
+			Data json.RawMessage `json:"data"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	var pts []Point
+	for _, chunk := range doc.Chunks {
+		if chunk.Tag == 3 {
+			var cd struct {
+				Points []struct {
+					Camp uint8 `json:"iCamp"`
+					X    int16 `json:"iCenterX"`
+					Y    int16 `json:"iCenterY"`
+				} `json:"points"`
+			}
+			if json.Unmarshal(chunk.Data, &cd) == nil {
+				for _, p := range cd.Points {
+					if p.Camp == 2 || p.Camp == 200 {
+						pts = append(pts, Point{X: p.X, Y: p.Y})
+					}
+				}
+			}
+		} else if chunk.Tag == 9 {
+			var cd struct {
+				Rules []struct {
+					Camp uint8 `json:"camp"`
+					PosX int16 `json:"posX"`
+					PosY int16 `json:"posY"`
+				} `json:"npcCreateRules"`
+			}
+			if json.Unmarshal(chunk.Data, &cd) == nil {
+				for _, r := range cd.Rules {
+					if (r.Camp == 0 || r.Camp == 2 || r.Camp == 200) && (r.PosX != 0 || r.PosY != 0) {
+						pts = append(pts, Point{X: r.PosX, Y: r.PosY})
+					}
+				}
+			}
+		}
+	}
+	return pts
+}
+
 // parseInt32 parses various JSON value types (string or number) to int32.
 func parseInt32(v interface{}) int32 {
 	switch val := v.(type) {
@@ -399,6 +694,7 @@ type WallRect struct {
 type MapWalls struct {
 	BulletWalls   []WallRect
 	MovementWalls []WallRect
+	Bounds        ArenaBounds
 }
 
 // LoadMapWalls loads wall rectangles from map.json and separates them into
@@ -408,11 +704,12 @@ func LoadMapWalls(staticDir string, mapID uint32) MapWalls {
 	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
 	data, err := os.ReadFile(mapPath)
 	if err != nil {
-		return MapWalls{}
+		return MapWalls{Bounds: ArenaBounds{Left: 36, Top: 36, Right: 2400, Bottom: 2400}}
 	}
 	var doc struct {
 		Header struct {
-			MapWidth int `json:"mapWidth"`
+			MapWidth  int `json:"mapWidth"`
+			MapHeight int `json:"mapHeight"`
 		} `json:"header"`
 		Chunks []struct {
 			Tag  int             `json:"tag"`
@@ -491,9 +788,17 @@ func LoadMapWalls(staticDir string, mapID uint32) MapWalls {
 	moveWalls = append(moveWalls, bulletWalls...)
 	moveWalls = append(moveWalls, movementOnly...)
 
-	log.Printf("[map_objects] loaded %d bullet walls + %d water walls = %d movement walls for map %d",
-		len(bulletWalls), len(movementOnly), len(moveWalls), mapID)
-	return MapWalls{BulletWalls: bulletWalls, MovementWalls: moveWalls}
+	bounds := ArenaBounds{Left: 36, Top: 36, Right: 2400, Bottom: 2400}
+	if doc.Header.MapWidth > 72 {
+		bounds.Right = int16(doc.Header.MapWidth - 36)
+	}
+	if doc.Header.MapHeight > 72 {
+		bounds.Bottom = int16(doc.Header.MapHeight - 36)
+	}
+
+	log.Printf("[map_objects] loaded %d bullet walls + %d water walls = %d movement walls for map %d (bounds=%+v)",
+		len(bulletWalls), len(movementOnly), len(moveWalls), mapID, bounds)
+	return MapWalls{BulletWalls: bulletWalls, MovementWalls: moveWalls, Bounds: bounds}
 }
 
 // NPCMovementWalls builds additional movement wall rects from alive NPC bounding boxes.

@@ -2,6 +2,7 @@ package game
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -18,9 +19,13 @@ type Guild struct {
 	ViceUUID      string
 	Notice        string
 	RecruitNotice string
+	Channel       string
 	Coin          int32
 	CreateTime    uint32
 	AutoJoin      bool
+	LevelLimit    uint8
+	LadderLimit   int32
+	SettingsFlag  uint32
 	Teams         []*GuildTeam
 	Members       map[string]*GuildMember // charUuid -> member
 	Applies       map[string]uint32       // charUuid -> charID
@@ -41,12 +46,26 @@ type GuildTeam struct {
 }
 
 type GuildMember struct {
-	TeamID     uint32
-	CharUUID   string
-	AcctID     uint32
-	JoinTime   uint32
-	Merit      int32
-	AllMerit   int32
+	TeamID        uint32
+	CharUUID      string
+	AcctID        uint32
+	JoinTime      uint32
+	TransferredAt uint32 // last transfer timestamp (for 24h cooldown)
+	JoinedDay     uint32 // day number when joined (for daily join limit)
+	Merit         int32
+	AllMerit      int32
+	LastGiftTime  uint32
+}
+
+type guildInviteKey struct {
+	targetUUID string
+	guildID    uint32
+	teamID     uint32
+}
+
+type guildInvite struct {
+	inviterUUID string
+	createdAt   uint32
 }
 
 // GuildManager manages guilds, teams, members, applies, and bonfire/boss state.
@@ -54,8 +73,9 @@ type GuildManager struct {
 	mu          sync.RWMutex
 	db          *sql.DB
 	guilds      map[uint32]*Guild
-	charGuild   map[string]uint32                // charUuid -> guildID
-	charSkills  map[string]*CharGuildSkillState  // charUuid -> learned & equipped guild skills
+	charGuild   map[string]uint32               // charUuid -> guildID
+	charSkills  map[string]*CharGuildSkillState // charUuid -> learned & equipped guild skills
+	invites     map[guildInviteKey]guildInvite  // pending guild/team invites
 	nextGuildID atomic.Uint32
 	nextTeamID  atomic.Uint32
 	bonfireCnt  uint32
@@ -64,17 +84,113 @@ type GuildManager struct {
 // CharGuildSkillState stores a character's learned guild skills and equipped skill slots.
 type CharGuildSkillState struct {
 	Learned map[uint32]uint32
-	Slots   [4]uint32
+	Slots   [9]uint32
 	Flag    uint32
 }
 
+// GuildUpgradeCost maps current guild level (1..8) to the guild coin cost for the next level.
+var GuildUpgradeCost = map[uint32]int32{
+	1: 42000,
+	2: 126000,
+	3: 378000,
+	4: 1134000,
+	5: 1800000,
+	6: 2920000,
+	7: 4680000,
+	8: 8761500,
+}
+
+var validUnlockSkillSlots = [5]uint32{1, 5, 6, 7, 8}
+
+func skillTierScaledCost(skillID, level uint32, lowBase, midBase, highBase, mult int32) int32 {
+	base := highBase
+	switch {
+	case skillID%10 <= 2:
+		base = lowBase
+	case skillID%10 <= 5:
+		base = midBase
+	}
+	cost := base
+	for i := uint32(1); i < level; i++ {
+		cost = cost*mult + base/2
+	}
+	return cost
+}
+
+// GuildSkillResearchCost returns the guild coin cost to research skillID to the given target level.
+func GuildSkillResearchCost(skillID, level uint32) int32 {
+	return skillTierScaledCost(skillID, level, 1300, 3800, 9700, 3)
+}
+
+// GuildSkillMeritCost returns the personal merit cost to learn skillID to the given target level.
+func GuildSkillMeritCost(skillID, level uint32) int32 {
+	return skillTierScaledCost(skillID, level, 500, 1300, 2000, 2)
+}
+
+func isGuildOfficer(g *Guild, charUUID string) bool {
+	return g != nil && (g.LeaderUUID == charUUID || g.ViceUUID == charUUID)
+}
+
+func (m *GuildManager) memberLocked(charUUID string) (*Guild, *GuildMember) {
+	gid, ok := m.charGuild[charUUID]
+	if !ok {
+		return nil, nil
+	}
+	g := m.guilds[gid]
+	if g == nil {
+		return nil, nil
+	}
+	return g, g.Members[charUUID]
+}
+
+func (m *GuildManager) deductMemberMeritLocked(mem *GuildMember, charUUID string, cost int32) bool {
+	if mem == nil || mem.Merit < cost {
+		return false
+	}
+	if cost > 0 {
+		mem.Merit -= cost
+		if m.db != nil {
+			_, _ = m.db.Exec(`UPDATE guild_members SET merit = $1 WHERE char_uuid = $2`, mem.Merit, charUUID)
+		}
+	}
+	return true
+}
+
 var globalGuildManager = NewGuildManager()
+
+const guildDaySeconds uint32 = 86400
+
+func dayNumber(ts uint32) uint32 {
+	return ts / guildDaySeconds
+}
+
+func (m *GuildManager) addMemberLocked(g *Guild, teamID, acctID uint32, charUUID string, merit, allMerit int32, now uint32) *GuildMember {
+	mem := &GuildMember{
+		TeamID:    teamID,
+		CharUUID:  charUUID,
+		AcctID:    acctID,
+		JoinTime:  now,
+		JoinedDay: dayNumber(now),
+		Merit:     merit,
+		AllMerit:  allMerit,
+	}
+	g.Members[charUUID] = mem
+	m.charGuild[charUUID] = g.ID
+	if m.db != nil {
+		_, _ = m.db.Exec(
+			`INSERT INTO guild_members (char_uuid, guild_id, team_id, acct_id, join_time, joined_day, merit, all_merit) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+			charUUID, g.ID, teamID, acctID, int64(now), int64(mem.JoinedDay), merit, allMerit,
+		)
+	}
+	return mem
+}
 
 func NewGuildManager() *GuildManager {
 	m := &GuildManager{
 		guilds:     make(map[uint32]*Guild),
 		charGuild:  make(map[string]uint32),
 		charSkills: make(map[string]*CharGuildSkillState),
+		invites:    make(map[guildInviteKey]guildInvite),
 	}
 	m.nextGuildID.Store(100)
 	m.nextTeamID.Store(1000)
@@ -101,6 +217,7 @@ func (m *GuildManager) SetDB(db *sql.DB) {
 			vice_uuid TEXT NOT NULL DEFAULT '',
 			notice TEXT NOT NULL DEFAULT '',
 			recruit_notice TEXT NOT NULL DEFAULT '',
+			channel TEXT NOT NULL DEFAULT '',
 			coin INT NOT NULL DEFAULT 0,
 			create_time BIGINT NOT NULL
 		)`,
@@ -124,15 +241,40 @@ func (m *GuildManager) SetDB(db *sql.DB) {
 		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS leader_uuid TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS vice_uuid TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS recruit_notice TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS create_time BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS auto_join BOOLEAN NOT NULL DEFAULT FALSE`,
-		`ALTER TABLE guilds ALTER COLUMN leader_char_id DROP NOT NULL`,
+		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS level_limit INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS ladder_limit INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS settings_flag INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE guilds ADD COLUMN IF NOT EXISTS guild_skills TEXT NOT NULL DEFAULT '{}'`,
+		`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'guilds' AND column_name = 'leader_char_id' AND is_nullable = 'NO') THEN ALTER TABLE guilds ALTER COLUMN leader_char_id DROP NOT NULL; END IF; END $$`,
+		`ALTER TABLE guild_teams ADD COLUMN IF NOT EXISTS coin INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE guild_teams ADD COLUMN IF NOT EXISTS glory INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE guild_teams ADD COLUMN IF NOT EXISTS pve_open BOOLEAN NOT NULL DEFAULT FALSE`,
 		`ALTER TABLE guild_members ADD COLUMN IF NOT EXISTS char_uuid TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE guild_members ALTER COLUMN char_id DROP NOT NULL`,
+		`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'guild_members' AND column_name = 'char_id' AND is_nullable = 'NO') AND NOT EXISTS (SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema WHERE tc.table_name = 'guild_members' AND tc.constraint_type = 'PRIMARY KEY' AND kcu.column_name = 'char_id') THEN ALTER TABLE guild_members ALTER COLUMN char_id DROP NOT NULL; END IF; END $$`,
 		`ALTER TABLE guild_members ADD COLUMN IF NOT EXISTS team_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE guild_members ADD COLUMN IF NOT EXISTS acct_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE guild_members ADD COLUMN IF NOT EXISTS join_time BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE guild_members ADD COLUMN IF NOT EXISTS transferred_at BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE guild_members ADD COLUMN IF NOT EXISTS joined_day BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE guild_members ADD COLUMN IF NOT EXISTS all_merit INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE guild_members ADD COLUMN IF NOT EXISTS last_gift_time BIGINT NOT NULL DEFAULT 0`,
+		`CREATE TABLE IF NOT EXISTS guild_invites (
+			target_uuid TEXT NOT NULL,
+			guild_id INT NOT NULL,
+			team_id INT NOT NULL,
+			inviter_uuid TEXT NOT NULL,
+			created_at INT NOT NULL DEFAULT 0,
+			PRIMARY KEY (target_uuid, guild_id, team_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS char_guild_skills (
+			char_uuid TEXT PRIMARY KEY,
+			learned_json TEXT NOT NULL DEFAULT '{}',
+			slots_json TEXT NOT NULL DEFAULT '[0,0,0,0,0,0,0,0,0]',
+			flag INT NOT NULL DEFAULT 16
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -146,8 +288,11 @@ func (m *GuildManager) loadFromDBLocked() {
 	if m.db == nil {
 		return
 	}
+	if m.invites == nil {
+		m.invites = make(map[guildInviteKey]guildInvite)
+	}
 	var maxG, maxT uint32 = 100, 1000
-	if rows, err := m.db.Query(`SELECT guild_id, name, level, leader_uuid, vice_uuid, notice, recruit_notice, coin, create_time FROM guilds`); err == nil {
+	if rows, err := m.db.Query(`SELECT guild_id, name, level, leader_uuid, vice_uuid, notice, recruit_notice, channel, coin, create_time, auto_join, level_limit, ladder_limit, settings_flag, guild_skills FROM guilds`); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			g := &Guild{
@@ -156,8 +301,15 @@ func (m *GuildManager) loadFromDBLocked() {
 				Skills:  make(map[uint32]uint32),
 			}
 			var ct int64
-			if rows.Scan(&g.ID, &g.Name, &g.Level, &g.LeaderUUID, &g.ViceUUID, &g.Notice, &g.RecruitNotice, &g.Coin, &ct) == nil {
+			var lvlLim int32
+			var skillsJSON string
+			if rows.Scan(&g.ID, &g.Name, &g.Level, &g.LeaderUUID, &g.ViceUUID, &g.Notice, &g.RecruitNotice, &g.Channel, &g.Coin, &ct, &g.AutoJoin, &lvlLim, &g.LadderLimit, &g.SettingsFlag, &skillsJSON) == nil {
 				g.CreateTime = uint32(ct)
+				g.LevelLimit = uint8(lvlLim)
+				_ = json.Unmarshal([]byte(skillsJSON), &g.Skills)
+				if g.Skills == nil {
+					g.Skills = make(map[uint32]uint32)
+				}
 				m.guilds[g.ID] = g
 				if g.ID >= maxG {
 					maxG = g.ID + 1
@@ -165,12 +317,12 @@ func (m *GuildManager) loadFromDBLocked() {
 			}
 		}
 	}
-	if rows, err := m.db.Query(`SELECT team_id, guild_id, name, leader_uuid, level, create_time FROM guild_teams`); err == nil {
+	if rows, err := m.db.Query(`SELECT team_id, guild_id, name, leader_uuid, level, create_time, coin, glory, pve_open FROM guild_teams`); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			t := &GuildTeam{}
 			var ct int64
-			if rows.Scan(&t.ID, &t.GuildID, &t.Name, &t.LeaderUUID, &t.Level, &ct) == nil {
+			if rows.Scan(&t.ID, &t.GuildID, &t.Name, &t.LeaderUUID, &t.Level, &ct, &t.Coin, &t.Glory, &t.PveOpen) == nil {
 				t.CreateTime = uint32(ct)
 				if g, ok := m.guilds[t.GuildID]; ok {
 					g.Teams = append(g.Teams, t)
@@ -181,18 +333,56 @@ func (m *GuildManager) loadFromDBLocked() {
 			}
 		}
 	}
-	if rows, err := m.db.Query(`SELECT char_uuid, guild_id, team_id, acct_id, join_time, merit, all_merit FROM guild_members`); err == nil {
+	if rows, err := m.db.Query(`SELECT char_uuid, guild_id, team_id, acct_id, join_time, transferred_at, joined_day, merit, all_merit, last_gift_time FROM guild_members`); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			mem := &GuildMember{}
 			var gid uint32
-			var jt int64
-			if rows.Scan(&mem.CharUUID, &gid, &mem.TeamID, &mem.AcctID, &jt, &mem.Merit, &mem.AllMerit) == nil {
+			var jt, ta, jd, lgt int64
+			if rows.Scan(&mem.CharUUID, &gid, &mem.TeamID, &mem.AcctID, &jt, &ta, &jd, &mem.Merit, &mem.AllMerit, &lgt) == nil {
 				mem.JoinTime = uint32(jt)
+				mem.TransferredAt = uint32(ta)
+				mem.JoinedDay = uint32(jd)
+				mem.LastGiftTime = uint32(lgt)
 				if g, ok := m.guilds[gid]; ok {
 					g.Members[mem.CharUUID] = mem
 					m.charGuild[mem.CharUUID] = gid
 				}
+			}
+		}
+	}
+	if rows, err := m.db.Query(`SELECT target_uuid, guild_id, team_id, inviter_uuid, created_at FROM guild_invites`); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var k guildInviteKey
+			var v guildInvite
+			var gid, tid, ca int64
+			if rows.Scan(&k.targetUUID, &gid, &tid, &v.inviterUUID, &ca) == nil {
+				k.guildID = uint32(gid)
+				k.teamID = uint32(tid)
+				v.createdAt = uint32(ca)
+				m.invites[k] = v
+			}
+		}
+	}
+	if rows, err := m.db.Query(`SELECT char_uuid, learned_json, slots_json, flag FROM char_guild_skills`); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var charUUID, learnedJSON, slotsJSON string
+			var flag uint32
+			if rows.Scan(&charUUID, &learnedJSON, &slotsJSON, &flag) == nil {
+				st := &CharGuildSkillState{
+					Learned: make(map[uint32]uint32),
+					Flag:    flag,
+				}
+				_ = json.Unmarshal([]byte(learnedJSON), &st.Learned)
+				var slots []uint32
+				if json.Unmarshal([]byte(slotsJSON), &slots) == nil {
+					for i := 0; i < len(slots) && i < len(st.Slots); i++ {
+						st.Slots[i] = slots[i]
+					}
+				}
+				m.charSkills[charUUID] = st
 			}
 		}
 	}
@@ -359,27 +549,22 @@ func (m *GuildManager) CreateGuild(c *Character, guildName, teamName string) (*G
 	team := &GuildTeam{
 		ID: tid, GuildID: gid, Name: teamName, LeaderUUID: c.CharUuid, Level: 1, CreateTime: now,
 	}
-	mem := &GuildMember{
-		TeamID: tid, CharUUID: c.CharUuid, AcctID: c.CharID, JoinTime: now,
-	}
 	g := &Guild{
 		ID: gid, Name: guildName, Level: 1, LeaderUUID: c.CharUuid,
-		Notice: "Chào mừng đến với " + guildName + "!", CreateTime: now,
+		Notice: "Chào mừng đến với " + guildName + "!", Coin: 1000, CreateTime: now,
 		Teams:   []*GuildTeam{team},
-		Members: map[string]*GuildMember{c.CharUuid: mem},
+		Members: make(map[string]*GuildMember),
 		Applies: make(map[string]uint32),
 		Skills:  make(map[uint32]uint32),
 	}
 	m.guilds[gid] = g
-	m.charGuild[c.CharUuid] = gid
 	if m.db != nil {
-		_, _ = m.db.Exec(`INSERT INTO guilds (guild_id, name, level, leader_char_id, leader_uuid, notice, create_time) VALUES ($1,$2,1,$3,$4,$5,$6)`,
-			gid, guildName, c.CharID, c.CharUuid, g.Notice, now)
+		_, _ = m.db.Exec(`INSERT INTO guilds (guild_id, name, level, leader_char_id, leader_uuid, notice, coin, create_time) VALUES ($1,$2,1,$3,$4,$5,$6,$7)`,
+			gid, guildName, c.CharID, c.CharUuid, g.Notice, g.Coin, now)
 		_, _ = m.db.Exec(`INSERT INTO guild_teams (team_id, guild_id, name, leader_uuid, level, create_time) VALUES ($1,$2,$3,$4,1,$5)`,
 			tid, gid, teamName, c.CharUuid, now)
-		_, _ = m.db.Exec(`INSERT INTO guild_members (char_uuid, guild_id, team_id, acct_id, join_time) VALUES ($1,$2,$3,$4,$5)`,
-			c.CharUuid, gid, tid, c.CharID, now)
 	}
+	m.addMemberLocked(g, tid, c.CharID, c.CharUuid, 2000, 2000, now)
 	return g, nil
 }
 
@@ -395,6 +580,30 @@ func (m *GuildManager) CreateTeam(charUUID, teamName string) (*Guild, *GuildTeam
 		return nil, nil, fmt.Errorf("not in guild")
 	}
 	g := m.guilds[gid]
+	if g == nil {
+		return nil, nil, fmt.Errorf("guild not found")
+	}
+	allowed := isGuildOfficer(g, charUUID)
+	if !allowed {
+		for _, t := range g.Teams {
+			if t.LeaderUUID == charUUID {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed {
+		return nil, nil, fmt.Errorf("insufficient permission")
+	}
+	maxTeams := 2 + g.Level
+	if uint32(len(g.Teams)) >= maxTeams {
+		return nil, nil, fmt.Errorf("team limit reached")
+	}
+	const createTeamCost int32 = 1000
+	if g.Coin < createTeamCost {
+		return nil, nil, fmt.Errorf("insufficient guild coin")
+	}
+	g.Coin -= createTeamCost
 	tid := m.nextTeamID.Add(1)
 	now := uint32(time.Now().Unix())
 	team := &GuildTeam{
@@ -408,6 +617,7 @@ func (m *GuildManager) CreateTeam(charUUID, teamName string) (*Guild, *GuildTeam
 		}
 	}
 	if m.db != nil {
+		_, _ = m.db.Exec(`UPDATE guilds SET coin = $1 WHERE guild_id = $2`, g.Coin, gid)
 		_, _ = m.db.Exec(`INSERT INTO guild_teams (team_id, guild_id, name, leader_uuid, level, create_time) VALUES ($1,$2,$3,$4,1,$5)`,
 			tid, gid, teamName, charUUID, now)
 	}
@@ -437,15 +647,7 @@ func (m *GuildManager) JoinOrApply(c *Character, guildID uint32, fast bool) (*Gu
 		if len(g.Teams) > 0 {
 			tid = g.Teams[0].ID
 		}
-		now := uint32(time.Now().Unix())
-		g.Members[c.CharUuid] = &GuildMember{
-			TeamID: tid, CharUUID: c.CharUuid, AcctID: c.CharID, JoinTime: now,
-		}
-		m.charGuild[c.CharUuid] = g.ID
-		if m.db != nil {
-			_, _ = m.db.Exec(`INSERT INTO guild_members (char_uuid, guild_id, team_id, acct_id, join_time) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-				c.CharUuid, g.ID, tid, c.CharID, now)
-		}
+		m.addMemberLocked(g, tid, c.CharID, c.CharUuid, 0, 0, uint32(time.Now().Unix()))
 		return g, true
 	}
 	g.Applies[c.CharUuid] = c.CharID
@@ -468,14 +670,7 @@ func (m *GuildManager) ApproveApply(leaderUUID, targetUUID string, teamID uint32
 	if teamID == 0 && len(g.Teams) > 0 {
 		teamID = g.Teams[0].ID
 	}
-	now := uint32(time.Now().Unix())
-	mem := &GuildMember{TeamID: teamID, CharUUID: targetUUID, AcctID: targetID, JoinTime: now}
-	g.Members[targetUUID] = mem
-	m.charGuild[targetUUID] = gid
-	if m.db != nil {
-		_, _ = m.db.Exec(`INSERT INTO guild_members (char_uuid, guild_id, team_id, acct_id, join_time) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-			targetUUID, gid, teamID, targetID, now)
-	}
+	mem := m.addMemberLocked(g, teamID, targetID, targetUUID, 0, 0, uint32(time.Now().Unix()))
 	return g, mem
 }
 
@@ -501,7 +696,13 @@ func (m *GuildManager) LeaveOrKick(targetUUID string) uint32 {
 		if len(g.Members) == 0 {
 			// Disband empty guild
 			delete(m.guilds, gid)
+			for k := range m.invites {
+				if k.guildID == gid {
+					delete(m.invites, k)
+				}
+			}
 			if m.db != nil {
+				_, _ = m.db.Exec(`DELETE FROM guild_invites WHERE guild_id = $1`, gid)
 				_, _ = m.db.Exec(`DELETE FROM guild_members WHERE guild_id = $1`, gid)
 				_, _ = m.db.Exec(`DELETE FROM guild_teams WHERE guild_id = $1`, gid)
 				_, _ = m.db.Exec(`DELETE FROM guilds WHERE guild_id = $1`, gid)
@@ -532,7 +733,10 @@ func (m *GuildManager) LeaveOrKick(targetUUID string) uint32 {
 	return gid
 }
 
-func (m *GuildManager) SetNotice(charUUID, notice string) *Guild {
+func (m *GuildManager) setGuildTextField(charUUID, text, query string, assign func(*Guild, string)) *Guild {
+	if len(text) > 1000 {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	gid, ok := m.charGuild[charUUID]
@@ -540,11 +744,27 @@ func (m *GuildManager) SetNotice(charUUID, notice string) *Guild {
 		return nil
 	}
 	g := m.guilds[gid]
-	g.Notice = notice
+	if !isGuildOfficer(g, charUUID) {
+		return nil
+	}
+	assign(g, text)
 	if m.db != nil {
-		_, _ = m.db.Exec(`UPDATE guilds SET notice = $1 WHERE guild_id = $2`, notice, gid)
+		_, _ = m.db.Exec(query, text, gid)
 	}
 	return g
+}
+
+func (m *GuildManager) SetNotice(charUUID, notice string) *Guild {
+	return m.setGuildTextField(charUUID, notice, `UPDATE guilds SET notice = $1 WHERE guild_id = $2`, func(g *Guild, s string) {
+		g.Notice = s
+	})
+}
+
+// SetAnnouncement updates the guild channel announcement text (Leader or Vice only, max 1000 bytes).
+func (m *GuildManager) SetAnnouncement(charUUID, text string) *Guild {
+	return m.setGuildTextField(charUUID, text, `UPDATE guilds SET channel = $1 WHERE guild_id = $2`, func(g *Guild, s string) {
+		g.Channel = s
+	})
 }
 
 func (m *GuildManager) UpgradeGuild(charUUID string) *Guild {
@@ -555,9 +775,17 @@ func (m *GuildManager) UpgradeGuild(charUUID string) *Guild {
 		return nil
 	}
 	g := m.guilds[gid]
+	if !isGuildOfficer(g, charUUID) || g.Level >= 9 {
+		return nil
+	}
+	cost, ok := GuildUpgradeCost[g.Level]
+	if !ok || g.Coin < cost {
+		return nil
+	}
+	g.Coin -= cost
 	g.Level++
 	if m.db != nil {
-		_, _ = m.db.Exec(`UPDATE guilds SET level = $1 WHERE guild_id = $2`, g.Level, gid)
+		_, _ = m.db.Exec(`UPDATE guilds SET level = $1, coin = $2 WHERE guild_id = $3`, g.Level, g.Coin, gid)
 	}
 	return g
 }
@@ -611,50 +839,121 @@ func (m *GuildManager) JoinGuildByInvite(c *Character, guildID, teamID uint32) (
 	if teamID == 0 && len(g.Teams) > 0 {
 		teamID = g.Teams[0].ID
 	}
-	now := uint32(time.Now().Unix())
-	mem := &GuildMember{
-		TeamID: teamID, CharUUID: c.CharUuid, AcctID: c.CharID, JoinTime: now,
-	}
-	g.Members[c.CharUuid] = mem
-	m.charGuild[c.CharUuid] = guildID
+	mem := m.addMemberLocked(g, teamID, c.CharID, c.CharUuid, 0, 0, uint32(time.Now().Unix()))
 	delete(g.Applies, c.CharUuid)
-	if m.db != nil {
-		_, _ = m.db.Exec(`INSERT INTO guild_members (char_uuid, guild_id, team_id, acct_id, join_time) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-			c.CharUuid, guildID, teamID, c.CharID, now)
-	}
 	return g, mem
 }
 
-// MoveMember moves a member to destTeamID (and optionally swaps with destUUID).
-func (m *GuildManager) MoveMember(actorUUID, origUUID string, destTeamID uint32, destUUID string) *Guild {
+// CreateInvite persists a guild or team invite for targetUUID.
+func (m *GuildManager) CreateInvite(targetUUID string, guildID, teamID uint32, inviterUUID string) {
+	if targetUUID == "" || guildID == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.invites == nil {
+		m.invites = make(map[guildInviteKey]guildInvite)
+	}
+	now := uint32(time.Now().Unix())
+	m.invites[guildInviteKey{targetUUID: targetUUID, guildID: guildID, teamID: teamID}] = guildInvite{
+		inviterUUID: inviterUUID,
+		createdAt:   now,
+	}
+	if m.db != nil {
+		_, _ = m.db.Exec(
+			`INSERT INTO guild_invites (target_uuid, guild_id, team_id, inviter_uuid, created_at)
+			 VALUES ($1, $2, $3, $4, $5)
+			 ON CONFLICT (target_uuid, guild_id, team_id) DO UPDATE
+			 SET inviter_uuid = EXCLUDED.inviter_uuid, created_at = EXCLUDED.created_at`,
+			targetUUID, int64(guildID), int64(teamID), inviterUUID, int64(now),
+		)
+	}
+}
+
+// ConsumeInvite checks and removes a pending guild or team invite, returning whether one existed.
+func (m *GuildManager) ConsumeInvite(targetUUID string, guildID, teamID uint32) bool {
+	if targetUUID == "" || guildID == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := guildInviteKey{targetUUID: targetUUID, guildID: guildID, teamID: teamID}
+	if _, ok := m.invites[key]; !ok {
+		return false
+	}
+	delete(m.invites, key)
+	if m.db != nil {
+		_, _ = m.db.Exec(
+			`DELETE FROM guild_invites WHERE target_uuid = $1 AND guild_id = $2 AND team_id = $3`,
+			targetUUID, int64(guildID), int64(teamID),
+		)
+	}
+	return true
+}
+
+// MoveMember moves origUUID to destTeamID (and optionally swaps with destUUID),
+// enforcing the 24h transfer cooldown and halving current merit.
+func (m *GuildManager) MoveMember(actorUUID, origUUID string, destTeamID uint32, destUUID string) (*Guild, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	gid, ok := m.charGuild[actorUUID]
 	if !ok {
-		return nil
+		return nil, fmt.Errorf("bạn chưa tham gia quân đoàn")
 	}
 	g := m.guilds[gid]
 	if g == nil {
-		return nil
+		return nil, fmt.Errorf("không tìm thấy quân đoàn")
 	}
 	origMem := g.Members[origUUID]
 	if origMem == nil {
-		return nil
+		return nil, fmt.Errorf("không tìm thấy thành viên cần chuyển")
+	}
+	if (actorUUID != origUUID || destUUID != "") && !isGuildOfficer(g, actorUUID) {
+		return nil, fmt.Errorf("không có quyền chuyển thành viên")
+	}
+	destValid := false
+	for _, t := range g.Teams {
+		if t.ID == destTeamID {
+			destValid = true
+			break
+		}
+	}
+	if !destValid || destTeamID == origMem.TeamID {
+		return nil, fmt.Errorf("tiểu đội đích không hợp lệ")
+	}
+	var destMem *GuildMember
+	if destUUID != "" {
+		destMem = g.Members[destUUID]
+		if destMem == nil || destMem == origMem || destMem.TeamID != destTeamID {
+			return nil, fmt.Errorf("thành viên hoán đổi không hợp lệ")
+		}
+	}
+	now := uint32(time.Now().Unix())
+	moving := []*GuildMember{origMem}
+	if destMem != nil {
+		moving = append(moving, destMem)
+	}
+	for _, mem := range moving {
+		if mem.TransferredAt > 0 && (now < mem.TransferredAt || now-mem.TransferredAt < guildDaySeconds) {
+			return nil, fmt.Errorf("chưa đủ 24 giờ kể từ lần chuyển tiểu đội trước")
+		}
 	}
 	origTeamID := origMem.TeamID
 	origMem.TeamID = destTeamID
-	if m.db != nil {
-		_, _ = m.db.Exec(`UPDATE guild_members SET team_id = $1 WHERE char_uuid = $2`, destTeamID, origUUID)
+	if destMem != nil {
+		destMem.TeamID = origTeamID
 	}
-	if destUUID != "" {
-		if destMem := g.Members[destUUID]; destMem != nil {
-			destMem.TeamID = origTeamID
-			if m.db != nil {
-				_, _ = m.db.Exec(`UPDATE guild_members SET team_id = $1 WHERE char_uuid = $2`, origTeamID, destUUID)
-			}
+	for _, mem := range moving {
+		mem.Merit = mem.Merit / 2
+		mem.TransferredAt = now
+		if m.db != nil {
+			_, _ = m.db.Exec(
+				`UPDATE guild_members SET team_id = $1, merit = $2, transferred_at = $3 WHERE char_uuid = $4`,
+				mem.TeamID, mem.Merit, int64(mem.TransferredAt), mem.CharUUID,
+			)
 		}
 	}
-	return g
+	return g, nil
 }
 
 // ChangePost updates guild leader/vice/team-captain post for targetUUID.
@@ -673,14 +972,14 @@ func (m *GuildManager) ChangePost(actorUUID, targetUUID string, post int32, team
 		return nil
 	}
 	switch post {
-	case 1: // Guild Leader transfer
+	case 10, 1: // Guild Leader transfer
 		g.LeaderUUID = targetUUID
 		if g.ViceUUID == targetUUID {
 			g.ViceUUID = ""
 		}
-	case 2: // Vice Leader
+	case 9, 2: // Vice Leader
 		g.ViceUUID = targetUUID
-	case 3: // Team Captain
+	case 5, 3: // Team Captain
 		for _, t := range g.Teams {
 			if t.ID == teamID {
 				t.LeaderUUID = targetUUID
@@ -747,11 +1046,104 @@ func (m *GuildManager) SetTeamPveFlag(actorUUID string, open bool) *Guild {
 	}
 	for _, t := range g.Teams {
 		if t.ID == mem.TeamID {
+			if open && !t.PveOpen {
+				// Deduct daily Team PvE open fee from team coin if available (KEEP[lv][1] from guild_team_atlas.gd)
+				lv := int(t.Level)
+				if lv < 1 {
+					lv = 1
+				} else if lv > 9 {
+					lv = 9
+				}
+				fee := int32(1000 + (lv-1)*125)
+				if t.Coin < fee {
+					return nil
+				}
+				t.Coin -= fee
+			}
 			t.PveOpen = open
+			if m.db != nil {
+				_, _ = m.db.Exec(`UPDATE guild_teams SET coin = $1, pve_open = $2 WHERE team_id = $3`, t.Coin, t.PveOpen, t.ID)
+			}
 			break
 		}
 	}
 	return g
+}
+
+// AddTeamGlory adds glory (Uy Vọng Team) to the character's team and persists to DB.
+
+// DisbandTeam lets an officer dissolve an empty team. Returns nil if the team is non-empty, is the last team, or the actor has no officer rank.
+func (m *GuildManager) DisbandTeam(actorUUID string, teamID uint32) *Guild {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gid, ok := m.charGuild[actorUUID]
+	if !ok {
+		return nil
+	}
+	g := m.guilds[gid]
+	if g == nil {
+		return nil
+	}
+	// Only leader or vice can disband
+	if actorUUID != g.LeaderUUID && actorUUID != g.ViceUUID {
+		return nil
+	}
+	// Must have more than 1 team
+	if len(g.Teams) <= 1 {
+		return nil
+	}
+	// Check the team exists and is empty
+	found := -1
+	for i, t := range g.Teams {
+		if t.ID == teamID {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		return nil
+	}
+	// Ensure no members in this team
+	for _, mem := range g.Members {
+		if mem.TeamID == teamID {
+			return nil // team has members, cannot disband
+		}
+	}
+	g.Teams = append(g.Teams[:found], g.Teams[found+1:]...)
+	if m.db != nil {
+		_, _ = m.db.Exec(`DELETE FROM guild_teams WHERE team_id = $1`, teamID)
+	}
+	return g
+}
+
+func (m *GuildManager) AddTeamGlory(charUUID string, addGlory int32) *Guild {
+	if addGlory <= 0 || charUUID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gid, ok := m.charGuild[charUUID]
+	if !ok {
+		return nil
+	}
+	g := m.guilds[gid]
+	if g == nil {
+		return nil
+	}
+	mem := g.Members[charUUID]
+	if mem == nil {
+		return nil
+	}
+	for _, t := range g.Teams {
+		if t.ID == mem.TeamID {
+			t.Glory += addGlory
+			if m.db != nil {
+				_, _ = m.db.Exec(`UPDATE guild_teams SET glory = $1 WHERE team_id = $2`, t.Glory, t.ID)
+			}
+			return g
+		}
+	}
+	return nil
 }
 
 func (m *GuildManager) ensureCharSkillsLocked(charUUID string) *CharGuildSkillState {
@@ -762,7 +1154,7 @@ func (m *GuildManager) ensureCharSkillsLocked(charUUID string) *CharGuildSkillSt
 	if !ok {
 		st = &CharGuildSkillState{
 			Learned: make(map[uint32]uint32),
-			Flag:    1, // slot 0 unlocked by default
+			Flag:    1 << 4, // slot 4 (active skill) unlocked by default
 		}
 		m.charSkills[charUUID] = st
 	}
@@ -792,29 +1184,45 @@ func (m *GuildManager) LearnCharSkill(charUUID string, skillID uint32) CharGuild
 	st := m.ensureCharSkillsLocked(charUUID)
 	if skillID > 0 {
 		st.Learned[skillID]++
+		m.saveCharSkillsLocked(charUUID, st)
 	}
 	return m.copySkillStateLocked(st)
 }
 
-// UnlockCharSkillSlot unlocks a skill slot (0..3) in Flag.
+// UnlockCharSkillSlot unlocks a valid guild skill slot (1, 5, 6, 7, 8) in Flag after deducting member merit.
 func (m *GuildManager) UnlockCharSkillSlot(charUUID string, slot uint32) CharGuildSkillState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := m.ensureCharSkillsLocked(charUUID)
-	if slot < 4 {
-		st.Flag |= (1 << slot)
+	slotIdx := -1
+	for i, s := range validUnlockSkillSlots {
+		if s == slot {
+			slotIdx = i
+			break
+		}
 	}
+	if slotIdx < 0 || (st.Flag&(1<<slot)) != 0 {
+		return m.copySkillStateLocked(st)
+	}
+	_, mem := m.memberLocked(charUUID)
+	cost := int32(750 * slotIdx * slotIdx)
+	if !m.deductMemberMeritLocked(mem, charUUID, cost) {
+		return m.copySkillStateLocked(st)
+	}
+	st.Flag |= (1 << slot)
+	m.saveCharSkillsLocked(charUUID, st)
 	return m.copySkillStateLocked(st)
 }
 
-// SetCharSkillSlot equips skillID into slot (0..3).
+// SetCharSkillSlot equips skillID into slot (0..8).
 func (m *GuildManager) SetCharSkillSlot(charUUID string, slot, skillID uint32) CharGuildSkillState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := m.ensureCharSkillsLocked(charUUID)
-	if slot < 4 {
+	if slot < 9 {
 		st.Flag |= (1 << slot)
 		st.Slots[slot] = skillID
+		m.saveCharSkillsLocked(charUUID, st)
 	}
 	return m.copySkillStateLocked(st)
 }
@@ -855,4 +1263,251 @@ func (m *GuildManager) RenameTeam(actorUUID string, teamID uint32, newName strin
 		}
 	}
 	return nil
+}
+
+func (m *GuildManager) saveCharSkillsLocked(charUUID string, st *CharGuildSkillState) {
+	if m.db == nil || st == nil {
+		return
+	}
+	learnedJSON, _ := json.Marshal(st.Learned)
+	slotsJSON, _ := json.Marshal(st.Slots)
+	_, _ = m.db.Exec(
+		`INSERT INTO char_guild_skills (char_uuid, learned_json, slots_json, flag)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (char_uuid) DO UPDATE SET learned_json = EXCLUDED.learned_json, slots_json = EXCLUDED.slots_json, flag = EXCLUDED.flag`,
+		charUUID, string(learnedJSON), string(slotsJSON), st.Flag,
+	)
+}
+
+func (m *GuildManager) saveGuildSkillsLocked(g *Guild) {
+	if m.db == nil || g == nil {
+		return
+	}
+	skillsJSON, _ := json.Marshal(g.Skills)
+	_, _ = m.db.Exec(`UPDATE guilds SET coin = $1, guild_skills = $2 WHERE guild_id = $3`, g.Coin, string(skillsJSON), g.ID)
+}
+
+// FindByID returns a guild by ID, or nil if not found.
+func (m *GuildManager) FindByID(guildID uint32) *Guild {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.guilds[guildID]
+}
+
+// GetTeamByID returns the guild and team matching teamID, or (nil, nil).
+func (m *GuildManager) GetTeamByID(teamID uint32) (*Guild, *GuildTeam) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, g := range m.guilds {
+		for _, t := range g.Teams {
+			if t.ID == teamID {
+				return g, t
+			}
+		}
+	}
+	return nil, nil
+}
+
+// SetRecruitNotice updates the guild's recruitment notice (Leader or Vice only).
+func (m *GuildManager) SetRecruitNotice(charUUID, text string) *Guild {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gid, ok := m.charGuild[charUUID]
+	if !ok {
+		return nil
+	}
+	g := m.guilds[gid]
+	if g == nil || (g.LeaderUUID != charUUID && g.ViceUUID != charUUID) {
+		return nil
+	}
+	g.RecruitNotice = strings.TrimSpace(text)
+	if m.db != nil {
+		_, _ = m.db.Exec(`UPDATE guilds SET recruit_notice = $1 WHERE guild_id = $2`, g.RecruitNotice, g.ID)
+	}
+	return g
+}
+
+// SetGuildOp updates guild settings (1=bitmask, 2=level limit, 3=ladder limit).
+func (m *GuildManager) SetGuildOp(charUUID string, opType, param int32) *Guild {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gid, ok := m.charGuild[charUUID]
+	if !ok {
+		return nil
+	}
+	g := m.guilds[gid]
+	if g == nil || (g.LeaderUUID != charUUID && g.ViceUUID != charUUID) {
+		return nil
+	}
+	switch opType {
+	case 1:
+		g.SettingsFlag = uint32(param)
+		g.AutoJoin = (param & 1) != 0
+	case 2:
+		if param < 0 {
+			param = 0
+		} else if param > 255 {
+			param = 255
+		}
+		g.LevelLimit = uint8(param)
+	case 3:
+		g.LadderLimit = param
+	default:
+		return nil
+	}
+	if m.db != nil {
+		_, _ = m.db.Exec(
+			`UPDATE guilds SET auto_join = $1, level_limit = $2, ladder_limit = $3, settings_flag = $4 WHERE guild_id = $5`,
+			g.AutoJoin, int32(g.LevelLimit), g.LadderLimit, int32(g.SettingsFlag), g.ID,
+		)
+	}
+	return g
+}
+
+// ResearchGuildSkill upgrades a corps-level guild skill (Leader/Vice), deducting guild coin.
+func (m *GuildManager) ResearchGuildSkill(charUUID string, skillID uint32) (*Guild, uint32, bool) {
+	if skillID == 0 {
+		return nil, 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gid, ok := m.charGuild[charUUID]
+	if !ok {
+		return nil, 0, false
+	}
+	g := m.guilds[gid]
+	if !isGuildOfficer(g, charUUID) {
+		return nil, 0, false
+	}
+	curLv := g.Skills[skillID]
+	if curLv >= 9 {
+		return nil, curLv, false
+	}
+	cost := GuildSkillResearchCost(skillID, curLv+1)
+	if g.Coin < cost {
+		return nil, curLv, false
+	}
+	g.Coin -= cost
+	g.Skills[skillID] = curLv + 1
+	m.saveGuildSkillsLocked(g)
+	return g, g.Skills[skillID], true
+}
+
+// LearnCharSkillWithMerit learns/upgrades a personal guild skill up to the guild's researched level and deducts member merit.
+func (m *GuildManager) LearnCharSkillWithMerit(charUUID string, skillID uint32) (CharGuildSkillState, *GuildMember, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.ensureCharSkillsLocked(charUUID)
+	g, mem := m.memberLocked(charUUID)
+	if skillID == 0 || g == nil || mem == nil {
+		return m.copySkillStateLocked(st), mem, false
+	}
+	curLv := st.Learned[skillID]
+	if curLv >= 9 || curLv >= g.Skills[skillID] {
+		return m.copySkillStateLocked(st), mem, false
+	}
+	cost := GuildSkillMeritCost(skillID, curLv+1)
+	if !m.deductMemberMeritLocked(mem, charUUID, cost) {
+		return m.copySkillStateLocked(st), mem, false
+	}
+	st.Learned[skillID] = curLv + 1
+	m.saveCharSkillsLocked(charUUID, st)
+	return m.copySkillStateLocked(st), mem, true
+}
+
+// ClaimGuildGift checks daily guild gift eligibility and records claim timestamp.
+func (m *GuildManager) ClaimGuildGift(charUUID string, now uint32) (uint32, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gid, ok := m.charGuild[charUUID]
+	if !ok {
+		return 0, false
+	}
+	g := m.guilds[gid]
+	if g == nil {
+		return 0, false
+	}
+	mem := g.Members[charUUID]
+	if mem == nil {
+		return 0, false
+	}
+	if mem.LastGiftTime > 0 {
+		lastDay := time.Unix(int64(mem.LastGiftTime), 0).Format("2006-01-02")
+		nowDay := time.Unix(int64(now), 0).Format("2006-01-02")
+		if lastDay == nowDay {
+			return mem.LastGiftTime, false
+		}
+	}
+	mem.LastGiftTime = now
+	if m.db != nil {
+		_, _ = m.db.Exec(`UPDATE guild_members SET last_gift_time = $1 WHERE char_uuid = $2`, int64(now), charUUID)
+	}
+	return now, true
+}
+
+// DonateToTeam adds coin to the member's team and credits member merit.
+func (m *GuildManager) DonateToTeam(charUUID string, amount int32) (*Guild, *GuildTeam, bool) {
+	if amount <= 0 {
+		return nil, nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gid, ok := m.charGuild[charUUID]
+	if !ok {
+		return nil, nil, false
+	}
+	g := m.guilds[gid]
+	if g == nil {
+		return nil, nil, false
+	}
+	mem := g.Members[charUUID]
+	if mem == nil {
+		return nil, nil, false
+	}
+	var team *GuildTeam
+	for _, t := range g.Teams {
+		if t.ID == mem.TeamID {
+			team = t
+			break
+		}
+	}
+	if team == nil {
+		return nil, nil, false
+	}
+	team.Coin += amount
+	mem.Merit += amount
+	mem.AllMerit += amount
+	if m.db != nil {
+		_, _ = m.db.Exec(`UPDATE guild_teams SET coin = $1 WHERE team_id = $2`, team.Coin, team.ID)
+		_, _ = m.db.Exec(`UPDATE guild_members SET merit = $1, all_merit = $2 WHERE char_uuid = $3`, mem.Merit, mem.AllMerit, charUUID)
+	}
+	return g, team, true
+}
+
+// AddMemberMerit adds merit and all_merit to a guild member (e.g. post-match PvP reward).
+// Returns the added merit if the character is in a guild, or 0 otherwise.
+func (m *GuildManager) AddMemberMerit(charUUID string, add int32) int32 {
+	if add <= 0 || charUUID == "" {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gid, ok := m.charGuild[charUUID]
+	if !ok {
+		return 0
+	}
+	g := m.guilds[gid]
+	if g == nil {
+		return 0
+	}
+	mem := g.Members[charUUID]
+	if mem == nil {
+		return 0
+	}
+	mem.Merit += add
+	mem.AllMerit += add
+	if m.db != nil {
+		_, _ = m.db.Exec(`UPDATE guild_members SET merit = $1, all_merit = $2 WHERE char_uuid = $3`, mem.Merit, mem.AllMerit, charUUID)
+	}
+	return add
 }
