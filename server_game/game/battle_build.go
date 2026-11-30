@@ -265,8 +265,13 @@ func (b *BattleBuildBonus) applyMod(m StatAttrMod) {
 	}
 }
 
-// ComputePlayerBuild aggregates Crystal, Military Rank, Pet/Booster, Guild Skills, Talent Page, and Tank Skin for battle start.
+// ComputePlayerBuild aggregates Crystal, Military Rank, Pet/Booster (PvE), Guild Skills, Talent Page, and Tank Skin for battle start.
 func ComputePlayerBuild(store *Store, crystalMgr *CrystalManager, talentMgr *TalentManager, charID, tankID uint32) BattleBuildBonus {
+	return ComputePlayerBuildForMode(store, crystalMgr, talentMgr, charID, tankID, true)
+}
+
+// ComputePlayerBuildForMode aggregates build bonuses, applying Pet/Booster stats only in PvE rooms.
+func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentMgr *TalentManager, charID, tankID uint32, isPve bool) BattleBuildBonus {
 	var out BattleBuildBonus
 	if store == nil {
 		return out
@@ -323,34 +328,36 @@ func ComputePlayerBuild(store *Store, crystalMgr *CrystalManager, talentMgr *Tal
 		}
 	}
 
-	// 4. Pet / Booster (prefer equipped Pet UUID in cont=5; fallback to highest score)
-	equippedPetUUID := store.GetEquippedPet(charID)
-	var bestBooster PlayerItem
-	var bestScore int32 = -1
-	for _, it := range ch.Items {
-		if it.ContType == 5 {
-			if equippedPetUUID != "" && it.ItemUuid == equippedPetUUID {
-				bestBooster = it
-				bestScore = 1
-				break
-			}
-			sc := int32(it.Level)*100 + int32(it.Rank)*500 + int32(it.UpLevel)*50
-			if sc > bestScore {
-				bestScore = sc
-				bestBooster = it
+	// 4. Pet / Booster (PvE only; prefer equipped Pet UUID in cont=5; fallback to highest score)
+	if isPve {
+		equippedPetUUID := store.GetEquippedPet(charID)
+		var bestBooster PlayerItem
+		var bestScore int32 = -1
+		for _, it := range ch.Items {
+			if it.ContType == 5 {
+				if equippedPetUUID != "" && it.ItemUuid == equippedPetUUID {
+					bestBooster = it
+					bestScore = 1
+					break
+				}
+				sc := int32(it.Level)*100 + int32(it.Rank)*500 + int32(it.UpLevel)*50
+				if sc > bestScore {
+					bestScore = sc
+					bestBooster = it
+				}
 			}
 		}
-	}
-	if bestScore >= 0 {
-		if tpl, ok := bc.helperStats[bestBooster.TemplateID]; ok {
-			lvlScale := 1.0 + float64(max(0, int(bestBooster.Level)-1))*0.05
-			upScale := 1.0 + float64(bestBooster.UpLevel)*0.03
-			rankScale := 1.0 + float64(bestBooster.Rank)*0.08
-			petScale := lvlScale * upScale * rankScale
-			out.FlatATK += int32(float64(tpl.ATK) * petScale)
-			out.FlatArmor += int32(float64(tpl.Armor) * petScale)
-			out.FlatEnergyArmor += int32(float64(tpl.EnergyArmor) * petScale)
-			out.FlatHP += int32(float64(tpl.HP) * petScale)
+		if bestScore >= 0 {
+			if tpl, ok := bc.helperStats[bestBooster.TemplateID]; ok {
+				lvlScale := 1.0 + float64(max(0, int(bestBooster.Level)-1))*0.05
+				upScale := 1.0 + float64(bestBooster.UpLevel)*0.03
+				rankScale := 1.0 + float64(bestBooster.Rank)*0.08
+				petScale := lvlScale * upScale * rankScale
+				out.FlatATK += int32(float64(tpl.ATK) * petScale)
+				out.FlatArmor += int32(float64(tpl.Armor) * petScale)
+				out.FlatEnergyArmor += int32(float64(tpl.EnergyArmor) * petScale)
+				out.FlatHP += int32(float64(tpl.HP) * petScale)
+			}
 		}
 	}
 	bc.mu.RUnlock()

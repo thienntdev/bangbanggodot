@@ -108,8 +108,8 @@ func (c *WSConn) HandleLoop() {
 			if !c.broadcast.Has(charID) {
 				c.onlineMgr.Remove(charID)
 			}
-			// Handle room/battle disconnect
-			if c.roomID != 0 {
+			// Handle room/battle disconnect (skip if a newer session already replaced this connection)
+			if c.roomID != 0 && !c.broadcast.Has(charID) {
 				if battleRoom, held := c.roomMgr.MarkBattleDisconnected(charID); held {
 					remaining := c.roomMgr.GetMembers(battleRoom.ID)
 					tip := protocol.EncodeSystemTip(fmt.Sprintf("%s đã mất kết nối.", c.session.Character.Name))
@@ -1754,23 +1754,42 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 
 	// === Skin, Halo & Skin Chip (207, 210, 212, 213) ===
 	case protocol.MsgRequestChangeSkin: // 207
-		if c.session == nil {
+		if c.session == nil || c.session.Character == nil {
 			return nil
 		}
 		r := protocol.NewReader(body)
 		tankUUID, _ := r.GetUTF8()
 		skinUUID, _ := r.GetUTF8()
-		var skinID uint32
-		if skinUUID != "" {
+		var externalID uint32
+		if strings.HasPrefix(skinUUID, "level-look:") {
+			var lvlExt uint32
+			if _, err := fmt.Sscanf(strings.TrimPrefix(skinUUID, "level-look:"), "%d", &lvlExt); err == nil {
+				externalID = lvlExt
+			}
+		} else if skinUUID != "" {
+			var foundItem bool
 			for _, it := range c.store.GetPlayerItems(c.session.CharID, 6) {
 				if it.ItemUuid == skinUUID {
-					skinID = it.TemplateID
+					foundItem = true
+					externalID = game.SkinExternalID(it.TemplateID)
+					if externalID == 0 {
+						externalID = it.TemplateID
+					}
 					break
 				}
 			}
+			if !foundItem {
+				return c.Send(protocol.EncodeSystemTip("Không tìm thấy ngoại trang trong túi."))
+			}
 		}
-		if t := c.store.ChangeTankSkinOrHalo(c.session.CharID, tankUUID, &skinID, nil); t != nil {
-			return c.Send(protocol.EncodeUpdateTankInstance(toProtocolTank(t), 8))
+		if t := c.store.ChangeTankSkinOrHalo(c.session.CharID, tankUUID, &externalID, nil); t != nil {
+			if err := c.Send(protocol.EncodeUpdateTankInstance(toProtocolTank(t), 8)); err != nil {
+				return err
+			}
+			if room := c.roomMgr.FindRoomByMember(c.session.CharID); room != nil &&
+				(t.ExtFlag&2 != 0 || c.roomMgr.GetMemberTank(room.ID, c.session.CharID) == t.TankID) {
+				c.notifyRoomTankChange(room, c.session.Character, t, 0)
+			}
 		}
 		return nil
 
@@ -2314,6 +2333,9 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		log.Printf("[%s] hall request: roomType=%d, found %d rooms", c.role, roomType, len(rooms))
 		roomData := make([]protocol.RoomInfoData, 0, len(rooms))
 		for _, r := range rooms {
+			if strings.HasPrefix(r.Name, "Match #") {
+				continue
+			}
 			roomData = append(roomData, protocol.RoomInfoData{
 				RoomID:     r.ID,
 				NumPlayers: uint32(len(r.Members)),
@@ -2503,7 +2525,7 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				log.Printf("[%s] player %d switched to camp %d in room %d", c.role, charID, newCamp, room.ID)
 			}
 
-			// If op == 24, host is starting the match -> broadcast NotifyStartGame (1705)
+			// If op == 24, host is starting the match
 			if roomOp == 24 {
 				// If map is 0 (random), pick one now
 				if room.MapID == 0 {
@@ -2514,20 +2536,15 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 					mapFrame := protocol.EncodeNotifyRoomMap(room.MapID)
 					c.broadcast.SendToAll(room.Members, 0, mapFrame)
 				}
-				log.Printf("[%s] 🚀 starting match for room %d (map=%d, %d players: %v)",
-					c.role, room.ID, room.MapID, len(room.Members), room.Members)
-				room.State = 1 // in-battle
-				c.roomMgr.ResetLoaded(room.ID)
-				briefs := c.roomMgr.GetMemberBriefs(room.ID)
-				// Override room type 1-9 → 2 for battle start so result_mv vinh danh plays
-				startRoomType := room.Type
-				if startRoomType >= 1 && startRoomType <= 9 {
-					startRoomType = 2
+				if !game.IsPveRoom(room) {
+					log.Printf("[%s] 🎯 starting pre-battle tank pick for room %d (type=%d, map=%d, %d players: %v)",
+						c.role, room.ID, room.Type, room.MapID, len(room.Members), room.Members)
+					c.beginTankSelectPhase(room)
+				} else {
+					log.Printf("[%s] 🚀 starting PvE match for room %d (map=%d, %d players: %v)",
+						c.role, room.ID, room.MapID, len(room.Members), room.Members)
+					c.finishTankSelectAndStartGame(room)
 				}
-				startFrame := protocol.EncodeNotifyStartGame(room.ID, room.MapID, startRoomType, briefs, 0)
-				c.broadcast.SendToAll(room.Members, 0, startFrame)
-				// Force battle start after 61s (matching client battle_loading WAIT=61) so one hung player never blocks the match
-				c.scheduleLoadingDeadline(room.ID)
 			}
 			return nil
 		}
@@ -2626,6 +2643,17 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			return c.Send(protocol.EncodeSystemTip("Xe tăng không hợp lệ."))
 		}
 
+		room := c.roomMgr.GetRoom(sceneID)
+		if room != nil && c.roomMgr.FindRoomByMember(p.CharID) != room {
+			room = nil
+		}
+		if room == nil {
+			room = c.roomMgr.FindRoomByMember(p.CharID)
+		}
+		if room != nil && room.PickType == 9 && c.roomMgr.IsCampMateTankTaken(room.ID, p.CharID, tankID) {
+			return c.Send(protocol.EncodeSystemTip("Đồng đội đã chọn tank này rồi!"))
+		}
+
 		// Update active battle tank (ext_flag |= 2)
 		if _, newTank, err := c.store.ChangeBattleTankByID(p.CharID, tankID); err == nil && newTank != nil {
 			found = newTank
@@ -2639,13 +2667,6 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 		}
 
-		room := c.roomMgr.GetRoom(sceneID)
-		if room != nil && c.roomMgr.FindRoomByMember(p.CharID) != room {
-			room = nil
-		}
-		if room == nil {
-			room = c.roomMgr.FindRoomByMember(p.CharID)
-		}
 		if room != nil {
 			c.notifyRoomTankChange(room, p, found, contType)
 		}
@@ -2819,7 +2840,15 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			w.PutU32(tankID)
 			w.PutU32(0)
 			lockFrame := protocol.BuildFrame(1728, 0, w.Bytes())
-			c.broadcast.SendToAll(c.roomMgr.GetMembers(room.ID), 0, lockFrame)
+			members := c.roomMgr.GetMembers(room.ID)
+			c.broadcast.SendToAll(members, 0, lockFrame)
+			allLocked, nextCamp, lockNum := c.roomMgr.LockMemberPick(room.ID, charID)
+			if allLocked {
+				c.finishTankSelectAndStartGame(room)
+			} else if nextCamp != 0 {
+				turnFrame := protocol.EncodeNotifySceneChangeCamp(room.ID, nextCamp, 20, lockNum)
+				c.broadcast.SendToAll(members, 0, turnFrame)
+			}
 		}
 		return nil
 
@@ -2883,11 +2912,14 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 		}
 		if room != nil && charID != 0 {
-			// Check if intro-locked, dead, CC'd, battle finished, or slot on cooldown
+			// Check if intro-locked, dead, CC'd, battle finished
 			nowMS := time.Now().UnixMilli()
-			if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !room.Battle.CanCastSlot(charID, req.SlotNo, nowMS) || room.Battle.IsSlotOnCooldown(charID, req.SlotNo, nowMS)) {
+			if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !room.Battle.CanCastSlot(charID, req.SlotNo, nowMS)) {
 				return nil
 			}
+			// Cooldown check: custom behaviors may bypass (e.g. Lu Bu E recast)
+			// We still check here but allow behavior to override via BypassCooldown
+			slotOnCD := room.Battle != nil && room.Battle.IsSlotOnCooldown(charID, req.SlotNo, nowMS)
 			// Handle Guild Active Skill (Slot 4 or 13)
 			if (req.SlotNo == 4 || req.SlotNo == 13) && room.Battle != nil {
 				gSkillID, _ := room.Battle.GetActiveGuildSkill(charID)
@@ -2947,8 +2979,22 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			if room.Battle != nil {
 				room.Battle.BehaviorMu.Unlock()
 			}
-			if mpCost > 0 && room.Battle != nil && (len(res.Fires) > 0 || len(res.Skills) > 0 || len(res.AreaHits) > 0 || len(res.Moves) > 0 || len(res.Buffs) > 0) {
+			// If slot was on cooldown and behavior didn't bypass, reject
+			if slotOnCD && !res.BypassCooldown {
+				return nil
+			}
+			// If behavior says bypass MP cost, skip consumption; otherwise consume if applicable
+			if !res.BypassMPCost && mpCost > 0 && room.Battle != nil && (len(res.Fires) > 0 || len(res.Skills) > 0 || len(res.AreaHits) > 0 || len(res.Moves) > 0 || len(res.Buffs) > 0) {
 				if newMP, ok := room.Battle.ConsumeMP(charID, mpCost); ok {
+					c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneMP([]struct {
+						ObjID uint32
+						MP    int32
+					}{{charID, newMP}}))
+				}
+			}
+			// Process MPGain from behavior result (e.g. Lu Bu passive regen, hit gain)
+			if res.MPGain > 0 && room.Battle != nil {
+				if newMP, ok := room.Battle.AddMP(charID, res.MPGain); ok {
 					c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneMP([]struct {
 						ObjID uint32
 						MP    int32
@@ -3226,7 +3272,13 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				}
 				return c.Send(exitFrame)
 			}
-			// VỀ → return to room (stay in room, broadcast 1707 so others see "%d đã về")
+			// VỀ → return to room (prune opposing AI-only team so only the player's 5-member team remains)
+			if removedBots := c.roomMgr.PruneOpposingBots(room.ID, charID); len(removedBots) > 0 {
+				members := c.roomMgr.GetMembers(room.ID)
+				for _, botID := range removedBots {
+					c.broadcast.SendToAll(members, 0, protocol.EncodeNotifyRoomOp(1, botID, 0))
+				}
+			}
 			members := c.roomMgr.GetMembers(room.ID)
 			c.broadcast.SendToAll(members, 0, exitFrame)
 			return nil
@@ -3835,10 +3887,6 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			count = 10
 		}
 		log.Printf("[gate] sweep solo: city=%d count=%d", cityID, count)
-		updated, chapter, ok := c.pveMgr.SweepCity(c.session.CharID, cityID, count)
-		if !ok {
-			return c.Send(protocol.EncodeSystemTip("Không tìm thấy ải phụ bản."))
-		}
 		// Deduct sweep tickets (8000006) if available, otherwise 10 Cash per sweep
 		const sweepTicketID uint32 = 8000006
 		var ticketSlot int16 = -1
@@ -3857,6 +3905,10 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			frames = append(frames, c.encodeItemListFrames(2, 1)...)
 		} else if err := c.store.DeductCurrency(c.session.CharID, "cash", int32(count)*10); err != nil {
 			return c.Send(protocol.EncodeSystemTip("Không đủ Vé Càn Quét hoặc Xu."))
+		}
+		updated, chapter, ok := c.pveMgr.SweepCity(c.session.CharID, cityID, count)
+		if !ok {
+			return c.Send(protocol.EncodeSystemTip("Không tìm thấy ải phụ bản."))
 		}
 
 		// Compute per-run rewards scaled by chapter
@@ -4726,6 +4778,71 @@ func (c *WSConn) notifyRoomTankChange(room *game.Room, p *game.Character, tank *
 	tankFrame := protocol.EncodeNotifyTankSelected(p.CharID, tankID, tankCont, extID, uint32(tank.SkinFrameType), brief.ActiveGuildSkill)
 	c.broadcast.SendToAll(members, 0, changeFrame)
 	c.broadcast.SendToAll(members, 0, tankFrame)
+}
+
+func (c *WSConn) beginTankSelectPhase(room *game.Room) {
+	beginTankSelectPhaseForRoom(room, c.roomMgr, c.broadcast, c)
+}
+
+func (c *WSConn) finishTankSelectAndStartGame(room *game.Room) {
+	finishTankSelectAndStartGameForRoom(room, c.roomMgr, c.broadcast, c)
+}
+
+func beginTankSelectPhaseForRoom(room *game.Room, roomMgr *game.RoomManager, broadcast *game.Broadcaster, runner *WSConn) {
+	pickType := uint8(1)
+	if room.Type == 9 {
+		pickType = 9
+	}
+	seq, preLocked, turnCamp, turnCount := roomMgr.StartPickPhase(room.ID, pickType)
+	briefs := roomMgr.GetMemberBriefs(room.ID)
+	members := roomMgr.GetMembers(room.ID)
+	pickTime := uint32(30)
+	if pickType == 9 {
+		pickTime = 20
+	}
+	pairFrame := protocol.EncodeNotifyPairSceneStart(room.ID, room.MapID, pickType, briefs, preLocked, pickTime)
+	broadcast.SendToAll(members, 0, pairFrame)
+	if pickType == 9 && turnCamp != 0 && turnCount > 0 {
+		turnFrame := protocol.EncodeNotifySceneChangeCamp(room.ID, turnCamp, pickTime, turnCount)
+		broadcast.SendToAll(members, 0, turnFrame)
+	}
+	if len(preLocked) >= len(members) {
+		finishTankSelectAndStartGameForRoom(room, roomMgr, broadcast, runner)
+		return
+	}
+	deadline := time.Duration(pickTime+2) * time.Second
+	if pickType == 9 {
+		deadline = time.Duration(pickTime*2+5) * time.Second
+	}
+	time.AfterFunc(deadline, func() {
+		if roomMgr.ForceFinishPick(room.ID, seq) {
+			r := roomMgr.GetRoom(room.ID)
+			if r != nil {
+				finishTankSelectAndStartGameForRoom(r, roomMgr, broadcast, runner)
+			}
+		}
+	})
+}
+
+func finishTankSelectAndStartGameForRoom(room *game.Room, roomMgr *game.RoomManager, broadcast *game.Broadcaster, runner *WSConn) {
+	room.State = 1
+	roomMgr.ResetLoaded(room.ID)
+	memberIDs := roomMgr.GetMembers(room.ID)
+	for _, mid := range memberIDs {
+		if game.IsBotID(mid) {
+			roomMgr.MarkLoaded(room.ID, mid)
+		}
+	}
+	briefs := roomMgr.GetMemberBriefs(room.ID)
+	startRoomType := room.Type
+	if startRoomType >= 1 && startRoomType <= 9 {
+		startRoomType = 2
+	}
+	startFrame := protocol.EncodeNotifyStartGame(room.ID, room.MapID, startRoomType, briefs, 0)
+	broadcast.SendToAll(memberIDs, 0, startFrame)
+	if runner != nil {
+		runner.scheduleLoadingDeadline(room.ID)
+	}
 }
 
 func (c *WSConn) scheduleLoadingDeadline(roomID uint32) {

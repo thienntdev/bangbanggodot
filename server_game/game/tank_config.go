@@ -84,6 +84,22 @@ var tankOverrides = map[uint32]TankConfig{
 			Range:    336,
 		},
 	},
+	10000067: {
+		TankID: 10000067,
+		Name:   "Zhao Yun",
+		NormalBullet: NormalBulletConfig{
+			Template: 342100,
+			Range:    336,
+		},
+	},
+	10000075: {
+		TankID: 10000075,
+		Name:   "Lu Bu",
+		NormalBullet: NormalBulletConfig{
+			Template: 349100,
+			Range:    336,
+		},
+	},
 }
 
 type godotFXIndex struct {

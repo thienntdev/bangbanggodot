@@ -668,7 +668,7 @@ func MakeEliteDecision(bs *BattleState, botID uint32, botState *MemberState,
 	// Should fire: not in retreat, within firing range
 	distance := teamDist(bx, by, bestTarget.PosX, bestTarget.PosY)
 	fireRange := math.Max(600, desiredRange+65)
-	shouldFire := !retreat && distance <= fireRange
+	shouldFire := distance <= fireRange
 
 	return &EliteDecision{
 		TargetID:   bestTarget.ID,

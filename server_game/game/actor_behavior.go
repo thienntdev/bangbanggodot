@@ -16,7 +16,11 @@ type FireEvent struct {
 	DamageMult float64 // damage multiplier (0 = use 1.0); skill bullets can be 1.5x, 2.0x, etc.
 	School     string  // "physical" or "energy" (empty = infer from EffectTemplate.HarmType)
 	Basic      bool    // true = basic attack (eligible for crit)
+	ForceCrit      bool    // true = guaranteed critical hit (e.g. Lu Bu enhanced basic after skill)
+	CritMultiplier float64 // custom crit multiplier (0 = use default 2.0)
+	Piercing   bool    // true = bullet passes through enemies (hits all, not just first)
 	TargetID   uint32  // non-zero = homing missile tracking this target ID
+	Lifesteal  float64 // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
 }
 
 // AreaHitEvent represents an immediate melee/cone/circle/beam AOE hit evaluated on the server.
@@ -33,9 +37,10 @@ type AreaHitEvent struct {
 	School     string   // "physical" or "energy"
 	DamageMult float64
 	Basic      bool     // true = eligible for crit
-	ForceCrit  bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
-	Lifesteal  float64  // fraction of damage healed to caster (e.g. 0.25)
-	OnHitBuffs []uint32 // buff template IDs applied to each hit enemy
+	ForceCrit      bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
+	Lifesteal      float64  // fraction of damage healed to caster (e.g. 0.25)
+	HealMissingPct float64  // fraction of caster's missing HP healed per hit (e.g. 0.15 = 15%)
+	OnHitBuffs     []uint32 // buff template IDs applied to each hit enemy
 }
 
 // SkillEvent represents a cast/melee/AOE skill visual (m_skillVec in 1564).
@@ -108,6 +113,12 @@ type CooldownPctEvent struct {
 	Factor  float64
 }
 
+// SkillStopEvent cancels a held skill visual effect on the client (msg 1583).
+type SkillStopEvent struct {
+	CasterID uint32
+	SkillID  uint32
+}
+
 // DelayedAction schedules a follow-up ActionResult after DelayMS milliseconds (e.g., windup -> hit).
 type DelayedAction struct {
 	DelayMS int
@@ -130,6 +141,10 @@ type ActionResult struct {
 	DamageReduceMS  int64              // duration of DamageReducePct
 	Shields         []ShieldEvent      // adds shield HP to targets
 	CooldownPcts    []CooldownPctEvent // scales remaining slot cooldowns
+	MPGain          int32              // MP to gain (e.g. 20 for Lu Bu R hit)
+	BypassCooldown  bool               // if true, this skill bypasses server-side slot cooldown check
+	BypassMPCost    bool               // if true, this skill bypasses MP cost
+	SkillStops      []SkillStopEvent   // cancel held skill visual effects (msg 1583)
 }
 
 // ActorContext provides an actor's current state and config when executing combat hooks.

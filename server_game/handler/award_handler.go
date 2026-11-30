@@ -20,6 +20,7 @@ type GiftCodeDef struct {
 	Title   string
 	Desc    string
 	Rewards []game.GrantedReward
+	Dynamic string // non-empty = build rewards dynamically at claim time
 }
 
 // AwardEntry defines an exchange/giftcode entry shown in Fair -> Đổi thưởng.
@@ -30,6 +31,7 @@ type AwardEntry struct {
 	ActType int   // 1: direct claim, 2: giftcode required (ADT_VALID)
 	EndTime int64 // unix timestamp, 0 = no expiry
 	Rewards []game.GrantedReward
+	Dynamic string // non-empty = build rewards dynamically at claim time
 }
 
 // AwardManager manages /awardquery.php, /getuseraward.php, and award/giftcode claims.
@@ -41,6 +43,7 @@ type AwardManager struct {
 	claimedIDs   map[uint32]map[uint32]bool // charID -> awardID -> claimed (for ActType=1)
 	claimedCodes map[uint32]map[string]bool // charID -> CODE -> claimed (for ActType=2)
 	loadedChars  map[uint32]bool
+	itemCatalog  *game.ItemCatalog
 }
 
 var globalAwardManager = NewAwardManager()
@@ -87,6 +90,12 @@ func NewAwardManager() *AwardManager {
 				{Kind: "item", ID: 8000111, Quantity: 10},
 				{Kind: "item", ID: 3000004, Quantity: 100},
 			},
+		},
+		"MANH999": {
+			Code:    "MANH999",
+			Title:   "Giftcode Mảnh Tank (MANH999)",
+			Desc:    "Nhận x999 mảnh tank (1 sao) dùng để đổi tank cho tất cả xe tăng.",
+			Dynamic: "tank_shards_999",
 		},
 	}
 
@@ -177,6 +186,13 @@ func (m *AwardManager) SetDB(db *sql.DB) {
 	`); err != nil {
 		log.Printf("[award] create character_awards table failed: %v", err)
 	}
+}
+
+// SetItemCatalog attaches the ItemCatalog for dynamic reward generation.
+func (m *AwardManager) SetItemCatalog(catalog *game.ItemCatalog) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.itemCatalog = catalog
 }
 
 func (m *AwardManager) ensureLoadedLocked(charID uint32) {
@@ -318,7 +334,11 @@ func (m *AwardManager) ClaimAward(charID uint32, awardID uint32, code string) (*
 		}
 		m.claimedCodes[charID][trimmed] = true
 		m.persistClaimLocked(charID, "code:"+trimmed)
-		return &def, true
+		result := def
+		if result.Dynamic != "" {
+			result.Rewards = m.buildDynamicRewards(result.Dynamic)
+		}
+		return &result, true
 	}
 
 	// Direct-claim pack (ActType == 1)
@@ -330,9 +350,51 @@ func (m *AwardManager) ClaimAward(charID uint32, awardID uint32, code string) (*
 	}
 	m.claimedIDs[charID][awardID] = true
 	m.persistClaimLocked(charID, fmt.Sprintf("id:%d", awardID))
+
+	rewards := target.Rewards
+	if target.Dynamic != "" {
+		rewards = m.buildDynamicRewards(target.Dynamic)
+	}
 	return &GiftCodeDef{
 		Title:   target.Name,
 		Desc:    target.Desc,
-		Rewards: target.Rewards,
+		Rewards: rewards,
 	}, true
+}
+
+// buildDynamicRewards generates rewards at claim time for dynamic entries.
+func (m *AwardManager) buildDynamicRewards(tag string) []game.GrantedReward {
+	switch tag {
+	case "tank_shards_999":
+		return m.buildTankShardRewards(999)
+	default:
+		return nil
+	}
+}
+
+// buildTankShardRewards creates x(count) of each "Mảnh [TankName]" (type=26, cont=3, 2003xxx range).
+// These are the stackable shards used in TANK ITEM exchange tab (100 mảnh → 1 tank).
+func (m *AwardManager) buildTankShardRewards(count int32) []game.GrantedReward {
+	if m.itemCatalog == nil {
+		log.Printf("[award] itemCatalog not set, cannot build tank shard rewards")
+		return nil
+	}
+	var rewards []game.GrantedReward
+	for itemID, itemType := range m.itemCatalog.ItemTypes {
+		// type 26 = "Mảnh tank" shards, range 2003200+ are the tank exchange shards
+		if itemType != 26 || itemID < 2003200 || itemID >= 2004000 {
+			continue
+		}
+		// Only stackable ones (stack >= 9999)
+		if sm, ok := m.itemCatalog.ItemStackMax[itemID]; !ok || sm < 9999 {
+			continue
+		}
+		rewards = append(rewards, game.GrantedReward{
+			Kind:     "item",
+			ID:       itemID,
+			Quantity: count,
+		})
+	}
+	log.Printf("[award] built tank_shards_%d: %d shard items", count, len(rewards))
+	return rewards
 }

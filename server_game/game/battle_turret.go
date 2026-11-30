@@ -22,7 +22,7 @@ func (bs *BattleState) nextBulletIDLocked() uint32 {
 // tickTurrets runs AI targeting and firing for alive map turrets (iType == 4).
 func (bs *BattleState) tickTurrets(positions map[uint32]*MemberPos, now int64, result *TickResult) {
 	for _, npc := range bs.NPCs {
-		if !npc.Alive || npc.Type != 4 || now < npc.TurretNextShotAt {
+		if !npc.Alive || npc.HP <= 0 || npc.Type != 4 || now < npc.TurretNextShotAt {
 			continue
 		}
 		var bestID uint32

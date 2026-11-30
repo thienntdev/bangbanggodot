@@ -547,13 +547,34 @@ func (bs *BattleState) tickModesLocked(positions map[uint32]*MemberPos, now int6
 			result.ModeAnnouncements = append(result.ModeAnnouncements, fmt.Sprintf("⚔️ Đợt quái PvE %d/%d xuất hiện! (Ch.%d)", bs.Mode.PveWave, bs.Mode.PveMaxWaves, bs.Mode.PveChapter))
 
 		} else if alivePveEnemies == 0 && bs.Mode.PveWave >= bs.Mode.PveMaxWaves && !bs.Mode.PveBossSpawned && (bs.Mode.PveState == nil || !bs.Mode.PveState.BossSpawnBlocked) {
+			if bs.Mode.PveState != nil {
+				bs.Mode.PveState.AliveEnemyCount = alivePveEnemies
+				bs.Mode.PveState.CurrentStage = bs.Mode.PveWave
+				if bs.Mode.PveState.Mechanics != nil && bs.Mode.PveState.Mechanics.HasMechanic(MechanicHostages) {
+					bs.Mode.PveState.Mechanics.HostagesRescued = 3
+				}
+			}
+			bossTpl, hasBoss := GetBossTemplateForMap(bs.MapID)
+			winCond := GetWinConditionForMap(bs.MapID)
+			if winCond != WinBossKill || !hasBoss {
+				if bs.Mode.PveState == nil || bs.Mode.PveState.CheckWinCondition() || (winCond == WinGoalKills && alivePveEnemies == 0) {
+					bs.Finished = true
+					bs.Winner = 1
+					bs.Scores[1] = 1
+					result.GameOver = true
+					result.Winner = 1
+					result.Scores = bs.Scores
+					result.ElapsedMS = int32(now - bs.StartTime)
+					result.ModeAnnouncements = append(result.ModeAnnouncements, fmt.Sprintf("🎉 Hoàn thành phụ bản Ch.%d! Vượt ải PvE thành công!", bs.Mode.PveChapter))
+				}
+				return
+			}
 			// Spawn chapter boss after all waves cleared
 			bs.Mode.PveBossSpawned = true
 			if bs.NPCs == nil {
 				bs.NPCs = make(map[uint32]*MapNPC)
 			}
 			bossID := (uint32(5) << 26) | 9001
-			bossTpl, _ := GetBossTemplateForMap(bs.MapID)
 			bossHP := bc.BossHP
 			bossAtk := bc.BossAttack
 			bossFireInt := int32(bc.FireIntervalMS)

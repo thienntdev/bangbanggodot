@@ -211,7 +211,20 @@ func (s *Store) ConvertItems(charID uint32, requests []ConvertRequest, catalog *
 					return nil, fmt.Errorf("bạn đã sở hữu xe tank này")
 				}
 			}
-		} else if isSkinTemplateID(recipe.NewItemID, recipe.Type) {
+		} else if catalog != nil {
+			// Tank card items (type 46) → resolve to tank ID via reuse field
+			if tankID, ok := catalog.GetTankCardReward(recipe.NewItemID); ok {
+				if req.Count > 1 {
+					return nil, fmt.Errorf("chỉ có thể đổi 1 xe tank")
+				}
+				for _, t := range c.Tanks {
+					if t.TankID == tankID {
+						return nil, fmt.Errorf("bạn đã sở hữu xe tank này")
+					}
+				}
+			}
+		}
+		if isSkinTemplateID(recipe.NewItemID, recipe.Type) {
 			if req.Count > 1 {
 				return nil, fmt.Errorf("chỉ có thể đổi 1 skin")
 			}
@@ -330,9 +343,20 @@ func (s *Store) ConvertItems(charID uint32, requests []ConvertRequest, catalog *
 	}
 	for _, r := range resolved {
 		totalOut := r.recipe.NewItemCount * r.count
+
+		// Determine if this output is a tank (direct tank ID or tank card → tank)
+		grantTankID := uint32(0)
 		if isTankTemplateID(r.recipe.NewItemID) {
+			grantTankID = r.recipe.NewItemID
+		} else if catalog != nil {
+			if tid, ok := catalog.GetTankCardReward(r.recipe.NewItemID); ok {
+				grantTankID = tid
+			}
+		}
+
+		if grantTankID > 0 {
 			beforeLen := len(c.Tanks)
-			s.addTankLocked(c, r.recipe.NewItemID)
+			s.addTankLocked(c, grantTankID)
 			if len(c.Tanks) > beforeLen {
 				newTank := c.Tanks[len(c.Tanks)-1]
 				res.Tanks = append(res.Tanks, newTank)

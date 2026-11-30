@@ -48,6 +48,12 @@ type Room struct {
 	DisconnectedAt map[uint32]time.Time
 	// TotalDisconnectedMS tracks cumulative disconnect time (ms) per player for AFK penalty checks.
 	TotalDisconnectedMS map[uint32]int64
+	// Pre-battle tank selection state
+	PickLocked   map[uint32]bool
+	PickDone     bool
+	PickType     uint8
+	PickTurnCamp uint8
+	PickSeq      uint64
 }
 
 // MemberPos represents a 2D coordinate in battle.
@@ -363,6 +369,121 @@ func (m *RoomManager) GetMembers(roomID uint32) []uint32 {
 	return members
 }
 
+// StartPickPhase initializes pre-battle tank selection for roomID, pre-locking bots.
+func (m *RoomManager) StartPickPhase(roomID uint32, pickType uint8) (uint64, []uint32, uint8, uint8) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.rooms[roomID]
+	if r == nil {
+		return 0, nil, 0, 0
+	}
+	r.PickSeq++
+	r.PickDone = false
+	r.PickType = pickType
+	r.PickLocked = make(map[uint32]bool, len(r.Members))
+	var preLocked []uint32
+	var c1Open, c2Open uint8
+	for _, mid := range r.Members {
+		if IsBotID(mid) {
+			r.PickLocked[mid] = true
+			preLocked = append(preLocked, mid)
+		} else {
+			if r.MemberCamps[mid] == 2 {
+				c2Open++
+			} else {
+				c1Open++
+			}
+		}
+	}
+	turnCamp := uint8(1)
+	turnCount := c1Open
+	if c1Open == 0 && c2Open > 0 {
+		turnCamp = 2
+		turnCount = c2Open
+	}
+	r.PickTurnCamp = turnCamp
+	return r.PickSeq, preLocked, turnCamp, turnCount
+}
+
+// IsCampMateTankTaken reports whether another member on the same camp already picked tankID.
+func (m *RoomManager) IsCampMateTankTaken(roomID, charID, tankID uint32) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r := m.rooms[roomID]
+	if r == nil || tankID == 0 {
+		return false
+	}
+	myCamp := r.MemberCamps[charID]
+	if myCamp == 0 {
+		myCamp = 1
+	}
+	for _, mid := range r.Members {
+		if mid == charID {
+			continue
+		}
+		camp := r.MemberCamps[mid]
+		if camp == 0 {
+			camp = 1
+		}
+		if camp == myCamp && r.MemberTankIDs[mid] == tankID {
+			return true
+		}
+	}
+	return false
+}
+
+// LockMemberPick marks charID as locked and returns (allLocked, nextTurnCamp, nextTurnCount).
+func (m *RoomManager) LockMemberPick(roomID, charID uint32) (bool, uint8, uint8) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.rooms[roomID]
+	if r == nil || r.PickDone {
+		return false, 0, 0
+	}
+	if r.PickLocked == nil {
+		r.PickLocked = make(map[uint32]bool)
+	}
+	r.PickLocked[charID] = true
+	var c1Open, c2Open uint8
+	for _, mid := range r.Members {
+		if !r.PickLocked[mid] {
+			if r.MemberCamps[mid] == 2 {
+				c2Open++
+			} else {
+				c1Open++
+			}
+		}
+	}
+	if c1Open == 0 && c2Open == 0 {
+		r.PickDone = true
+		return true, 0, 0
+	}
+	if r.PickType == 9 {
+		cur := r.PickTurnCamp
+		if cur == 1 && c1Open == 0 && c2Open > 0 {
+			r.PickTurnCamp = 2
+			return false, 2, c2Open
+		}
+		if cur == 2 && c2Open == 0 && c1Open > 0 {
+			r.PickTurnCamp = 1
+			return false, 1, c1Open
+		}
+	}
+	return false, 0, 0
+}
+
+// ForceFinishPick marks PickDone if seq matches and picking hasn't finished yet.
+func (m *RoomManager) ForceFinishPick(roomID uint32, seq uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.rooms[roomID]
+	if r == nil || r.PickSeq != seq || r.PickDone {
+		return false
+	}
+	r.PickDone = true
+	return true
+}
+
 // GetMemberBriefs returns pre-encoded briefs for all members in order.
 func (m *RoomManager) GetMemberBriefs(roomID uint32) [][]byte {
 	m.mu.RLock()
@@ -506,14 +627,24 @@ func (m *RoomManager) RemoveMemberWithTransfer(charID uint32) (uint32, uint32) {
 				delete(r.TotalDisconnectedMS, charID)
 				rid := r.ID
 				var newOwner uint32
-				if len(r.Members) == 0 || (IsPveRoom(r) && r.State == 1 && !hasOnlineMemberLocked(r, 0)) {
+				if len(r.Members) == 0 || !hasHumanMemberLocked(r) {
 					if r.Battle != nil {
 						r.Battle.Stop()
 					}
 					delete(m.rooms, rid)
 					return rid, 0
 				} else if r.OwnerID == charID {
-					newOwner = r.Members[rand.Intn(len(r.Members))]
+					var humans []uint32
+					for _, mID := range r.Members {
+						if !IsBotID(mID) {
+							humans = append(humans, mID)
+						}
+					}
+					if len(humans) > 0 {
+						newOwner = humans[rand.Intn(len(humans))]
+					} else {
+						newOwner = r.Members[rand.Intn(len(r.Members))]
+					}
 					r.OwnerID = newOwner
 					r.MemberReady[newOwner] = true
 				}
@@ -522,6 +653,62 @@ func (m *RoomManager) RemoveMemberWithTransfer(charID uint32) (uint32, uint32) {
 		}
 	}
 	return 0, 0
+}
+
+func hasHumanMemberLocked(r *Room) bool {
+	for _, mid := range r.Members {
+		if !IsBotID(mid) {
+			return true
+		}
+	}
+	return false
+}
+
+// PruneOpposingBots removes AI bots on camps that have no human players when returning to the room lobby,
+// keeping only the player's own 5-player team.
+func (m *RoomManager) PruneOpposingBots(roomID, charID uint32) []uint32 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.rooms[roomID]
+	if r == nil {
+		return nil
+	}
+	humanCamps := make(map[uint8]bool)
+	for _, mid := range r.Members {
+		if !IsBotID(mid) {
+			c := r.MemberCamps[mid]
+			if c == 0 {
+				c = 1
+			}
+			humanCamps[c] = true
+		}
+	}
+	if len(humanCamps) == 0 {
+		return nil
+	}
+	var removed []uint32
+	kept := make([]uint32, 0, len(r.Members))
+	for _, mid := range r.Members {
+		c := r.MemberCamps[mid]
+		if c == 0 {
+			c = 1
+		}
+		if IsBotID(mid) && !humanCamps[c] {
+			removed = append(removed, mid)
+			delete(r.MemberBriefs, mid)
+			delete(r.MemberCamps, mid)
+			delete(r.MemberReady, mid)
+			delete(r.MemberPositions, mid)
+			delete(r.LoadedMembers, mid)
+			delete(r.MemberSkills, mid)
+			delete(r.MemberTankIDs, mid)
+			delete(r.MemberBehaviors, mid)
+			continue
+		}
+		kept = append(kept, mid)
+	}
+	r.Members = kept
+	return removed
 }
 
 // IsPveRoom reports whether r is a PvE room (types 3, 4, 8).

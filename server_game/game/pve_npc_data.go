@@ -551,7 +551,10 @@ func GetWinConditionForMap(mapID uint32) PveWinCondition {
 	if wc, ok := PveMapWinCondition[canon]; ok {
 		return wc
 	}
-	return WinBossKill // default
+	if _, hasBoss := PveMapBossTemplate[canon]; hasBoss {
+		return WinBossKill
+	}
+	return WinStageClear
 }
 
 // GetGoalKillsForMap returns the required kill count for WinGoalKills maps.

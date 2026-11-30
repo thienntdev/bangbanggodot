@@ -109,6 +109,7 @@ func main() {
 	// --- HTTP Auth API ---
 	roomMgr := game.NewRoomManager()
 	roomMgr.StaticDir, _ = filepath.Abs(*staticDir)
+	game.LoadBuildCatalog(roomMgr.StaticDir)
 	onlineMgr := game.NewOnlineTracker()
 	broadcast := game.NewBroadcaster()
 	questMgr := game.NewQuestManager()
@@ -183,6 +184,7 @@ func main() {
 
 	// --- Award / Giftcode API ---
 	awardHandler := handler.GetGlobalAwardManager()
+	awardHandler.SetItemCatalog(itemCatalog)
 	if store != nil {
 		awardHandler.SetDB(store.GetDB())
 		game.GetGlobalSocialManager().SetDB(store.GetDB())

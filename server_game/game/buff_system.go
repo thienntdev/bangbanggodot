@@ -301,6 +301,10 @@ func hasActiveEffectLocked(s *MemberState, effectType int32, nowMS int64) bool {
 func (bs *BattleState) CanMove(charID uint32, nowMS int64) bool {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
+	return bs.canMoveLocked(charID, nowMS)
+}
+
+func (bs *BattleState) canMoveLocked(charID uint32, nowMS int64) bool {
 	s, ok := bs.States[charID]
 	if !ok || s.ActiveBuffs == nil {
 		return true

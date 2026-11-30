@@ -84,9 +84,13 @@ type BulletFlight struct {
 	Pierce     float64 // attacker pierce stat at fire time (snapshot)
 	DamageMult float64 // damage multiplier for this bullet (0 means 1.0)
 	Basic      bool    // true = basic attack (eligible for crit)
+	ForceCrit      bool    // true = guaranteed critical hit
+	CritMultiplier float64 // custom crit multiplier (0 = use default 2.0)
+	Piercing   bool    // true = bullet passes through enemies (hits all along path)
 	HitsWall   bool    // true = clipped endpoint is a wall (explode on expiry)
 	TargetID   uint32  // non-zero = homing missile tracking this target
-	Lifesteal  float64 // per-skill lifesteal fraction (0 = none; from crystal or skill param)
+	Lifesteal      float64 // per-skill lifesteal fraction (0 = none; from crystal or skill param)
+	HitTargets     map[uint32]bool // tracks targets already hit by piercing bullets (avoid re-hit)
 }
 
 // BulletPos computes the bullet's current position based on elapsed time.
@@ -152,10 +156,14 @@ type ShieldChangeEvent struct {
 
 // DeathEvent represents a death to broadcast via m_deadVec + 1566.
 type DeathEvent struct {
-	VictimID uint32
-	KillerID uint32
-	SkillTpl uint32
-	X, Y     int16
+	VictimID   uint32
+	KillerID   uint32
+	SkillTpl   uint32
+	X, Y       int16
+	MultiKill  uint8 // killer's multi-kill count (2=double, 3=triple, etc.)
+	KillStreak uint8 // killer's consecutive kill streak
+	DeadStreak uint8 // victim's death streak before this death
+	FirstBlood bool  // true if this is the first kill in the match
 }
 
 // BlownBulletEvent represents a bullet that hit something (m_blowUpVec).
@@ -207,8 +215,8 @@ type BattleState struct {
 	Scores       [3]int32           // Scores[1]=camp1 kills/score, Scores[2]=camp2 kills/score
 	NPCs         map[uint32]*MapNPC // destructible map objects
 	Flags        []*MapFlag         // capture points for occupy maps (ModeType == 2)
-	Walls        []WallRect         // solid wall blocks — bullets collide with these
-	MoveWalls    []WallRect         // solid + water walls — tanks cannot move through these
+	Walls        []WallRect         // solid wall blocks â€” bullets collide with these
+	MoveWalls    []WallRect         // solid + water walls â€” tanks cannot move through these
 	AirDrops     []AirDropPoint     // air-drop spawn positions (chunk tag 5)
 	AirDropDueAt int64              // unix ms for next periodic air drop
 	Drops        map[uint32]*MapDrop
@@ -223,6 +231,7 @@ type BattleState struct {
 	// Mode & map-specific runtime state
 	Mode    ModeState
 	MapFeat MapFeatureState
+	BotNav  map[uint32]*BotNavState
 
 	// Surrender vote state
 	Vote         *SurrenderVote
@@ -423,7 +432,7 @@ func (bs *BattleState) ExecuteGuildActiveSkill(charID, skillID, targetID uint32,
 	}
 
 	switch prefix {
-	case 5101: // Mưa Sương: heal 15% MaxHP + speed buff
+	case 5101: // MÆ°a SÆ°Æ¡ng: heal 15% MaxHP + speed buff
 		heal := int32(float64(s.MaxHP) * 0.15)
 		if heal > 0 && s.HP < s.MaxHP {
 			s.HP += heal
@@ -432,17 +441,17 @@ func (bs *BattleState) ExecuteGuildActiveSkill(charID, skillID, targetID uint32,
 			}
 		}
 		res.Buffs = append(res.Buffs, BuffEvent{TargetID: charID, TemplateID: 30102, DurationMS: 2000})
-	case 5102: // Khiên Thép: shield 10% MaxHP + 440
+	case 5102: // KhiÃªn ThÃ©p: shield 10% MaxHP + 440
 		res.Shields = append(res.Shields, ShieldEvent{TargetID: charID, Amount: 440, MaxHPPct: 0.10})
-	case 5103: // Liên Xạ: rapid burst ammo
+	case 5103: // LiÃªn Xáº¡: rapid burst ammo
 		s.MapAmmoTemplate = 106
 		s.MapAmmoRemaining = 5
-	case 5104: // Tán Xạ: spread ammo
+	case 5104: // TÃ¡n Xáº¡: spread ammo
 		s.MapAmmoTemplate = 105
 		s.MapAmmoRemaining = 5
-	case 5105: // Ẩn Thân: stealth 12s
+	case 5105: // áº¨n ThÃ¢n: stealth 12s
 		res.Buffs = append(res.Buffs, BuffEvent{TargetID: charID, TemplateID: 4301, DurationMS: 12000})
-	case 5106: // Chảy Máu: true damage 20% MaxHP on target
+	case 5106: // Cháº£y MÃ¡u: true damage 20% MaxHP on target
 		if targetID != 0 {
 			if ts, ok := bs.States[targetID]; ok && ts.Alive && ts.Camp != s.Camp {
 				dmg := int32(float64(ts.MaxHP) * 0.20)
@@ -455,7 +464,7 @@ func (bs *BattleState) ExecuteGuildActiveSkill(charID, skillID, targetID uint32,
 				}
 			}
 		}
-	case 5107: // Thanh Tẩy: cleanse debuffs + 3s damage reduce
+	case 5107: // Thanh Táº©y: cleanse debuffs + 3s damage reduce
 		for instID, b := range s.ActiveBuffs {
 			if b.ExpiresAt > 0 && (b.TemplateID/100 == 302 || b.TemplateID/100 == 303) {
 				delete(s.ActiveBuffs, instID)
@@ -463,23 +472,23 @@ func (bs *BattleState) ExecuteGuildActiveSkill(charID, skillID, targetID uint32,
 		}
 		s.DamageReduceUntil = nowMS + 3000
 		s.DamageReducePct = 0.50
-	case 5108: // Suy Yếu: slow + weaken target 3s
+	case 5108: // Suy Yáº¿u: slow + weaken target 3s
 		if targetID != 0 {
 			res.Buffs = append(res.Buffs, BuffEvent{TargetID: targetID, TemplateID: 30201, DurationMS: 3000})
 		}
-	case 5109: // Bất Bại: +30% damage & heal buff 6s
+	case 5109: // Báº¥t Báº¡i: +30% damage & heal buff 6s
 		res.Buffs = append(res.Buffs, BuffEvent{TargetID: charID, TemplateID: 30103, DurationMS: 6000})
-	case 5110: // Chớp Nhoáng: blink to DestX, DestY
+	case 5110: // Chá»›p NhoÃ¡ng: blink to DestX, DestY
 		res.Moves = append(res.Moves, MoveEvent{DestX: destX, DestY: destY, Speed: 2000, MoveType: 3})
-	case 5111: // Bão Táp: self speed +50% 4s + AOE slow
+	case 5111: // BÃ£o TÃ¡p: self speed +50% 4s + AOE slow
 		res.Buffs = append(res.Buffs, BuffEvent{TargetID: charID, TemplateID: 30102, DurationMS: 4000})
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape: "circle", StartX: destX, StartY: destY, DestX: destX, DestY: destY,
 			Radius: 240, School: "energy", DamageMult: 0.5,
 		})
-	case 5112: // Kim Cang Bất Hoại: 3s immune
+	case 5112: // Kim Cang Báº¥t Hoáº¡i: 3s immune
 		s.DamageImmuneUntil = nowMS + 3000
-	case 5113: // Hồi Chiêu Nhanh: reduce Slot 1 (E) remaining CD by 10s
+	case 5113: // Há»“i ChiÃªu Nhanh: reduce Slot 1 (E) remaining CD by 10s
 		if s.Cooldowns != nil {
 			if endMS, ok := s.Cooldowns[1]; ok && endMS > nowMS {
 				newEnd := endMS - 10000
@@ -489,12 +498,12 @@ func (bs *BattleState) ExecuteGuildActiveSkill(charID, skillID, targetID uint32,
 				s.Cooldowns[1] = newEnd
 			}
 		}
-	case 5114: // Kết Liễu: true damage 20% missing HP to nearby enemies
+	case 5114: // Káº¿t Liá»…u: true damage 20% missing HP to nearby enemies
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape: "circle", StartX: destX, StartY: destY, DestX: destX, DestY: destY,
 			Radius: 260, School: "true", DamageMult: 1.5,
 		})
-	case 5115: // Trừng Trị: true damage 5% MaxHP on enemy player
+	case 5115: // Trá»«ng Trá»‹: true damage 5% MaxHP on enemy player
 		if targetID != 0 {
 			if ts, ok := bs.States[targetID]; ok && ts.Alive && ts.Camp != s.Camp {
 				dmg := int32(float64(ts.MaxHP) * 0.05)
@@ -547,6 +556,17 @@ func (bs *BattleState) SetSlotCooldown(charID uint32, slotNo uint8, cooldownMS u
 		s.Cooldowns = make(map[uint8]int64)
 	}
 	s.Cooldowns[normalizeCooldownSlot(slotNo)] = nowMS + int64(effCD)
+}
+
+// ClearSlotCooldown resets the server-side cooldown for a skill slot (e.g. E recast bypass).
+func (bs *BattleState) ClearSlotCooldown(charID uint32, slotNo uint8) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s, ok := bs.States[charID]
+	if !ok || s.Cooldowns == nil {
+		return
+	}
+	delete(s.Cooldowns, normalizeCooldownSlot(slotNo))
 }
 
 // IsIntroLocked returns true during the 3-second pre-battle intro lock.
@@ -1047,21 +1067,37 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 		// 1. Find earliest wall hit along segment
 		wallHit, wallFrac := SegmentHitsWall(bs.Walls, pxPrev, pyPrev, bx, by)
 
-		// 2. Find earliest enemy player hit along segment
-		var hitPlayerID uint32
-		playerFrac := 2.0
+		// 2. Find enemy player hits along segment
+		type playerHitInfo struct {
+			ID   uint32
+			Frac float64
+		}
+		var hitPlayers []playerHitInfo
+		var firstPlayerFrac float64 = 2.0
 		for memberID, state := range bs.States {
 			if !state.Alive || state.Camp == bullet.Camp || memberID == bullet.OwnerID {
 				continue
+			}
+			if bullet.HitTargets != nil && bullet.HitTargets[memberID] {
+				continue // piercing: already hit this target
 			}
 			pos := positions[memberID]
 			if pos == nil {
 				continue
 			}
-			if hit, frac := SegmentCircleContact(pxPrev, pyPrev, bx, by, float64(pos.X), float64(pos.Y), HitboxRadius); hit && frac < playerFrac {
-				playerFrac = frac
-				hitPlayerID = memberID
+			if hit, frac := SegmentCircleContact(pxPrev, pyPrev, bx, by, float64(pos.X), float64(pos.Y), HitboxRadius); hit {
+				if bullet.Piercing {
+					hitPlayers = append(hitPlayers, playerHitInfo{ID: memberID, Frac: frac})
+				} else if frac < firstPlayerFrac {
+					firstPlayerFrac = frac
+					hitPlayers = []playerHitInfo{{ID: memberID, Frac: frac}}
+				}
 			}
+		}
+		// For non-piercing, use the earliest player frac for priority check
+		playerFrac := firstPlayerFrac
+		if bullet.Piercing && len(hitPlayers) > 0 {
+			playerFrac = 0.0 // piercing always processes player hits
 		}
 
 		// 3. Find earliest NPC hit along segment
@@ -1073,25 +1109,32 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 
 		// Determine what was hit FIRST along the segment
 		if wallHit && wallFrac <= playerFrac && wallFrac <= npcFrac {
-			result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
-				BulletID: bulletID,
-			})
-			hitBullets = append(hitBullets, bulletID)
-			continue
+			if !bullet.Piercing { // piercing bullets ignore walls
+				result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
+					BulletID: bulletID,
+				})
+				hitBullets = append(hitBullets, bulletID)
+				continue
+			}
 		}
 
 		bulletHitPlayer := false
-		if hitPlayerID != 0 && playerFrac <= npcFrac {
-			memberID := hitPlayerID
+		if len(hitPlayers) > 0 && (bullet.Piercing || playerFrac <= npcFrac) {
+		  for _, ph := range hitPlayers {
+			memberID := ph.ID
 			state := bs.States[memberID]
 			pos := positions[memberID]
-			if state != nil && pos != nil {
+			if state == nil || pos == nil {
+				continue
+			}
 				// Projectile block/reflect check (Python: projectile_blocked())
 				blocked, reflected := CheckProjectileBlockedLocked(state, bullet.Basic, now)
 				if blocked {
-					result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
-					hitBullets = append(hitBullets, bulletID)
-					expiredIDs = append(expiredIDs, bulletID)
+					if !bullet.Piercing {
+						result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
+						hitBullets = append(hitBullets, bulletID)
+						expiredIDs = append(expiredIDs, bulletID)
+					}
 					if reflected {
 						// Create reflected bullet aimed back at the attacker
 						if attackerPos := positions[bullet.OwnerID]; attackerPos != nil {
@@ -1117,7 +1160,10 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 							bs.Bullets[refBullet.ID] = refBullet
 						}
 					}
-					continue
+					if !bullet.Piercing {
+						break // stop processing more targets
+					}
+					continue // piercing: skip this target, continue to next
 				}
 
 				// HIT! Calculate damage
@@ -1125,8 +1171,10 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 				var immune bool
 				damage, immune = applyDefenseModifiers(state, damage, now, bullet.School)
 				if immune {
-					result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
-					hitBullets = append(hitBullets, bulletID)
+					if !bullet.Piercing {
+						result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
+						hitBullets = append(hitBullets, bulletID)
+					}
 					continue
 				}
 				result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
@@ -1201,9 +1249,18 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 						CasterID: bullet.OwnerID,
 					})
 				}
-				result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
-					BulletID: bulletID,
-				})
+				if !bullet.Piercing {
+					result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
+						BulletID: bulletID,
+					})
+				}
+				// Track piercing hit targets
+				if bullet.Piercing {
+					if bullet.HitTargets == nil {
+						bullet.HitTargets = make(map[uint32]bool)
+					}
+					bullet.HitTargets[memberID] = true
+				}
 				result.BulletHits = append(result.BulletHits, BulletHitEvent{
 					AttackerID: bullet.OwnerID,
 					TargetID:   memberID,
@@ -1260,15 +1317,19 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 					}
 				}
 
-				hitBullets = append(hitBullets, bulletID)
+				if !bullet.Piercing {
+					hitBullets = append(hitBullets, bulletID)
+				}
 				bulletHitPlayer = true
 			}
 		}
 
-		// If bullet didn't hit a player, apply NPC hit (already segment-checked above)
-		if !bulletHitPlayer && npcHit != nil {
+		// Check NPC hits (piercing bullets can hit both players AND NPCs)
+		if (!bulletHitPlayer || bullet.Piercing) && npcHit != nil {
 			npc := bs.NPCs[npcHit.NpcID]
 			if npc != nil {
+				// Check crit for NPC hits (same logic as player hits)
+				npcCrit := bullet.ForceCrit || (bullet.Basic && bullet.School != "true" && rand.Float64() < 0.15)
 				var damage int32
 				if npc.Type == 3 || npc.Type == 4 || npc.Type == 6 {
 					// Base (3), Turret (4), or Repair Box (6): real attack damage
@@ -1277,9 +1338,23 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 						mult = 1.0
 					}
 					damage = int32(bullet.Power * mult)
+					if npcCrit {
+						cm := bullet.CritMultiplier
+						if cm < 1 {
+							cm = DefaultCritMultiplier
+						}
+						damage = int32(float64(damage) * cm)
+					}
 				} else {
 					// Ordinary destructible obstacle: max_hp / 4 per hit
 					damage = npc.MaxHP / 4
+					if npcCrit {
+						cm := bullet.CritMultiplier
+						if cm < 1 {
+							cm = DefaultCritMultiplier
+						}
+						damage = int32(float64(damage) * cm)
+					}
 				}
 				if damage < 1 {
 					damage = 1
@@ -1293,9 +1368,20 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 					ObjID: npc.ID,
 					HP:    npc.HP,
 				})
-				result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
-					BulletID: bulletID,
-				})
+				if npc.Type != 1 && npc.Type != 6 {
+					result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
+						ObjID:    npc.ID,
+						Delta:    -damage,
+						Crit:     npcCrit,
+						CasterID: bullet.OwnerID,
+					})
+				}
+				if !bullet.Piercing {
+					result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
+						BulletID: bulletID,
+					})
+					hitBullets = append(hitBullets, bulletID)
+				}
 				if !npc.Alive {
 					if npc.Type == 1 {
 						bs.SpawnDropAtLocked(npc.X, npc.Y, 0.30, &result)
@@ -1314,6 +1400,9 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 						X:     npc.X,
 						Y:     npc.Y,
 					})
+					if bs.Mode.PveState != nil && npc.Camp == 2 {
+						bs.Mode.PveState.OnNPCDeath(npc.ID, npc.Template)
+					}
 					// Base destroyed -> opposing camp wins immediately
 					if npc.Type == 3 && (npc.Camp == 1 || npc.Camp == 2) {
 						winner := uint8(3 - npc.Camp)
@@ -1325,17 +1414,20 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 						result.ElapsedMS = int32(now - bs.StartTime)
 					}
 				}
-				hitBullets = append(hitBullets, bulletID)
+				if !bullet.Piercing {
+					hitBullets = append(hitBullets, bulletID)
+				}
 			}
-		} else if !bulletHitPlayer && expired {
+		}
+		if !bulletHitPlayer && expired {
 			if bullet.HitsWall {
 				result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
 					BulletID: bulletID,
 				})
-				hitBullets = append(hitBullets, bulletID)
-			} else {
-				expiredIDs = append(expiredIDs, bulletID)
 			}
+			hitBullets = append(hitBullets, bulletID)
+		} else if expired {
+			expiredIDs = append(expiredIDs, bulletID)
 		}
 	}
 
@@ -1357,10 +1449,14 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 			state.Alive = true
 			state.RespawnAt = 0
 			state.DamageImmuneUntil = now + 3000 // 3s respawn invulnerability
-			// Use map-specific respawn point
-			rpt := spawnCfg.Respawn(state.Camp, state.SpawnIndex)
-			state.SpawnX = rpt.X
-			state.SpawnY = rpt.Y
+			// Respawn at the player's map.json base spawn point (fallback to static table only if unset)
+			rptX, rptY := state.SpawnX, state.SpawnY
+			if rptX == 0 && rptY == 0 {
+				rpt := spawnCfg.Respawn(state.Camp, state.SpawnIndex)
+				rptX, rptY = rpt.X, rpt.Y
+				state.SpawnX = rptX
+				state.SpawnY = rptY
+			}
 			result.Buffs = append(result.Buffs, BuffEvent{
 				TargetID:   memberID,
 				TemplateID: 30101,
@@ -1386,8 +1482,8 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 			}
 			result.Respawns = append(result.Respawns, RespawnEvent{
 				CharID: memberID,
-				X:      rpt.X,
-				Y:      rpt.Y,
+				X:      rptX,
+				Y:      rptY,
 			})
 		}
 	}
@@ -1485,18 +1581,19 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 	if critChance > 0.75 {
 		critChance = 0.75
 	}
-	isCrit := bullet.Basic && bullet.School != "true" && rand.Float64() < critChance
+	isCrit := bullet.ForceCrit || (bullet.Basic && bullet.School != "true" && rand.Float64() < critChance)
 
 	dmg := CalculateDamage(DamageParams{
-		Raw:           raw,
-		School:        bullet.School,
-		Pierce:        pierce,
-		TargetArmor:   targetArmor,
-		DefBonusPct:   defBonusPct,
-		DefBonusFlat:  defBonusFlat,
-		IncomingBonus: incomingBonus,
-		Reductions:    reductions,
-		Critical:      isCrit,
+		Raw:            raw,
+		School:         bullet.School,
+		Pierce:         pierce,
+		TargetArmor:    targetArmor,
+		DefBonusPct:    defBonusPct,
+		DefBonusFlat:   defBonusFlat,
+		IncomingBonus:  incomingBonus,
+		Reductions:     reductions,
+		Critical:       isCrit,
+		CritMultiplier: bullet.CritMultiplier,
 	})
 	if dmg < 1 {
 		dmg = 1 // minimum 1 damage
@@ -1530,7 +1627,7 @@ func (bs *BattleState) determineWinner() uint8 {
 		}
 	}
 
-	// Tie: side with fewer deaths wins ("chọn bên tỉ số ít hơn thắng")
+	// Tie: side with fewer deaths wins ("chá»n bÃªn tá»‰ sá»‘ Ã­t hÆ¡n tháº¯ng")
 	var deaths [3]int32
 	for _, state := range bs.States {
 		if state.Camp == 1 || state.Camp == 2 {

@@ -755,6 +755,41 @@ func EncodeNotifyStartGame(sceneID, mapID uint32, roomType uint8, charBriefs [][
 	return BuildFrame(MsgNotifyStartGame, 0, w.Bytes())
 }
 
+// EncodeNotifyPairSceneStart builds message 1721 (RoomMessage.NotifyPairSceneStart).
+func EncodeNotifyPairSceneStart(sceneID, mapID uint32, pickType uint8, charBriefs [][]byte, lockCharIDs []uint32, timeSec uint32) []byte {
+	w := NewWriter()
+	w.PutU32(sceneID)
+	w.PutU32(mapID)
+	w.PutU8(pickType)
+
+	w.PutU16(uint16(len(charBriefs)))
+	for _, cb := range charBriefs {
+		if len(cb) > 2 {
+			w.buf.Write(cb[2:])
+		} else {
+			w.buf.Write(cb)
+		}
+	}
+
+	w.PutU16(uint16(len(lockCharIDs)))
+	for _, cid := range lockCharIDs {
+		w.PutU32(cid)
+	}
+
+	w.PutU32(timeSec)
+	return BuildFrame(1721, 0, w.Bytes())
+}
+
+// EncodeNotifySceneChangeCamp builds message 1722 (RoomMessage.NotifySceneChangeCamp).
+func EncodeNotifySceneChangeCamp(sceneID uint32, campID uint8, timeSec uint32, lockNum uint8) []byte {
+	w := NewWriter()
+	w.PutU32(sceneID)
+	w.PutU8(campID)
+	w.PutU32(timeSec)
+	w.PutU8(lockNum)
+	return BuildFrame(1722, 0, w.Bytes())
+}
+
 // EncodeNotifyLoadedRate builds message 1709 (RoomMessage.NotifyLoadedRate).
 func EncodeNotifyLoadedRate(tankID, delay, loaded uint32) []byte {
 	w := NewWriter()
@@ -1260,18 +1295,22 @@ func EncodeNotifyRespawnTimer(acctID uint32, delayMS int32) []byte {
 
 // EncodeNotifyKillInfo builds message 1566.
 // Fields: killer(u32), victim(u32), skill(u32), x(i16), y(i16), multi(u8), streak(u8), dead_streak(u8), first_blood(u8), assist_count(u16), assists([]u32)
-func EncodeNotifyKillInfo(killerID, victimID, skillTpl uint32, x, y int16) []byte {
+func EncodeNotifyKillInfo(killerID, victimID, skillTpl uint32, x, y int16, multi, streak, deadStreak uint8, firstBlood bool) []byte {
 	w := NewWriter()
 	w.PutU32(killerID)
 	w.PutU32(victimID)
 	w.PutU32(skillTpl)
 	w.PutI16(x)
 	w.PutI16(y)
-	w.PutU8(0) // multi kill
-	w.PutU8(0) // streak
-	w.PutU8(0) // dead streak
-	w.PutU8(0) // first blood
-	w.PutU16(0) // assist count
+	w.PutU8(multi)  // multi kill count
+	w.PutU8(streak) // kill streak count
+	w.PutU8(deadStreak) // victim's dead streak before this death
+	fb := uint8(0)
+	if firstBlood {
+		fb = 1
+	}
+	w.PutU8(fb)     // first blood flag
+	w.PutU16(0)     // assist count (TODO: implement assists)
 	return BuildFrame(MsgNotifyKillInfo, 0, w.Bytes())
 }
 
@@ -1812,4 +1851,14 @@ func EncodeNotifyMatchConfirmCount(confirmed int32) []byte {
 // EncodeNotifyMatchCancel encodes S→C 1750 (match confirmation cancelled/timed out).
 func EncodeNotifyMatchCancel() []byte {
 	return BuildFrame(1750, 0, nil)
+}
+
+
+// EncodeNotifySkillStop builds message 1583 (NotifySkillStop) to cancel a held skill visual effect on the client.
+// Fields: m_nCasterId (u32), m_nSkillId (u32).
+func EncodeNotifySkillStop(casterID, skillID uint32) []byte {
+	w := NewWriter()
+	w.PutU32(casterID)
+	w.PutU32(skillID)
+	return BuildFrame(1583, 0, w.Bytes())
 }

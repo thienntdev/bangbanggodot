@@ -313,6 +313,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			Y:     npc.Y,
 		})
 		if !npc.Alive {
+			if bs.Mode.PveState != nil && npc.Camp == 2 {
+				bs.Mode.PveState.OnNPCDeath(npc.ID, npc.Template)
+			}
 			result.RemovedObjects = append(result.RemovedObjects, npc.ID)
 			if npc.Type == 1 {
 				bs.SpawnDropAtLocked(npc.X, npc.Y, 0.30, &result)
@@ -356,6 +359,36 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				Crit:     false,
 				CasterID: ownerID,
 			})
+		}
+	}
+
+	// 4. Apply HealMissingPct: heal caster by % of missing HP per target hit
+	// In-game (Lu Bu E recast): "mỗi mục tiêu trúng phải hồi máu bằng 15% máu đã mất"
+	if ev.HealMissingPct > 0 && hasAttacker && attacker.Alive && len(hitPlayers) > 0 {
+		missingHP := attacker.MaxHP - attacker.HP
+		if missingHP > 0 {
+			healPerHit := int32(math.Round(float64(missingHP) * ev.HealMissingPct))
+			totalHeal := healPerHit * int32(len(hitPlayers))
+			if totalHeal > 0 {
+				hpBefore := attacker.HP
+				attacker.HP += totalHeal
+				if attacker.HP > attacker.MaxHP {
+					attacker.HP = attacker.MaxHP
+				}
+				actualHeal := attacker.HP - hpBefore
+				if actualHeal > 0 {
+					result.HpChanges = append(result.HpChanges, HpChangeEvent{
+						ObjID: ownerID,
+						HP:    attacker.HP,
+					})
+					result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
+						ObjID:    ownerID,
+						Delta:    actualHeal,
+						Crit:     false,
+						CasterID: ownerID,
+					})
+				}
+			}
 		}
 	}
 

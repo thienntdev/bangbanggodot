@@ -3,6 +3,16 @@ package game
 import "math"
 
 func (bs *BattleState) tickRepairBoxes(positions map[uint32]*MemberPos, now int64, result *TickResult) {
+	// Clear expired 15s repair-cooldown debuff (InstID 11) so the no-heal icon disappears on the client
+	for memberID, state := range bs.States {
+		if state.RepairReadyAt > 0 && now >= state.RepairReadyAt {
+			state.RepairReadyAt = 0
+			result.Buffs = append(result.Buffs, BuffEvent{
+				Remove: true, TargetID: memberID, InstID: 11,
+			})
+		}
+	}
+
 	for _, npc := range bs.NPCs {
 		if !npc.Alive || npc.Type != 6 {
 			continue
@@ -19,7 +29,7 @@ func (bs *BattleState) tickRepairBoxes(positions map[uint32]*MemberPos, now int6
 				continue
 			}
 			if now >= npc.RepairNextAt {
-				rawHeal := float64(target.MaxHP) * 0.04
+				rawHeal := float64(target.MaxHP) * 0.05
 				wounds := WoundReductionsLocked(target, now)
 				incomingBonus := AttrBonusLocked(target, now, AttrHealMod)
 				heal := int32(CalculateHeal(HealParams{
@@ -85,11 +95,11 @@ func (bs *BattleState) tickRepairBoxes(positions map[uint32]*MemberPos, now int6
 				npc.RepairTarget = memberID
 				npc.RepairTicksLeft = 5
 				npc.RepairNextAt = now + 1000
-				state.RepairReadyAt = now + 15000
+				state.RepairReadyAt = now + 30000
 				result.Buffs = append(result.Buffs,
 					BuffEvent{TargetID: npc.ID, TemplateID: 40001, InstID: 40001, Stacks: 1, DurationMS: 5000},
 					BuffEvent{TargetID: memberID, TemplateID: 10, InstID: 10, Stacks: 1, DurationMS: 5000},
-					BuffEvent{TargetID: memberID, TemplateID: 11, InstID: 11, Stacks: 1, DurationMS: 15000},
+					BuffEvent{TargetID: memberID, TemplateID: 11, InstID: 11, Stacks: 1, DurationMS: 30000},
 				)
 				break
 			}

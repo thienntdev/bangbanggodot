@@ -142,7 +142,7 @@ func tick(delta: float, client: Node, pack: Node = null) -> void :
 	client.move_battle(direction)
 
 
-	if selected != 0 and ( not battle.skills.has(selected) or _nhen4_cooling(battle, selected) or not battle.swapped_slots.is_empty()
+	if selected != 0 and ( not battle.skills.has(selected) or _nhen4_cooling(battle, selected) or selected in battle.swapped_slots
 			or SkillCast.recall_armed(battle, selected)):
 		selected = 0
 	battle.swapped_slots.clear()

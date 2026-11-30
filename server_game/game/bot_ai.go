@@ -1,6 +1,7 @@
 package game
 
 import (
+	"container/heap"
 	"fmt"
 	"math"
 	"math/rand"
@@ -20,9 +21,12 @@ var botNames = []string{
 var botTankPool = []uint32{
 	10000001, // Iron Man / Classic
 	10000002, // Sniper
-	10000004, // Chopper
-	10000008, // Gundam
-	10000019, // Default starter
+	10000003, // Po / Panda
+	10000008, // Spider-Man
+	10000019, // Gundam
+	10000036, // Wukong
+	10000067, // Zhao Yun / Triệu Vân
+	10000075, // Lu Bu / Lữ Bố
 }
 
 // IsBotID reports whether charID belongs to an AI bot.
@@ -56,6 +60,190 @@ type BotMoveEvent struct {
 	X, Y      int16
 	MoveSpeed int16
 	Direction uint8
+}
+
+// BotNavState tracks Python-style 24px step motion and timing for an AI bot.
+type BotNavState struct {
+	FloatX, FloatY             float64
+	InitPos                    bool
+	DirX, DirY                 float64
+	SteerLockUntil             int64
+	LastSentX, LastSentY       int16
+	LastSentAt                 int64
+	LastSentDir                uint8
+	MotionStartX, MotionStartY int16
+	MotionDestX, MotionDestY   int16
+	MotionStartAt, MotionEndAt int64
+	PrevStepX, PrevStepY       int16
+	AStarCooldownUntil         int64
+	AStarDir                   uint8
+	Moving                     bool
+	PrevTargetID               uint32
+	PrevTargetX, PrevTargetY   float64
+	PrevTargetAt               int64
+	TargetVX, TargetVY         float64
+}
+
+type astarNode struct {
+	x, y     int16
+	g, f     float64
+	firstDir uint8
+	index    int
+}
+
+type astarHeap []*astarNode
+
+func (h astarHeap) Len() int           { return len(h) }
+func (h astarHeap) Less(i, j int) bool { return h[i].f < h[j].f }
+func (h astarHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i]; h[i].index = i; h[j].index = j }
+func (h *astarHeap) Push(x any)        { n := x.(*astarNode); n.index = len(*h); *h = append(*h, n) }
+func (h *astarHeap) Pop() any {
+	old := *h
+	n := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return n
+}
+
+// botCanStandStatic checks arena bounds, solid/water walls, and alive NPC walls (used inside A* so it stays fast).
+func botCanStandStatic(bs *BattleState, npcWalls []WallRect, x, y float64) bool {
+	if bs.MapBounds.Right > bs.MapBounds.Left && bs.MapBounds.Bottom > bs.MapBounds.Top {
+		if x < float64(bs.MapBounds.Left)+TankMoveHalf || x > float64(bs.MapBounds.Right)-TankMoveHalf ||
+			y < float64(bs.MapBounds.Top)+TankMoveHalf || y > float64(bs.MapBounds.Bottom)-TankMoveHalf {
+			return false
+		}
+	}
+	for _, w := range bs.MoveWalls {
+		if x >= w.Left-TankMoveHalf && x <= w.Right+TankMoveHalf && y >= w.Top-TankMoveHalf && y <= w.Bottom+TankMoveHalf {
+			return false
+		}
+	}
+	for _, w := range npcWalls {
+		if x >= w.Left-TankMoveHalf && x <= w.Right+TankMoveHalf && y >= w.Top-TankMoveHalf && y <= w.Bottom+TankMoveHalf {
+			return false
+		}
+	}
+	return true
+}
+
+// botAStarFirstDir runs lightweight bounded A* on 24px steps (up to 64 expansions) to route around walls without stalling the tick loop.
+func botAStarFirstDir(bs *BattleState, npcWalls []WallRect, startX, startY int16, goalX, goalY float64, avoidX, avoidY int16) uint8 {
+	type key struct{ x, y int16 }
+	pq := &astarHeap{}
+	heap.Init(pq)
+	bestG := map[key]float64{{startX, startY}: 0}
+	heap.Push(pq, &astarNode{
+		x: startX, y: startY, g: 0,
+		f: math.Hypot(goalX-float64(startX), goalY-float64(startY)), firstDir: 8,
+	})
+	bestFallbackDir := uint8(8)
+	bestFallbackDist := math.Hypot(goalX-float64(startX), goalY-float64(startY))
+
+	const maxExpansions = 64
+	expansions := 0
+	for pq.Len() > 0 && expansions < maxExpansions {
+		cur := heap.Pop(pq).(*astarNode)
+		expansions++
+		curDist := math.Hypot(goalX-float64(cur.x), goalY-float64(cur.y))
+		if cur.firstDir < 8 && curDist < bestFallbackDist {
+			bestFallbackDist = curDist
+			bestFallbackDir = cur.firstDir
+		}
+		if curDist <= 34.0 && cur.firstDir < 8 {
+			return cur.firstDir
+		}
+		for dirIdx := uint8(0); dirIdx < 8; dirIdx++ {
+			vec := clientStepVecs[dirIdx]
+			nx := cur.x + vec[0]*24
+			ny := cur.y + vec[1]*24
+			if cur.firstDir == 8 && nx == avoidX && ny == avoidY {
+				continue
+			}
+			if !botCanStandStatic(bs, npcWalls, float64(nx), float64(ny)) {
+				continue
+			}
+			stepCost := 24.0
+			if vec[0] != 0 && vec[1] != 0 {
+				stepCost = 33.94
+			}
+			ng := cur.g + stepCost
+			k := key{nx, ny}
+			if prev, ok := bestG[k]; ok && prev <= ng {
+				continue
+			}
+			bestG[k] = ng
+			fDir := cur.firstDir
+			if fDir == 8 {
+				fDir = dirIdx
+			}
+			h := math.Hypot(goalX-float64(nx), goalY-float64(ny))
+			heap.Push(pq, &astarNode{x: nx, y: ny, g: ng, f: ng + h*1.2, firstDir: fDir})
+		}
+	}
+	return bestFallbackDir
+}
+
+var clientStepVecs = [8][2]int16{
+	{-1, -1}, // 0: NW
+	{0, -1},  // 1: N
+	{1, -1},  // 2: NE
+	{1, 0},   // 3: E
+	{1, 1},   // 4: SE
+	{0, 1},   // 5: S
+	{-1, 1},  // 6: SW
+	{-1, 0},  // 7: W
+}
+
+// botDirFromVector maps (dx, dy) to the client's 8-way STEPS index (0=NW, 1=N, 2=NE, 3=E, 4=SE, 5=S, 6=SW, 7=W).
+func botDirFromVector(dx, dy float64) uint8 {
+	if dx == 0 && dy == 0 {
+		return 8
+	}
+	deg := math.Atan2(dx, -dy) * 180.0 / math.Pi
+	shifted := math.Mod(math.Mod(deg+22.0, 360.0)+360.0, 360.0)
+	return uint8((int(math.Floor(shifted/45.0)) + 1) % 8)
+}
+
+// botCanStand checks arena bounds, solid/water walls (padded by TankMoveHalf=36px),
+// alive NPC walls, and tank-to-tank separation just like human-controlled tanks.
+func botCanStand(bs *BattleState, npcWalls []WallRect, positions map[uint32]*MemberPos, selfID uint32, x, y, curX, curY float64) bool {
+	if bs.MapBounds.Right > bs.MapBounds.Left && bs.MapBounds.Bottom > bs.MapBounds.Top {
+		if x < float64(bs.MapBounds.Left)+TankMoveHalf || x > float64(bs.MapBounds.Right)-TankMoveHalf ||
+			y < float64(bs.MapBounds.Top)+TankMoveHalf || y > float64(bs.MapBounds.Bottom)-TankMoveHalf {
+			return false
+		}
+	}
+	for _, w := range bs.MoveWalls {
+		if x >= w.Left-TankMoveHalf && x <= w.Right+TankMoveHalf && y >= w.Top-TankMoveHalf && y <= w.Bottom+TankMoveHalf {
+			return false
+		}
+	}
+	for _, w := range npcWalls {
+		if x >= w.Left-TankMoveHalf && x <= w.Right+TankMoveHalf && y >= w.Top-TankMoveHalf && y <= w.Bottom+TankMoveHalf {
+			return false
+		}
+	}
+	const minTankDist = 42.0
+	var selfCamp uint8
+	if selfState, ok := bs.States[selfID]; ok {
+		selfCamp = selfState.Camp
+	}
+	for eid, es := range bs.States {
+		if eid == selfID || !es.Alive || (selfCamp != 0 && es.Camp == selfCamp) {
+			continue
+		}
+		ep := positions[eid]
+		if ep == nil {
+			continue
+		}
+		newD := math.Hypot(x-float64(ep.X), y-float64(ep.Y))
+		if newD < minTankDist {
+			curD := math.Hypot(curX-float64(ep.X), curY-float64(ep.Y))
+			if newD <= curD {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // BotFireEvent is emitted when an AI bot fires a basic shot.
@@ -99,6 +287,10 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 	var moves []BotMoveEvent
 	var fires []BotFireEvent
 	var skills []BotSkillEvent
+	npcWalls := NPCMovementWalls(bs.NPCs)
+	if bs.BotNav == nil {
+		bs.BotNav = make(map[uint32]*BotNavState)
+	}
 
 	for botID, bot := range bs.States {
 		if !IsBotID(botID) || !bot.Alive {
@@ -176,113 +368,230 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 			}
 		}
 
-		// 1. Movement: use elite goal position or basic pursuit/dodge
+		// 1. Movement: Python-faithful 24px step motion timed by exact moveSpeed (1 packet per 24px/34px step)
 		cfg := GetTankConfig(bot.TankID)
-		moveSpeed := float64(cfg.MoveSpeed)
+		moveSpeed := float64(CalcMoveSpeedLocked(bot, int32(cfg.MoveSpeed), nowMS))
 		if moveSpeed <= 0 {
-			moveSpeed = 180
-		}
-		step := moveSpeed * (float64(TickIntervalMS) / 1000.0)
-
-		// Use elite movement goal if available
-		goalX, goalY := targetX, targetY
-		if decision != nil {
-			goalX = decision.GoalX
-			goalY = decision.GoalY
+			moveSpeed = 170
 		}
 
-		dx := goalX - float64(bpos.X)
-		dy := goalY - float64(bpos.Y)
-		baseAngle := math.Atan2(dy, dx)
-		wantMove := math.Hypot(dx, dy) > 60 // Tighter threshold with elite positioning
+		nav := bs.BotNav[botID]
+		if nav == nil {
+			nav = &BotNavState{}
+			bs.BotNav[botID] = nav
+		}
+		if !nav.InitPos {
+			nav.FloatX = float64(bpos.X)
+			nav.FloatY = float64(bpos.Y)
+			nav.MotionStartX, nav.MotionStartY = bpos.X, bpos.Y
+			nav.MotionDestX, nav.MotionDestY = bpos.X, bpos.Y
+			nav.LastSentDir = 8
+			nav.InitPos = true
+		}
 
-		// Elite evasion: check for projectile dodging
-		if !wantMove || (decision != nil && !decision.Retreat) {
-			evX, evY, shouldEvade := eliteEvade(
-				float64(bpos.X), float64(bpos.Y),
-				goalX, goalY,
-				bs.Bullets, bs.MoveWalls, moveSpeed, nowMS)
-			if shouldEvade {
-				baseAngle = math.Atan2(evY-float64(bpos.Y), evX-float64(bpos.X))
-				wantMove = true
+		// If currently mid-step, interpolate server position linearly to match client movement and do not emit extra SyncSceneMove
+		if nav.Moving && nowMS < nav.MotionEndAt && nav.MotionEndAt > nav.MotionStartAt {
+			ratio := float64(nowMS-nav.MotionStartAt) / float64(nav.MotionEndAt-nav.MotionStartAt)
+			if ratio < 0 {
+				ratio = 0
+			} else if ratio > 1 {
+				ratio = 1
 			}
-		}
-
-		// Fallback: check for incoming enemy bullets within 150px to sidestep
-		if !wantMove {
-			for _, eb := range bs.Bullets {
-				if eb.Camp == bot.Camp {
-					continue
+			curX := float64(nav.MotionStartX) + float64(nav.MotionDestX-nav.MotionStartX)*ratio
+			curY := float64(nav.MotionStartY) + float64(nav.MotionDestY-nav.MotionStartY)*ratio
+			nav.FloatX, nav.FloatY = curX, curY
+			bpos.X = int16(math.Round(curX))
+			bpos.Y = int16(math.Round(curY))
+			if setPos != nil {
+				setPos(botID, bpos.X, bpos.Y)
+			}
+		} else {
+			// Arrived at step destination (or idle)
+			if nav.Moving {
+				nav.FloatX = float64(nav.MotionDestX)
+				nav.FloatY = float64(nav.MotionDestY)
+				bpos.X = nav.MotionDestX
+				bpos.Y = nav.MotionDestY
+				if setPos != nil {
+					setPos(botID, bpos.X, bpos.Y)
 				}
-				ebx, eby := eb.BulletPos(nowMS)
-				if math.Hypot(ebx-float64(bpos.X), eby-float64(bpos.Y)) <= 150 {
-					bAng := math.Atan2(eb.DestY-eb.StartY, eb.DestX-eb.StartX)
-					baseAngle = bAng + math.Pi/2
+			}
+
+			goalX, goalY := targetX, targetY
+			isRetreating := false
+			if decision != nil {
+				goalX = decision.GoalX
+				goalY = decision.GoalY
+				isRetreating = decision.Retreat
+			}
+			minStopDist := 80.0
+			holdForHeal := false
+			if rx, ry, holdPos, ok := ChooseBotResourceGoal(bs, botID, bot, nav.FloatX, nav.FloatY, isRetreating, nowMS); ok {
+				goalX, goalY = rx, ry
+				holdForHeal = holdPos
+				minStopDist = 36.0
+			}
+			dx := goalX - nav.FloatX
+			dy := goalY - nav.FloatY
+			wantMove := !holdForHeal && math.Hypot(dx, dy) > minStopDist && bs.canMoveLocked(botID, nowMS)
+
+			if bs.canMoveLocked(botID, nowMS) && (!wantMove || (decision != nil && !decision.Retreat)) {
+				evX, evY, shouldEvade := eliteEvade(
+					nav.FloatX, nav.FloatY,
+					goalX, goalY,
+					bs.Bullets, bs.MoveWalls, moveSpeed, nowMS)
+				if shouldEvade {
+					goalX, goalY = evX, evY
 					wantMove = true
-					break
 				}
 			}
-		}
 
-		if wantMove {
-			// Sweep angles (0, ±35°, ±70°, ±110°) to steer around walls/obstacles
-			angles := []float64{0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9}
-			for _, off := range angles {
-				ang := baseAngle + off
-				nx := float64(bpos.X) + math.Cos(ang)*step
-				ny := float64(bpos.Y) + math.Sin(ang)*step
-				if !PointInsideWall(bs.MoveWalls, nx, ny) {
-					bpos.X = int16(nx)
-					bpos.Y = int16(ny)
-					if setPos != nil {
-						setPos(botID, bpos.X, bpos.Y)
+			if !wantMove && bs.canMoveLocked(botID, nowMS) {
+				for _, eb := range bs.Bullets {
+					if eb.Camp == bot.Camp {
+						continue
 					}
-					dir := uint8(2)
-					if math.Abs(math.Cos(ang)) > math.Abs(math.Sin(ang)) {
-						if math.Cos(ang) < 0 {
-							dir = 4
+					ebx, eby := eb.BulletPos(nowMS)
+					if math.Hypot(ebx-nav.FloatX, eby-nav.FloatY) <= 150 {
+						bAng := math.Atan2(eb.DestY-eb.StartY, eb.DestX-eb.StartX) + math.Pi/2
+						goalX = nav.FloatX + math.Cos(bAng)*120
+						goalY = nav.FloatY + math.Sin(bAng)*120
+						wantMove = true
+						break
+					}
+				}
+			}
+
+			startedStep := false
+			if wantMove {
+				// Use cached/throttled bounded A* when direct line to goal is blocked by a wall
+				bestDir := uint8(8)
+				var bestDestX, bestDestY int16
+				if blocked, _ := SegmentHitsWall(bs.MoveWalls, float64(bpos.X), float64(bpos.Y), goalX, goalY); blocked {
+					if nowMS >= nav.AStarCooldownUntil || nav.AStarDir >= 8 {
+						nav.AStarDir = botAStarFirstDir(bs, npcWalls, bpos.X, bpos.Y, goalX, goalY, nav.PrevStepX, nav.PrevStepY)
+						nav.AStarCooldownUntil = nowMS + 450
+					}
+					if aDir := nav.AStarDir; aDir < 8 {
+						vec := clientStepVecs[aDir]
+						candX := bpos.X + vec[0]*24
+						candY := bpos.Y + vec[1]*24
+						if botCanStand(bs, npcWalls, positions, botID, float64(candX), float64(candY), nav.FloatX, nav.FloatY) {
+							bestDir = aDir
+							bestDestX = candX
+							bestDestY = candY
+						} else {
+							nav.AStarCooldownUntil = 0
 						}
-					} else if math.Sin(ang) > 0 {
-						dir = 3
-					} else {
-						dir = 1
 					}
+				}
+				if bestDir == 8 {
+					// Pick best 24px 8-way step toward (goalX, goalY) using open-corridor lookahead & anti-oscillation
+					bestScore := math.MaxFloat64
+					curDist := math.Hypot(goalX-nav.FloatX, goalY-nav.FloatY)
+					for dirIdx := uint8(0); dirIdx < 8; dirIdx++ {
+						vec := clientStepVecs[dirIdx]
+						nx := float64(bpos.X + vec[0]*24)
+						ny := float64(bpos.Y + vec[1]*24)
+						if !botCanStand(bs, npcWalls, positions, botID, nx, ny, nav.FloatX, nav.FloatY) {
+							continue
+						}
+						d := math.Hypot(goalX-nx, goalY-ny)
+						clearBonus := 0.0
+						for k := int16(2); k <= 4; k++ {
+							if !botCanStand(bs, npcWalls, positions, botID, float64(bpos.X+vec[0]*24*k), float64(bpos.Y+vec[1]*24*k), nav.FloatX, nav.FloatY) {
+								break
+							}
+							clearBonus += 12.0
+						}
+						oscPenalty := 0.0
+						if (nav.LastSentDir < 8 && (dirIdx+4)%8 == nav.LastSentDir) || (bpos.X+vec[0]*24 == nav.PrevStepX && bpos.Y+vec[1]*24 == nav.PrevStepY) {
+							oscPenalty = 120.0
+						}
+						if d >= curDist {
+							oscPenalty += 10.0
+						}
+						hazardPenalty := EvaluatePointHazard(bs, botID, bot, nx, ny, nowMS)
+						score := d - clearBonus + oscPenalty + hazardPenalty
+						if score < bestScore {
+							bestScore = score
+							bestDir = dirIdx
+							bestDestX = int16(math.Round(nx))
+							bestDestY = int16(math.Round(ny))
+						}
+					}
+				}
+				if bestDir < 8 {
+					stepDist := math.Hypot(float64(bestDestX-bpos.X), float64(bestDestY-bpos.Y))
+					durMS := int64(math.Round(stepDist * 1000.0 / moveSpeed))
+					if durMS < 50 {
+						durMS = 50
+					}
+					nav.PrevStepX, nav.PrevStepY = bpos.X, bpos.Y
+					nav.Moving = true
+					nav.MotionStartX, nav.MotionStartY = bpos.X, bpos.Y
+					nav.MotionDestX, nav.MotionDestY = bestDestX, bestDestY
+					nav.MotionStartAt = nowMS
+					nav.MotionEndAt = nowMS + durMS
+					nav.LastSentX, nav.LastSentY = bpos.X, bpos.Y
+					nav.LastSentAt = nowMS
+					nav.LastSentDir = bestDir
+					startedStep = true
 					moves = append(moves, BotMoveEvent{
 						BotID:     botID,
 						X:         bpos.X,
 						Y:         bpos.Y,
 						MoveSpeed: int16(moveSpeed),
-						Direction: dir,
+						Direction: bestDir,
 					})
-					break
 				}
+			}
+			if !startedStep && nav.Moving {
+				nav.Moving = false
+				nav.MotionStartX, nav.MotionStartY = bpos.X, bpos.Y
+				nav.MotionDestX, nav.MotionDestY = bpos.X, bpos.Y
+				nav.MotionEndAt = nowMS
+				moves = append(moves, BotMoveEvent{
+					BotID:     botID,
+					X:         bpos.X,
+					Y:         bpos.Y,
+					MoveSpeed: 0,
+					Direction: nav.LastSentDir,
+				})
 			}
 		}
 
-		// 2. Auto-cast Skills E (1), Space (2), R (10) when in range and off cooldown
+		// 2. Tank-specific skill kit selection (E=1, Space=2, R=10)
 		if bot.Cooldowns == nil {
 			bot.Cooldowns = make(map[uint8]int64)
 		}
 		shouldFire := decision == nil || decision.ShouldFire
-		isRetreating := decision != nil && decision.Retreat
-		skillRange := 420.0
-		if isRetreating {
-			skillRange = 280 // shorter range when retreating
+		if slotNo, destX, destY, ok := chooseBotSkillSlot(bs, botID, bot, cfg, bpos, targetX, targetY, bestDist, decision, nowMS); ok {
+			skills = append(skills, BotSkillEvent{
+				BotID:  botID,
+				TankID: bot.TankID,
+				SlotNo: slotNo,
+				DestX:  destX,
+				DestY:  destY,
+			})
 		}
-		if bestDist <= skillRange && shouldFire {
-			for _, slotNo := range []uint8{10, 1, 2} {
-				if nowMS >= bot.Cooldowns[slotNo] {
-					bot.Cooldowns[slotNo] = nowMS + 8000 + int64(rand.Intn(3000))
-					skills = append(skills, BotSkillEvent{
-						BotID:  botID,
-						TankID: bot.TankID,
-						SlotNo: slotNo,
-						DestX:  int16(targetX),
-						DestY:  int16(targetY),
-					})
-					break
+
+		// Track target velocity for Python-style lead aiming
+		if decision != nil && decision.TargetID != 0 {
+			if nav.PrevTargetID == decision.TargetID && nowMS > nav.PrevTargetAt && nowMS-nav.PrevTargetAt <= 600 {
+				dt := float64(nowMS-nav.PrevTargetAt) / 1000.0
+				if dt > 0.01 {
+					nav.TargetVX = (targetX - nav.PrevTargetX) / dt
+					nav.TargetVY = (targetY - nav.PrevTargetY) / dt
 				}
+			} else {
+				nav.TargetVX, nav.TargetVY = 0, 0
 			}
+			nav.PrevTargetID = decision.TargetID
+			nav.PrevTargetX, nav.PrevTargetY = targetX, targetY
+			nav.PrevTargetAt = nowMS
+		} else {
+			nav.TargetVX, nav.TargetVY = 0, 0
 		}
 
 		// 3. Fire normal shot when in range and off fire cooldown
@@ -291,7 +600,7 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 			fireMS = 700
 		}
 		fireRange := math.Max(600, float64(cfg.NormalBullet.Range)+65)
-		if (decision != nil || bestDist <= fireRange) && nowMS >= bot.Cooldowns[0] && shouldFire {
+		if bestDist <= fireRange && nowMS >= bot.Cooldowns[0] && (shouldFire || (decision != nil && decision.Retreat)) && BotHasClearShot(bs, float64(bpos.X), float64(bpos.Y), targetX, targetY) {
 			bot.Cooldowns[0] = nowMS + fireMS + int64(rand.Intn(200))
 			bid := nextBulletID()
 			tpl := cfg.NormalBullet.Template
@@ -301,6 +610,15 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 			spd := int16(cfg.NormalBullet.Speed)
 			if spd <= 0 {
 				spd = 600
+			}
+			aimX, aimY := targetX, targetY
+			if nav.TargetVX != 0 || nav.TargetVY != 0 {
+				leadT := bestDist / float64(spd)
+				if leadT > 0.55 {
+					leadT = 0.55
+				}
+				aimX += nav.TargetVX * leadT
+				aimY += nav.TargetVY * leadT
 			}
 			power := cfg.Combat.Attack
 			school := "physical"
@@ -324,8 +642,8 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 				Template:  tpl,
 				StartX:    float64(bpos.X),
 				StartY:    float64(bpos.Y),
-				DestX:     targetX,
-				DestY:     targetY,
+				DestX:     aimX,
+				DestY:     aimY,
 				Speed:     float64(spd),
 				StartTime: nowMS,
 				LifeMS:    lifeMS,
@@ -340,8 +658,8 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 				Template: tpl,
 				StartX:   bpos.X,
 				StartY:   bpos.Y,
-				DestX:    int16(targetX),
-				DestY:    int16(targetY),
+				DestX:    int16(aimX),
+				DestY:    int16(aimY),
 				Speed:    spd,
 			})
 		}

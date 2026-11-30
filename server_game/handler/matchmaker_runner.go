@@ -69,29 +69,22 @@ func ConfirmMatchedRoom(charID, sceneID uint32) bool {
 }
 
 func launchMatchedRoom(room *game.Room, roomMgr *game.RoomManager, broadcast *game.Broadcaster, runner *WSConn) {
-	room.State = 1
-	roomMgr.ResetLoaded(room.ID)
 	memberIDs := roomMgr.GetMembers(room.ID)
-	for _, mid := range memberIDs {
-		if game.IsBotID(mid) {
-			roomMgr.MarkLoaded(room.ID, mid)
-		}
-	}
 	briefs := roomMgr.GetMemberBriefs(room.ID)
-	startRoomType := room.Type
-	if startRoomType >= 1 && startRoomType <= 9 {
-		startRoomType = 2
-	}
 	stopMatchFrame := protocol.EncodeNotifyStopMatch()
 	enterRoomFrame := protocol.EncodeEnterRoomOk(room.ID, room.OwnerID, room.Name, room.Type, room.Mode, room.MapID, room.Password, briefs...)
-	startFrame := protocol.EncodeNotifyStartGame(room.ID, room.MapID, startRoomType, briefs, 0)
 
 	for _, mid := range memberIDs {
 		if !game.IsBotID(mid) {
 			broadcast.SendTo(mid, stopMatchFrame)
 			broadcast.SendTo(mid, enterRoomFrame)
-			broadcast.SendTo(mid, startFrame)
 		}
+	}
+
+	if !game.IsPveRoom(room) {
+		beginTankSelectPhaseForRoom(room, roomMgr, broadcast, runner)
+	} else {
+		finishTankSelectAndStartGameForRoom(room, roomMgr, broadcast, runner)
 	}
 	log.Printf("[matchmaker] launched room=%d type=%d map=%d players=%v", room.ID, room.Type, room.MapID, memberIDs)
 
