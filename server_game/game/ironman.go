@@ -16,14 +16,14 @@ const (
 	ironManTankID = 10000001
 
 	// Skill IDs
-	ironBasicNormal  = 363100
-	ironSkillE       = 363201
-	ironSkillEArea   = 363204
-	ironSkillEHit    = 363205
-	ironSkillSpace   = 363301
-	ironSkillBeam    = 363501
-	ironSkillCancel  = 363601
-	ironSkillR       = 363401
+	ironBasicNormal = 363100
+	ironSkillE      = 363201
+	ironSkillEArea  = 363204
+	ironSkillEHit   = 363205
+	ironSkillSpace  = 363301
+	ironSkillBeam   = 363501
+	ironSkillCancel = 363601
+	ironSkillR      = 363401
 
 	// Buff IDs
 	ironBuffShield      = 363102 // 30% MaxHP passive shield
@@ -62,8 +62,10 @@ type IronManBehavior struct {
 
 	shieldActive   bool
 	shieldHP       int32
+	shieldMaxHP    int32
 	shieldReturnMS int64
 
+	readySkill   uint32
 	channeling   bool
 	chanEndMS    int64
 	chanNextTick int64
@@ -74,7 +76,17 @@ type IronManBehavior struct {
 	chanGen      uint64
 }
 
-func ironManMaxShieldHP() int32 {
+func ironManMaxShieldHP(ctx *ActorContext) int32 {
+	if ctx != nil {
+		for _, a := range ctx.Actors {
+			if a.ID == ctx.ActorID && a.MaxHP > 0 {
+				return int32(math.Round(float64(a.MaxHP) * 0.30))
+			}
+		}
+		if ctx.Config != nil && ctx.Config.HP > 0 {
+			return int32(math.Round(float64(ctx.Config.HP) * 0.30))
+		}
+	}
 	maxHP := int32(2325)
 	if base, ok := tankBaseStatsTable[ironManTankID]; ok && base.HP > 0 {
 		maxHP = base.HP
@@ -89,8 +101,10 @@ func (im *IronManBehavior) OnSpawn(ctx *ActorContext) {
 	im.castEpoch++
 	im.shieldEpoch++
 	im.shieldActive = false
-	im.shieldHP = ironManMaxShieldHP()
+	im.shieldMaxHP = ironManMaxShieldHP(ctx)
+	im.shieldHP = im.shieldMaxHP
 	im.shieldReturnMS = 0
+	im.readySkill = 0
 	im.channeling = false
 	im.chanEndMS = 0
 	im.chanNextTick = 0
@@ -99,16 +113,44 @@ func (im *IronManBehavior) OnSpawn(ctx *ActorContext) {
 	im.chanGen++
 }
 
-func (im *IronManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
+func (im *IronManBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+
+	im.shieldMaxHP = ironManMaxShieldHP(ctx)
+	im.shieldHP = im.shieldMaxHP
+	im.shieldActive = true
+	im.shieldReturnMS = 0
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID: ctx.ActorID, TemplateID: ironBuffShield, InstID: ironBuffShield, Stacks: 1,
+		}},
+		Shields: []ShieldEvent{{
+			TargetID: ctx.ActorID, MaxHPPct: 0.30,
+		}},
+	}
+}
+
+func resolveIronManAim(ctx *ActorContext, targetX, targetY int16) (int16, int16) {
+	if targetX != 0 || targetY != 0 {
+		return targetX, targetY
+	}
+	return ctx.TargetX, ctx.TargetY
+}
+
+func (im *IronManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, targetX, targetY int16) ActionResult {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	ax, ay := resolveIronManAim(ctx, targetX, targetY)
 
-	// Grant initial passive shield on first combat action if not yet initialized
+	// Grant initial passive shield on first combat action if OnSpawnResult wasn't dispatched (e.g. unit tests)
 	var initRes ActionResult
 	if !im.shieldActive && im.shieldReturnMS == 0 && im.shieldHP > 0 {
 		im.shieldActive = true
+		im.shieldMaxHP = ironManMaxShieldHP(ctx)
+		im.shieldHP = im.shieldMaxHP
 		initRes.Buffs = append(initRes.Buffs, BuffEvent{
 			TargetID: ctx.ActorID, TemplateID: ironBuffShield, InstID: ironBuffShield, Stacks: 1,
 		})
@@ -120,13 +162,13 @@ func (im *IronManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID u
 	var res ActionResult
 	switch slotNo {
 	case 0:
-		res = im.useBasic(ctx)
+		res = im.useBasic(ctx, ax, ay)
 	case 1:
-		res = im.useSkillE(ctx)
+		res = im.useSkillE(ctx, ax, ay)
 	case 2:
-		res = im.useSkillSpace(ctx, now)
-	case 10:
-		res = im.useSkillR(ctx)
+		res = im.useSkillSpace(ctx, now, ax, ay)
+	case 3, 10:
+		res = im.useSkillR(ctx, ax, ay)
 	}
 
 	res.Buffs = append(initRes.Buffs, res.Buffs...)
@@ -134,8 +176,8 @@ func (im *IronManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID u
 	return res
 }
 
-func (im *IronManBehavior) useBasic(ctx *ActorContext) ActionResult {
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, true)
+func (im *IronManBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 480, true)
 	return ActionResult{
 		BypassMPCost: true,
 		Fires: []FireEvent{{
@@ -152,30 +194,37 @@ func (im *IronManBehavior) useBasic(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (im *IronManBehavior) useSkillE(ctx *ActorContext) ActionResult {
+func (im *IronManBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionResult {
 	var res ActionResult
 	res.BypassMPCost = true
 	res.Cooldowns = []CooldownEvent{{SlotNo: 1, SkillID: ironSkillE, CooldownMS: 8000}}
+	res.Moves = []MoveEvent{{
+		TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5,
+	}}
 	res.Skills = []SkillEvent{{
 		Template: ironSkillE,
 		StartX:   ctx.PosX,
 		StartY:   ctx.PosY,
-		DestX:    ctx.TargetX,
-		DestY:    ctx.TargetY,
+		DestX:    aimX,
+		DestY:    aimY,
 		Ready:    1,
 	}}
+	im.readySkill = ironSkillE
 
 	epoch := im.castEpoch
 	actorID := ctx.ActorID
 	camp := ctx.Camp
 	startX, startY := ctx.PosX, ctx.PosY
-	destX, destY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 600, false)
+	destX, destY := Aimed(startX, startY, aimX, aimY, 600, false)
 
 	res.Delayed = []DelayedAction{{
 		DelayMS: 100,
 		Run: func() ActionResult {
 			im.mu.Lock()
 			cancelled := im.castEpoch != epoch
+			if !cancelled && im.readySkill == ironSkillE {
+				im.readySkill = 0
+			}
 			im.mu.Unlock()
 			if cancelled {
 				return ActionResult{}
@@ -189,12 +238,14 @@ func (im *IronManBehavior) useSkillE(ctx *ActorContext) ActionResult {
 				DestY:    destY,
 			}}
 			prep.Objects = []ObjectEvent{{
-				Template: ironSkillE,
-				PosX:     destX,
-				PosY:     destY,
-				Camp:     camp,
-				OwnerID:  actorID,
-				LifeMS:   50,
+				Template:        ironSkillE,
+				PosX:            destX,
+				PosY:            destY,
+				Camp:            camp,
+				OwnerID:         actorID,
+				LifeMS:          50,
+				ObjectKind:      4,
+				DestroyOnExpire: true,
 			}}
 
 			var startArea DelayedAction
@@ -214,6 +265,7 @@ func (im *IronManBehavior) useSkillE(ctx *ActorContext) ActionResult {
 					Camp:            camp,
 					OwnerID:         actorID,
 					LifeMS:          3000,
+					ObjectKind:      4,
 					DestroyOnExpire: true,
 				}}
 				for offset := 500; offset <= 3000; offset += 500 {
@@ -260,9 +312,11 @@ func (im *IronManBehavior) useSkillE(ctx *ActorContext) ActionResult {
 	return res
 }
 
-func (im *IronManBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResult {
+func (im *IronManBehavior) useSkillSpace(ctx *ActorContext, now int64, aimX, aimY int16) ActionResult {
 	if im.channeling {
 		if !im.cancelReady {
+			im.chanDestX = aimX
+			im.chanDestY = aimY
 			return ActionResult{BypassCooldown: true, BypassMPCost: true}
 		}
 		res := im.stopChannelLocked(ctx)
@@ -274,24 +328,31 @@ func (im *IronManBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionRes
 	var res ActionResult
 	res.BypassMPCost = true
 	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: ironSkillSpace, CooldownMS: 20000}}
+	res.Moves = []MoveEvent{{
+		TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5,
+	}}
 	res.Skills = []SkillEvent{{
 		Template: ironSkillSpace,
 		StartX:   ctx.PosX,
 		StartY:   ctx.PosY,
-		DestX:    ctx.TargetX,
-		DestY:    ctx.TargetY,
+		DestX:    aimX,
+		DestY:    aimY,
 		Ready:    1,
 	}}
+	im.readySkill = ironSkillSpace
 
 	epoch := im.castEpoch
 	actorID := ctx.ActorID
-	destX, destY := ctx.TargetX, ctx.TargetY
+	destX, destY := aimX, aimY
 
 	res.Delayed = []DelayedAction{{
 		DelayMS: 50,
 		Run: func() ActionResult {
 			im.mu.Lock()
 			defer im.mu.Unlock()
+			if im.readySkill == ironSkillSpace {
+				im.readySkill = 0
+			}
 			if im.castEpoch != epoch {
 				return ActionResult{}
 			}
@@ -308,7 +369,8 @@ func (im *IronManBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionRes
 			// Space refreshes the passive shield
 			im.shieldEpoch++
 			im.shieldActive = true
-			im.shieldHP = ironManMaxShieldHP()
+			im.shieldMaxHP = ironManMaxShieldHP(ctx)
+			im.shieldHP = im.shieldMaxHP
 			im.shieldReturnMS = 0
 
 			var chanRes ActionResult
@@ -352,7 +414,7 @@ func (im *IronManBehavior) stopChannelLocked(ctx *ActorContext) ActionResult {
 	res.Buffs = append(res.Buffs, BuffEvent{
 		TargetID: ctx.ActorID, TemplateID: ironSkillCancel, InstID: ironSkillCancel, Remove: true,
 	})
-	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: ironSkillSpace}}
+	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: ironSkillSpace, PreserveCooldown: true}}
 	res.SkillStops = []SkillStopEvent{
 		{CasterID: ctx.ActorID, SkillID: ironSkillSpace},
 		{CasterID: ctx.ActorID, SkillID: ironSkillBeam},
@@ -360,28 +422,35 @@ func (im *IronManBehavior) stopChannelLocked(ctx *ActorContext) ActionResult {
 	return res
 }
 
-func (im *IronManBehavior) useSkillR(ctx *ActorContext) ActionResult {
+func (im *IronManBehavior) useSkillR(ctx *ActorContext, aimX, aimY int16) ActionResult {
 	var res ActionResult
 	res.BypassMPCost = true
 	res.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: ironSkillR, CooldownMS: 6000}}
+	res.Moves = []MoveEvent{{
+		TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5,
+	}}
 	res.Skills = []SkillEvent{{
 		Template: ironSkillR,
 		StartX:   ctx.PosX,
 		StartY:   ctx.PosY,
-		DestX:    ctx.TargetX,
-		DestY:    ctx.TargetY,
+		DestX:    aimX,
+		DestY:    aimY,
 		Ready:    1,
 	}}
+	im.readySkill = ironSkillR
 
 	epoch := im.castEpoch
 	startX, startY := ctx.PosX, ctx.PosY
-	destX, destY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 600, true)
+	destX, destY := Aimed(startX, startY, aimX, aimY, 600, true)
 
 	res.Delayed = []DelayedAction{{
 		DelayMS: 100,
 		Run: func() ActionResult {
 			im.mu.Lock()
 			cancelled := im.castEpoch != epoch
+			if !cancelled && im.readySkill == ironSkillR {
+				im.readySkill = 0
+			}
 			im.mu.Unlock()
 			if cancelled {
 				return ActionResult{}
@@ -425,21 +494,28 @@ func (im *IronManBehavior) OnBulletHit(ctx *ActorContext, template uint32, targe
 	}
 }
 
-func (im *IronManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
+func (im *IronManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 
 	now := time.Now().UnixMilli()
 	var res ActionResult
 
-	if isKill {
+	if ctx.Killed {
 		im.castEpoch++
 		im.shieldEpoch++
 		im.shieldActive = false
 		im.shieldHP = 0
 		im.shieldReturnMS = 0
+		if im.readySkill != 0 {
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: im.readySkill})
+			im.readySkill = 0
+		}
 		if im.channeling {
-			res = im.stopChannelLocked(ctx)
+			stopRes := im.stopChannelLocked(ctx)
+			res.Buffs = append(res.Buffs, stopRes.Buffs...)
+			res.SlotSwaps = append(res.SlotSwaps, stopRes.SlotSwaps...)
+			res.SkillStops = append(res.SkillStops, stopRes.SkillStops...)
 		}
 		return res
 	}
@@ -482,7 +558,8 @@ func (im *IronManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	// 1. Passive shield return after 15000ms
 	if !im.shieldActive && im.shieldReturnMS > 0 && nowMS >= im.shieldReturnMS {
 		im.shieldActive = true
-		im.shieldHP = ironManMaxShieldHP()
+		im.shieldMaxHP = ironManMaxShieldHP(ctx)
+		im.shieldHP = im.shieldMaxHP
 		im.shieldReturnMS = 0
 		res.Buffs = append(res.Buffs,
 			BuffEvent{TargetID: ctx.ActorID, TemplateID: ironBuffShieldWait, InstID: ironBuffShieldWait, Remove: true},

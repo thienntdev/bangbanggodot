@@ -384,8 +384,7 @@ func _parts(fx: Dictionary, battle) -> Array:
 						"offset": _vec(ex.get("xo")), "every": maxf(1.0, float(ex.get("xi", 1))), "bottom": false})
 		"fire":
 			var bullet: Dictionary = fx.bullet
-			prepare(bullet, battle)
-			var ex: Dictionary = pack.exhibit(int(pack.skill(int(bullet.template)).get("b", 0)))
+			var ex: Dictionary = prepare(bullet, battle)
 			if ex.has("u") and (flashy or ex.has("uk")):
 				parts.append({"key": ex.u, "pos": bullet.start, "angle": rotation(bullet.start, bullet.dest) if ex.has("ud") else 0.0, 
 					"offset": Vector2.ZERO, "every": 1.0, "bottom": ex.has("l")})
@@ -402,7 +401,7 @@ func _parts(fx: Dictionary, battle) -> Array:
 					parts.append({"key": ex.u, "pos": at, "angle": rotation(fx.start, fx.pos) if ex.has("ud") else 0.0, 
 						"offset": Vector2.ZERO, "every": 1.0, "bottom": ex.has("l"), "use": true, "loop": fx.get("hold", false)})
 				if ex.has("x") and (flashy or ex.has("xk")):
-					parts.append({"key": ex.x, "pos": fx.pos, "angle": rotation(Vector2(fx.start.x, fx.start.x), fx.pos) if ex.has("xr") else 0.0, 
+					parts.append({"key": ex.x, "pos": fx.pos, "angle": rotation(fx.start, fx.pos) if ex.has("xr") else 0.0, 
 						"offset": _vec(ex.get("xo")), "every": maxf(1.0, float(ex.get("xi", 1))), "bottom": false})
 
 			var name_key: String = pack.skill_name(int(fx.skill))

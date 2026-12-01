@@ -85,4 +85,22 @@ func TestMinionRegistrationAndSkills(t *testing.T) {
 	if len(rHit.AreaHits) != 1 || rHit.AreaHits[0].DamageMult != 1.99 || rHit.AreaHits[0].Shape != "rect" {
 		t.Fatalf("expected 1.99x rect freeze laser after 600ms, got %+v", rHit.AreaHits)
 	}
+	if len(rHit.Skills) != 1 || rHit.Skills[0].Template != mnSkillR || rHit.Skills[0].Ready != 0 {
+		t.Fatalf("expected R release SkillEvent with Ready=0, got %+v", rHit.Skills)
+	}
+
+	// Turret targeting via ctx.NearestEnemy + ObjectKind check
+	if ResolveObjectKind(mnObjTurret, e1.Objects[0].ObjectKind, e1.Objects[0].DestroyOnExpire) != 5 {
+		t.Fatalf("expected Minion turret object kind=5 (AINpc)")
+	}
+	if ResolveObjectKind(mnSkillSpace, sp.Objects[0].ObjectKind, sp.Objects[0].DestroyOnExpire) != 4 {
+		t.Fatalf("expected Minion Space prepare object kind=4 (SceneItem)")
+	}
+	ctxWithEnemy := newMinionTestCtx()
+	ctxWithEnemy.TargetX, ctxWithEnemy.TargetY = 0, 0
+	ctxWithEnemy.Actors = []ActorPosSnapshot{{ID: 202, Camp: 2, X: 700, Y: 700, HP: 1000, MaxHP: 1000, Alive: true}}
+	turretTick2 := b.OnTick(ctxWithEnemy, time.Now().UnixMilli()+5200)
+	if len(turretTick2.Fires) == 0 || turretTick2.Fires[0].DestY <= 500 {
+		t.Fatalf("expected turret to target live enemy at (700,700) instead of (0,0), got %+v", turretTick2.Fires)
+	}
 }

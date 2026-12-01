@@ -32,7 +32,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		power = 100
 	}
 	mult := ev.DamageMult
-	if mult <= 0 {
+	if ev.NoDamage {
+		mult = 0
+	} else if mult <= 0 {
 		mult = 1.0
 	}
 	raw := power * mult
@@ -120,6 +122,10 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				}
 			}
 		}
+		if ev.LowHPThreshold > 0 && ev.LowHPBonusMult > 0 && state.MaxHP > 0 && float64(state.HP) <= float64(state.MaxHP)*ev.LowHPThreshold {
+			hitRaw *= ev.LowHPBonusMult
+		}
+		executeNow := ev.ExecuteMaxHPPct > 0 && state.MaxHP > 0 && float64(state.HP) <= float64(state.MaxHP)*ev.ExecuteMaxHPPct
 		hitPierce := pierce
 		var critBonus float64
 		if hasAttacker {
@@ -149,24 +155,30 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if critChance > 0.75 {
 			critChance = 0.75
 		}
-		isCrit := ev.ForceCrit || (ev.Basic && ev.School != "true" && rand.Float64() < critChance)
-		dmgF := CalculateDamage(DamageParams{
-			Raw:           hitRaw,
-			School:        ev.School,
-			Pierce:        hitPierce,
-			TargetArmor:   targetArmor,
-			DefBonusPct:   defBonusPct,
-			DefBonusFlat:  defBonusFlat,
-			IncomingBonus: incomingBonus,
-			Reductions:    reductions,
-			Critical:      isCrit,
-		})
-		damage := int32(dmgF)
-		if damage < 1 {
-			damage = 1
-		}
+		var damage int32
+		var isCrit bool
 		var immune bool
-		damage, immune = applyDefenseModifiers(state, damage, now, ev.School)
+		if ev.NoDamage {
+			immune = state.DamageImmuneUntil > now
+		} else {
+			isCrit = ev.ForceCrit || (ev.Basic && ev.School != "true" && rand.Float64() < critChance)
+			dmgF := CalculateDamage(DamageParams{
+				Raw:           hitRaw,
+				School:        ev.School,
+				Pierce:        hitPierce,
+				TargetArmor:   targetArmor,
+				DefBonusPct:   defBonusPct,
+				DefBonusFlat:  defBonusFlat,
+				IncomingBonus: incomingBonus,
+				Reductions:    reductions,
+				Critical:      isCrit,
+			})
+			damage = int32(dmgF)
+			if damage < 1 {
+				damage = 1
+			}
+			damage, immune = applyDefenseModifiers(state, damage, now, ev.School)
+		}
 		if immune {
 			continue
 		}
@@ -226,119 +238,133 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				})
 			}
 		}
-		result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
-			TargetID:   memberID,
-			AttackerID: ownerID,
-			Damage:     damage,
-			IsSkill:    !ev.Basic,
-		})
-
-		hpBefore := state.HP
-		shieldAbsorbed := int32(0)
-		if state.Shield > 0 {
-			if state.Shield >= damage {
-				state.Shield -= damage
-				shieldAbsorbed = damage
-				damage = 0
-			} else {
-				shieldAbsorbed = state.Shield
-				damage -= state.Shield
-				state.Shield = 0
+		if !ev.NoDamage && executeNow {
+			damage = state.HP
+			if damage < 1 {
+				damage = 1
 			}
-			result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{
-				ObjID:  memberID,
-				Shield: state.Shield,
+			result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+				TargetID:   memberID,
+				AttackerID: ownerID,
+				Damage:     damage,
+				IsSkill:    !ev.Basic,
 			})
-		}
-
-		state.HP -= damage
-		if state.HP < 0 {
+			hpBefore := state.HP
 			state.HP = 0
-		}
-		hpLoss := hpBefore - state.HP
-		if hasAttacker {
-			attacker.DamageOut += shieldAbsorbed + hpLoss
-			if hpLoss > 0 && attacker.Alive {
-				vampPct := attacker.SkillLifesteal
-				if ev.Basic {
-					vampPct = attacker.BasicLifesteal
-				}
-				if vampHeal := LifestealAmount(hpLoss, vampPct); vampHeal > 0 {
-					atkBefore := attacker.HP
-					attacker.HP += vampHeal
-					if attacker.HP > attacker.MaxHP {
-						attacker.HP = attacker.MaxHP
-					}
-					if actualVamp := attacker.HP - atkBefore; actualVamp > 0 {
-						result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: ownerID, HP: attacker.HP})
-						result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: ownerID, Delta: actualVamp, CasterID: ownerID})
-					}
-				}
+			hpLoss := hpBefore
+			bs.recordAssistDamageLocked(memberID, ownerID, hpLoss, now)
+			if hasAttacker {
+				attacker.DamageOut += hpLoss
 			}
-		}
-		state.DamageIn += shieldAbsorbed + hpLoss
-		if ev.Lifesteal > 0 && hpLoss > 0 {
-			totalLifesteal += float64(hpLoss) * ev.Lifesteal
-		}
-
-		result.HpChanges = append(result.HpChanges, HpChangeEvent{
-			ObjID: memberID,
-			HP:    state.HP,
-		})
-		hpDelta := state.HP - hpBefore
-		if hpDelta != 0 || shieldAbsorbed > 0 {
-			delta := hpDelta
-			if shieldAbsorbed > 0 && delta == 0 {
-				delta = -shieldAbsorbed
-			}
-			result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
-				ObjID:    memberID,
-				Delta:    delta,
-				Crit:     isCrit,
-				CasterID: ownerID,
+			state.DamageIn += hpLoss
+			result.HpChanges = append(result.HpChanges, HpChangeEvent{
+				ObjID: memberID,
+				HP:    0,
 			})
-		}
-
-		if state.HP <= 0 {
+			if hpLoss > 0 {
+				result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
+					ObjID:    memberID,
+					Delta:    -hpLoss,
+					Crit:     false,
+					CasterID: ownerID,
+				})
+			}
 			if checkDeathRescueLocked(state, memberID, now, &result) {
 				if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 					result.TakeDamages[n-1].Rescued = true
 				}
 			} else {
-				state.Alive = false
-			state.Deaths++
-			elapsed := now - bs.StartTime
-			state.RespawnAt = now + RespawnDelay(elapsed)
-			ClearBuffsOnDeathLocked(state, memberID, &result)
+				if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+					result.TakeDamages[n-1].Killed = true
+				}
+				bs.handlePlayerKillDeathLocked(memberID, ownerID, ev.Template, pos.X, pos.Y, now, false, &result)
+			}
+		} else if !ev.NoDamage && damage > 0 {
+			result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+				TargetID:   memberID,
+				AttackerID: ownerID,
+				Damage:     damage,
+				IsSkill:    !ev.Basic,
+			})
 
-			var killerCamp uint8
+			hpBefore := state.HP
+			shieldAbsorbed := int32(0)
+			if state.Shield > 0 {
+				if state.Shield >= damage {
+					state.Shield -= damage
+					shieldAbsorbed = damage
+					damage = 0
+				} else {
+					shieldAbsorbed = state.Shield
+					damage -= state.Shield
+					state.Shield = 0
+				}
+				result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{
+					ObjID:  memberID,
+					Shield: state.Shield,
+				})
+			}
+
+			state.HP -= damage
+			if state.HP < 0 {
+				state.HP = 0
+			}
+			hpLoss := hpBefore - state.HP
+			bs.recordAssistDamageLocked(memberID, ownerID, hpLoss, now)
 			if hasAttacker {
-				attacker.Kills++
-				killerCamp = attacker.Camp
-				if bs.ModeType != 1 && bs.ModeType != 2 {
-					bs.Scores[killerCamp]++
+				attacker.DamageOut += shieldAbsorbed + hpLoss
+				if hpLoss > 0 && attacker.Alive {
+					vampPct := attacker.SkillLifesteal
+					if ev.Basic {
+						vampPct = attacker.BasicLifesteal
+					}
+					if vampHeal := LifestealAmount(hpLoss, vampPct); vampHeal > 0 {
+						atkBefore := attacker.HP
+						attacker.HP += vampHeal
+						if attacker.HP > attacker.MaxHP {
+							attacker.HP = attacker.MaxHP
+						}
+						if actualVamp := attacker.HP - atkBefore; actualVamp > 0 {
+							result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: ownerID, HP: attacker.HP})
+							result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: ownerID, Delta: actualVamp, CasterID: ownerID})
+						}
+					}
 				}
 			}
-			bs.recordKillLocked(ownerID, memberID, now, &result)
-			result.Deaths = append(result.Deaths, DeathEvent{
-				VictimID: memberID,
-				KillerID: ownerID,
-				SkillTpl: ev.Template,
-				X:        pos.X,
-				Y:        pos.Y,
+			state.DamageIn += shieldAbsorbed + hpLoss
+			if ev.Lifesteal > 0 && hpLoss > 0 {
+				totalLifesteal += float64(hpLoss) * ev.Lifesteal
+			}
+
+			result.HpChanges = append(result.HpChanges, HpChangeEvent{
+				ObjID: memberID,
+				HP:    state.HP,
 			})
-			winTarget := bs.WinTarget
-			if winTarget <= 0 {
-				winTarget = WinKills
+			hpDelta := state.HP - hpBefore
+			if hpDelta != 0 || shieldAbsorbed > 0 {
+				delta := hpDelta
+				if shieldAbsorbed > 0 && delta == 0 {
+					delta = -shieldAbsorbed
+				}
+				result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
+					ObjID:    memberID,
+					Delta:    delta,
+					Crit:     isCrit,
+					CasterID: ownerID,
+				})
 			}
-			if killerCamp != 0 && bs.ModeType != 1 && bs.ModeType != 2 && bs.Scores[killerCamp] >= winTarget {
-				bs.Finished = true
-				bs.Winner = killerCamp
-				result.GameOver = true
-				result.Winner = killerCamp
-				result.Scores = bs.Scores
-				result.ElapsedMS = int32(now - bs.StartTime)
-			}
+
+			if state.HP <= 0 {
+				if checkDeathRescueLocked(state, memberID, now, &result) {
+					if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+						result.TakeDamages[n-1].Rescued = true
+					}
+				} else {
+					if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+						result.TakeDamages[n-1].Killed = true
+					}
+					bs.handlePlayerKillDeathLocked(memberID, ownerID, ev.Template, pos.X, pos.Y, now, false, &result)
+				}
 			}
 		}
 	}
@@ -451,7 +477,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				CasterID: ownerID,
 			})
 			if attacker.TankID == 10000067 {
-				bf := BuffEvent{TargetID: ownerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
+				bf := BuffEvent{TargetID: ownerID, CasterID: ownerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
 				bs.applyBuffLocked(bf, ownerID, now)
 				result.Buffs = append(result.Buffs, bf)
 			}

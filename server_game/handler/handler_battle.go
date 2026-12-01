@@ -30,6 +30,138 @@ func translateTankSkills(extID uint32, skills [4]uint32) [4]uint32 {
 	return skills
 }
 
+// executeActorSkill validates guards, cooldowns, MP, runs ActorBehavior.OnUseSkill,
+// updates MP, and dispatches the resulting battle actions for both human players and AI bots.
+func (c *WSConn) buildActorSnapshots(room *game.Room, bs *game.BattleState, positions map[uint32]*game.MemberPos) []game.ActorPosSnapshot {
+	if room == nil || bs == nil {
+		return nil
+	}
+	members := c.roomMgr.GetMembers(room.ID)
+	snaps := make([]game.ActorPosSnapshot, 0, len(members))
+	for _, mid := range members {
+		var px, py int16
+		if positions != nil {
+			if p, ok := positions[mid]; ok && p != nil {
+				px, py = p.X, p.Y
+			} else {
+				px, py = c.roomMgr.GetMemberPos(room.ID, mid)
+			}
+		} else {
+			px, py = c.roomMgr.GetMemberPos(room.ID, mid)
+		}
+		var hp, maxHP int32
+		alive := false
+		if st := bs.GetMemberState(mid); st != nil {
+			hp, maxHP, alive = st.HP, st.MaxHP, st.Alive
+		}
+		snaps = append(snaps, game.ActorPosSnapshot{
+			ID:    mid,
+			Camp:  c.roomMgr.GetMemberCamp(room.ID, mid),
+			X:     px,
+			Y:     py,
+			HP:    hp,
+			MaxHP: maxHP,
+			Alive: alive,
+		})
+	}
+	return snaps
+}
+
+func (c *WSConn) executeActorSkill(room *game.Room, charID, tankID uint32, slotNo uint8, targetID uint32, destX, destY int16, nowMS int64) bool {
+	if room == nil || charID == 0 {
+		return false
+	}
+	canCast := room.Battle == nil || room.Battle.CanCastSlot(charID, slotNo, nowMS) || (tankID == 10000063 && (slotNo == 3 || slotNo == 10))
+	if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !canCast) {
+		return false
+	}
+	slotOnCD := room.Battle != nil && room.Battle.IsSlotOnCooldown(charID, slotNo, nowMS)
+
+	startX, startY := c.roomMgr.GetMemberPos(room.ID, charID)
+	cfg := game.GetTankConfig(tankID)
+	var mpCost int32
+	if cfg != nil {
+		switch slotNo {
+		case 1:
+			mpCost = cfg.Skills[0].MPCost
+		case 2:
+			mpCost = cfg.Skills[1].MPCost
+		case 3, 10:
+			mpCost = cfg.Skills[3].MPCost
+		}
+	}
+	beh := c.roomMgr.GetMemberBehavior(room.ID, charID, tankID)
+	var walls []game.WallRect
+	var bounds game.ArenaBounds
+	var actors []game.ActorPosSnapshot
+	if room.Battle != nil {
+		walls = room.Battle.MoveWalls
+		bounds = room.Battle.MapBounds
+		actors = c.buildActorSnapshots(room, room.Battle, nil)
+	}
+	aimX, aimY := destX, destY
+	if aimX == 0 && aimY == 0 && targetID != 0 {
+		aimX, aimY = c.roomMgr.GetMemberPos(room.ID, targetID)
+	}
+	ctx := &game.ActorContext{
+		RoomID:  room.ID,
+		ActorID: charID,
+		TankID:  tankID,
+		Camp:    c.roomMgr.GetMemberCamp(room.ID, charID),
+		PosX:    startX,
+		PosY:    startY,
+		TargetX: aimX,
+		TargetY: aimY,
+		Config:  cfg,
+		Walls:   walls,
+		Bounds:  bounds,
+		Actors:  actors,
+	}
+	if room.Battle != nil {
+		room.Battle.BehaviorMu.Lock()
+	}
+	res := beh.OnUseSkill(ctx, slotNo, targetID, destX, destY)
+	if room.Battle != nil {
+		room.Battle.BehaviorMu.Unlock()
+	}
+	if slotOnCD && !res.BypassCooldown {
+		return false
+	}
+	if !res.BypassMPCost && mpCost > 0 && room.Battle != nil && !room.Battle.HasEnoughMP(charID, mpCost) {
+		return false
+	}
+	hasAction := len(res.Fires) > 0 || len(res.Skills) > 0 || len(res.AreaHits) > 0 ||
+		len(res.Moves) > 0 || len(res.Buffs) > 0 || len(res.Objects) > 0 ||
+		len(res.Shields) > 0 || len(res.SlotSwaps) > 0
+	if !res.BypassMPCost && mpCost > 0 && room.Battle != nil && hasAction {
+		if newMP, ok := room.Battle.ConsumeMP(charID, mpCost); ok {
+			c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneMP([]struct {
+				ObjID uint32
+				MP    int32
+			}{{charID, newMP}}))
+		}
+	}
+	if res.MPGain > 0 && room.Battle != nil {
+		if newMP, ok := room.Battle.AddMP(charID, res.MPGain); ok {
+			c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneMP([]struct {
+				ObjID uint32
+				MP    int32
+			}{{charID, newMP}}))
+		}
+	}
+	c.dispatchActionResult(room, charID, tankID, slotNo, res)
+
+	// Ensure bots respect attack speed cooldown even on custom tanks whose slot 0 omits Cooldowns.
+	if game.IsBotID(charID) && slotNo == 0 && hasAction && room.Battle != nil && !room.Battle.IsSlotOnCooldown(charID, 0, nowMS) {
+		fireCD := uint32(500)
+		if cfg != nil && cfg.FireRateMS > 0 {
+			fireCD = uint32(cfg.FireRateMS)
+		}
+		room.Battle.SetSlotCooldown(charID, 0, fireCD, nowMS)
+	}
+	return hasAction
+}
+
 // dispatchActionResult broadcasts fires, skills, moves, buffs, cooldowns, slot swaps and schedules delayed actions.
 func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, slotNo uint8, res game.ActionResult) {
 	extID := c.memberExternalID(room, charID)
@@ -147,115 +279,61 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 			})
 		}
 	}
-	if len(res.AreaHits) > 0 && room.Battle != nil {
-		camp := c.roomMgr.GetMemberCamp(room.ID, charID)
-		members := c.roomMgr.GetMembers(room.ID)
-		positions := make(map[uint32]*game.MemberPos, len(members))
-		for _, mid := range members {
-			x, y := c.roomMgr.GetMemberPos(room.ID, mid)
-			positions[mid] = &game.MemberPos{X: x, Y: y}
-		}
-		nowMS := time.Now().UnixMilli()
-		if room.Battle != nil {
-			if res.ImmuneMS > 0 {
-				room.Battle.SetDamageImmune(charID, res.ImmuneMS, nowMS)
-			}
-			if res.DamageReduceMS > 0 && res.DamageReducePct > 0 {
-				room.Battle.SetDamageReduce(charID, res.DamageReducePct, res.DamageReduceMS, nowMS)
-			}
-			if len(res.Shields) > 0 {
-				var shieldChanges []struct {
-					ObjID  uint32
-					Shield int32
-				}
-				for _, sh := range res.Shields {
-					if newShield, ok := room.Battle.AddShield(sh.TargetID, sh.Amount, sh.MaxHPPct); ok {
-						shieldChanges = append(shieldChanges, struct {
-							ObjID  uint32
-							Shield int32
-						}{sh.TargetID, newShield})
-					}
-				}
-				if len(shieldChanges) > 0 {
-					c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneCombatEx(nil, nil, nil, nil, shieldChanges))
-				}
-			}
-			for _, cp := range res.CooldownPcts {
-				if cd, ok := room.Battle.ScaleSlotCooldown(charID, cp.SlotNo, cp.SkillID, cp.Factor, nowMS); ok {
-					cdFrame := protocol.EncodeNotifySkillCooldown(charID, game.TranslateSkinSkill(extID, cd.SkillID), cd.SlotNo, uint64(nowMS+int64(cd.CooldownMS)))
-					c.broadcast.SendToAll(room.Members, 0, cdFrame)
-				}
-			}
-		}
-		for _, area := range res.AreaHits {
-			tickRes, hitPlayers := room.Battle.ApplyAreaHit(charID, camp, area, positions, nowMS)
-			c.broadcastTickResult(room, room.Battle, members, tickRes)
-			for _, targetID := range hitPlayers {
-				for _, buffTpl := range area.OnHitBuffs {
-					applied, dur, stacks := room.Battle.ApplyBuff(game.BuffEvent{TargetID: targetID, TemplateID: buffTpl, InstID: buffTpl}, charID, nowMS)
-					if applied {
-						bf := protocol.EncodeNotifyAddBuff(targetID, game.TranslateSkinBuff(extID, buffTpl), buffTpl, stacks, charID, dur)
-						c.broadcast.SendToAll(members, 0, bf)
-					}
-				}
-				for _, cb := range area.ConditionalBuffs {
-					cb.TargetID = targetID
-					if cb.InstID == 0 {
-						cb.InstID = cb.TemplateID
-					}
-					applied, dur, stacks := room.Battle.ApplyBuff(cb, charID, nowMS)
-					if applied {
-						bf := protocol.EncodeNotifyAddBuff(targetID, game.TranslateSkinBuff(extID, cb.TemplateID), cb.TemplateID, stacks, charID, dur)
-						c.broadcast.SendToAll(members, 0, bf)
-					}
-				}
-			}
-			if area.OnAreaHit != nil {
-				cbRes := area.OnAreaHit(len(hitPlayers))
-				c.dispatchActionResult(room, charID, tankID, slotNo, cbRes)
-			}
-		}
-	}
-	for _, sk := range res.Skills {
-		visSkill := game.TranslateSkinSkill(extID, sk.Template)
-		skillFrame := protocol.EncodeSyncSceneSkill(charID, sk.TargetID, visSkill, sk.StartX, sk.StartY, sk.DestX, sk.DestY, sk.Ready)
-		c.broadcast.SendToAll(room.Members, 0, skillFrame)
-		log.Printf("[%s] player %d (tank=%d) cast skill %d (slot=%d, target=%d, ready=%d) from (%d,%d) to (%d,%d)", c.role, charID, tankID, visSkill, slotNo, sk.TargetID, sk.Ready, sk.StartX, sk.StartY, sk.DestX, sk.DestY)
-	}
-	for _, mv := range res.Moves {
-		mvTarget := charID
-		if mv.TargetID != 0 {
-			mvTarget = mv.TargetID
-		}
-		if mv.Speed > 0 || mv.MoveType == 5 && mv.TargetID != 0 {
-			c.roomMgr.SetMemberPos(room.ID, mvTarget, mv.DestX, mv.DestY)
-		}
-		moveFrame := protocol.EncodeSyncSceneMove(mvTarget, mv.DestX, mv.DestY, mv.Speed, 0, mv.MoveType)
-		c.broadcast.SendToAll(room.Members, 0, moveFrame)
-	}
-	for _, bf := range res.Buffs {
-		if bf.Remove {
-			if room.Battle != nil {
-				room.Battle.ApplyBuff(bf, charID, time.Now().UnixMilli())
-			}
-			c.broadcast.SendToAll(room.Members, 0, protocol.EncodeNotifyRemoveBuff(bf.TargetID, bf.InstID))
-			continue
-		}
-		dur := bf.DurationMS
-		stacks := bf.Stacks
-		if room.Battle != nil {
-			var applied bool
-			applied, dur, stacks = room.Battle.ApplyBuff(bf, charID, time.Now().UnixMilli())
-			if !applied {
-				continue
-			}
-		}
-		if stacks == 0 {
-			stacks = 1
-		}
-		c.broadcast.SendToAll(room.Members, 0, protocol.EncodeNotifyAddBuff(bf.TargetID, game.TranslateSkinBuff(extID, bf.TemplateID), bf.InstID, stacks, charID, dur))
-	}
 	nowMS := time.Now().UnixMilli()
+	for _, sw := range res.SlotSwaps {
+		var endMS uint64
+		if sw.CooldownMS > 0 {
+			endMS = uint64(nowMS + int64(sw.CooldownMS))
+			if room.Battle != nil {
+				room.Battle.SetSlotCooldown(charID, sw.SlotNo, sw.CooldownMS, nowMS)
+			}
+		} else if sw.PreserveCooldown {
+			if room.Battle != nil {
+				if existingEnd, ok := room.Battle.GetActiveCooldowns(charID, nowMS)[sw.SlotNo]; ok && existingEnd > nowMS {
+					endMS = uint64(existingEnd)
+				}
+			}
+		} else {
+			// CooldownMS == 0 → reset server-side cooldown for this slot (e.g. E recast bypass)
+			if room.Battle != nil {
+				room.Battle.ClearSlotCooldown(charID, sw.SlotNo)
+			}
+		}
+		swCount := int8(-1)
+		if sw.HasCount {
+			swCount = sw.Count
+		}
+		swapFrame := protocol.EncodeNotifySwapSkillEx(game.TranslateSkinSkill(extID, sw.SkillID), sw.SlotNo, swCount, endMS, sw.NextChargeMS)
+		c.broadcast.SendTo(charID, swapFrame)
+	}
+	for _, cd := range res.Cooldowns {
+		effCD := cd.CooldownMS
+		if room.Battle != nil {
+			cdrPct, _, _ := room.Battle.GetBuildCombatMods(charID)
+			if cdrPct > 0 && effCD > 0 {
+				scaled := uint32(float64(effCD) * (1.0 - cdrPct))
+				if scaled < 500 {
+					scaled = 500
+				}
+				effCD = scaled
+			}
+			if cd.CooldownMS > 0 {
+				room.Battle.SetSlotCooldown(charID, cd.SlotNo, effCD, nowMS)
+			} else if !cd.HasCount || cd.NextChargeMS == 0 {
+				room.Battle.ClearSlotCooldown(charID, cd.SlotNo)
+			}
+		}
+		cdCount := int8(-1)
+		if cd.HasCount {
+			cdCount = cd.Count
+		}
+		var endTimeMS uint64
+		if effCD > 0 {
+			endTimeMS = uint64(nowMS + int64(effCD))
+		}
+		cdFrame := protocol.EncodeNotifySkillCooldownEx(charID, game.TranslateSkinSkill(extID, cd.SkillID), cd.SlotNo, cdCount, endTimeMS, cd.NextChargeMS)
+		c.broadcast.SendToAll(room.Members, 0, cdFrame)
+	}
 	if room.Battle != nil {
 		if res.CleanseCC {
 			for _, rm := range room.Battle.Cleanse(charID, nowMS) {
@@ -322,37 +400,81 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 			}
 		}
 	}
-	for _, sw := range res.SlotSwaps {
-		var endMS uint64
-		if sw.CooldownMS > 0 {
-			endMS = uint64(nowMS + int64(sw.CooldownMS))
-			if room.Battle != nil {
-				room.Battle.SetSlotCooldown(charID, sw.SlotNo, sw.CooldownMS, nowMS)
-			}
-		} else {
-			// CooldownMS == 0 → reset server-side cooldown for this slot (e.g. E recast bypass)
-			if room.Battle != nil {
-				room.Battle.ClearSlotCooldown(charID, sw.SlotNo)
-			}
+	if len(res.AreaHits) > 0 && room.Battle != nil {
+		camp := c.roomMgr.GetMemberCamp(room.ID, charID)
+		members := c.roomMgr.GetMembers(room.ID)
+		positions := make(map[uint32]*game.MemberPos, len(members))
+		for _, mid := range members {
+			x, y := c.roomMgr.GetMemberPos(room.ID, mid)
+			positions[mid] = &game.MemberPos{X: x, Y: y}
 		}
-		swapFrame := protocol.EncodeNotifySwapSkill(game.TranslateSkinSkill(extID, sw.SkillID), sw.SlotNo, endMS)
-		c.broadcast.SendTo(charID, swapFrame)
-	}
-	for _, cd := range res.Cooldowns {
-		effCD := cd.CooldownMS
-		if room.Battle != nil {
-			cdrPct, _, _ := room.Battle.GetBuildCombatMods(charID)
-			if cdrPct > 0 && effCD > 0 {
-				scaled := uint32(float64(effCD) * (1.0 - cdrPct))
-				if scaled < 500 {
-					scaled = 500
+		for _, area := range res.AreaHits {
+			tickRes, hitPlayers := room.Battle.ApplyAreaHit(charID, camp, area, positions, nowMS)
+			c.broadcastTickResult(room, room.Battle, members, tickRes)
+			for _, targetID := range hitPlayers {
+				for _, buffTpl := range area.OnHitBuffs {
+					applied, dur, stacks := room.Battle.ApplyBuff(game.BuffEvent{TargetID: targetID, TemplateID: buffTpl, InstID: buffTpl}, charID, nowMS)
+					if applied {
+						bf := protocol.EncodeNotifyAddBuff(targetID, game.TranslateSkinBuff(extID, buffTpl), buffTpl, stacks, charID, dur)
+						c.broadcast.SendToAll(members, 0, bf)
+					}
 				}
-				effCD = scaled
+				for _, cb := range area.ConditionalBuffs {
+					cb.TargetID = targetID
+					if cb.InstID == 0 {
+						cb.InstID = cb.TemplateID
+					}
+					applied, dur, stacks := room.Battle.ApplyBuff(cb, charID, nowMS)
+					if applied {
+						bf := protocol.EncodeNotifyAddBuff(targetID, game.TranslateSkinBuff(extID, cb.TemplateID), cb.TemplateID, stacks, charID, dur)
+						c.broadcast.SendToAll(members, 0, bf)
+					}
+				}
 			}
-			room.Battle.SetSlotCooldown(charID, cd.SlotNo, cd.CooldownMS, nowMS)
+			if area.OnAreaHit != nil {
+				cbRes := area.OnAreaHit(len(hitPlayers))
+				c.dispatchActionResult(room, charID, tankID, slotNo, cbRes)
+			}
 		}
-		cdFrame := protocol.EncodeNotifySkillCooldown(charID, game.TranslateSkinSkill(extID, cd.SkillID), cd.SlotNo, uint64(nowMS+int64(effCD)))
-		c.broadcast.SendToAll(room.Members, 0, cdFrame)
+	}
+	for _, sk := range res.Skills {
+		visSkill := game.TranslateSkinSkill(extID, sk.Template)
+		skillFrame := protocol.EncodeSyncSceneSkill(charID, sk.TargetID, visSkill, sk.StartX, sk.StartY, sk.DestX, sk.DestY, sk.Ready)
+		c.broadcast.SendToAll(room.Members, 0, skillFrame)
+		log.Printf("[%s] player %d (tank=%d) cast skill %d (slot=%d, target=%d, ready=%d) from (%d,%d) to (%d,%d)", c.role, charID, tankID, visSkill, slotNo, sk.TargetID, sk.Ready, sk.StartX, sk.StartY, sk.DestX, sk.DestY)
+	}
+	for _, mv := range res.Moves {
+		mvTarget := charID
+		if mv.TargetID != 0 {
+			mvTarget = mv.TargetID
+		}
+		if mv.Speed > 0 || mv.MoveType == 5 && mv.TargetID != 0 {
+			c.roomMgr.SetMemberPos(room.ID, mvTarget, mv.DestX, mv.DestY)
+		}
+		moveFrame := protocol.EncodeSyncSceneMove(mvTarget, mv.DestX, mv.DestY, mv.Speed, 0, mv.MoveType)
+		c.broadcast.SendToAll(room.Members, 0, moveFrame)
+	}
+	for _, bf := range res.Buffs {
+		if bf.Remove {
+			if room.Battle != nil {
+				room.Battle.ApplyBuff(bf, charID, nowMS)
+			}
+			c.broadcast.SendToAll(room.Members, 0, protocol.EncodeNotifyRemoveBuff(bf.TargetID, bf.InstID))
+			continue
+		}
+		dur := bf.DurationMS
+		stacks := bf.Stacks
+		if room.Battle != nil {
+			var applied bool
+			applied, dur, stacks = room.Battle.ApplyBuff(bf, charID, nowMS)
+			if !applied {
+				continue
+			}
+		}
+		if stacks == 0 {
+			stacks = 1
+		}
+		c.broadcast.SendToAll(room.Members, 0, protocol.EncodeNotifyAddBuff(bf.TargetID, game.TranslateSkinBuff(extID, bf.TemplateID), bf.InstID, stacks, charID, dur))
 	}
 	for _, obj := range res.Objects {
 		if obj.Remove {
@@ -362,10 +484,9 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 			continue
 		}
 		objID := c.roomMgr.NextObjectID(room.ID)
-		if obj.DestroyOnExpire {
-			objID = (4 << 26) | (objID & 0x03FFFFFF)
-		}
-		visTemplate := game.TranslateSkinScene(extID, obj.Template)
+		visTemplate := game.TranslateSkinObject(extID, obj.Template)
+		kind := game.ResolveObjectKind(visTemplate, obj.ObjectKind, obj.DestroyOnExpire)
+		objID = (uint32(kind) << 26) | (objID & 0x03FFFFFF)
 		objFrame := protocol.EncodeAddObject(0, objID, visTemplate, obj.PosX, obj.PosY, obj.Camp, obj.OwnerID)
 		c.broadcast.SendToAll(room.Members, 0, objFrame)
 		log.Printf("[%s] player %d added object %d (template=%d) at (%d,%d) life=%dms", c.role, charID, objID, visTemplate, obj.PosX, obj.PosY, obj.LifeMS)
@@ -660,6 +781,34 @@ func (c *WSConn) startBattle(room *game.Room) {
 		c.broadcast.SendToAll(members, 0, protocol.EncodeNotifyAddBuff(bf.TargetID, bf.TemplateID, bf.InstID, bf.Stacks, bf.TargetID, bf.DurationMS))
 	}
 
+	// Dispatch initial OnSpawnResult hooks (e.g. spawn shields, passive buffs, stack charges) now that room.Battle exists
+	spawnActors := c.buildActorSnapshots(room, battleState, nil)
+	for _, mid := range members {
+		tankID := c.roomMgr.GetMemberTank(room.ID, mid)
+		beh := c.roomMgr.GetMemberBehavior(room.ID, mid, tankID)
+		if sb, ok := beh.(game.SpawnResultBehavior); ok {
+			sx, sy := c.roomMgr.GetMemberPos(room.ID, mid)
+			spCtx := &game.ActorContext{
+				RoomID:  room.ID,
+				ActorID: mid,
+				TankID:  tankID,
+				Camp:    c.roomMgr.GetMemberCamp(room.ID, mid),
+				PosX:    sx,
+				PosY:    sy,
+				Config:  game.GetTankConfig(tankID),
+				Walls:   battleState.MoveWalls,
+				Bounds:  battleState.MapBounds,
+				Actors:  spawnActors,
+			}
+			battleState.BehaviorMu.Lock()
+			spRes := sb.OnSpawnResult(spCtx)
+			battleState.BehaviorMu.Unlock()
+			if spRes.HasEffects() {
+				c.dispatchActionResult(room, mid, tankID, 0, spRes)
+			}
+		}
+	}
+
 	// Start battle tick loop
 	go c.battleTickLoop(room)
 }
@@ -723,6 +872,7 @@ func (c *WSConn) rejoinBattle(room *game.Room, charID uint32) {
 			posX, posY = 300, 300
 		}
 		tankSkills := c.roomMgr.GetMemberSkills(room.ID, mid)
+		extID := c.memberExternalID(room, mid)
 		guildSkillID, _ := room.Battle.GetActiveGuildSkill(mid)
 		tInfo := &protocol.TankBattleInfo{
 			ObjID:            mid,
@@ -742,8 +892,8 @@ func (c *WSConn) rejoinBattle(room *game.Room, charID uint32) {
 			Shield:           shield,
 			FireRate:         tankCfg.FireRateMS,
 			MoveSpeed:        tankCfg.MoveSpeed,
-			NormalBullet:     tankCfg.NormalBullet.Template,
-			Skills:           tankSkills,
+			NormalBullet:     game.TranslateSkinSkill(extID, tankCfg.NormalBullet.Template),
+			Skills:           translateTankSkills(extID, tankSkills),
 			ActiveGuildSkill: guildSkillID,
 		}
 		if mid == charID {
@@ -775,16 +925,21 @@ func (c *WSConn) rejoinBattle(room *game.Room, charID uint32) {
 			if b.ExpiresAt > nowMS {
 				remMS = uint32(b.ExpiresAt - nowMS)
 			}
-			_ = c.Send(protocol.EncodeNotifyAddBuff(mid, b.TemplateID, b.InstID, b.Stacks, b.CasterID, remMS))
+			casterExt := c.memberExternalID(room, b.CasterID)
+			if casterExt == 0 {
+				casterExt = c.memberExternalID(room, mid)
+			}
+			_ = c.Send(protocol.EncodeNotifyAddBuff(mid, game.TranslateSkinBuff(casterExt, b.TemplateID), b.InstID, b.Stacks, b.CasterID, remMS))
 		}
 	}
 
 	// Sync remaining skill cooldowns (1572) for the rejoining player
+	selfExtID := c.memberExternalID(room, charID)
 	rawSelfSkills := c.roomMgr.GetMemberSkills(room.ID, charID)
 	for slot, endMS := range room.Battle.GetActiveCooldowns(charID, nowMS) {
 		var skillID uint32
 		if slot >= 1 && int(slot-1) < len(rawSelfSkills) {
-			skillID = rawSelfSkills[slot-1]
+			skillID = game.TranslateSkinSkill(selfExtID, rawSelfSkills[slot-1])
 		}
 		_ = c.Send(protocol.EncodeNotifySkillCooldown(charID, skillID, slot, uint64(endMS)))
 	}
@@ -900,9 +1055,6 @@ func (c *WSConn) processTick(room *game.Room) {
 
 	// Run tick + Bot AI
 	result := bs.Tick(positions)
-	if len(result.Deaths) > 0 || len(result.KillBanners) > 0 {
-		c.broadcast.SendToAll(members, 0, c.buildSceneStatFrame(room, bs))
-	}
 	botMoves, botFires, botSkills := bs.TickBots(positions, time.Now().UnixMilli(), func() uint32 {
 		return c.roomMgr.NextBulletID(room.ID)
 	}, func(id uint32, x, y int16) {
@@ -912,31 +1064,17 @@ func (c *WSConn) processTick(room *game.Room) {
 		c.broadcast.SendToAll(members, 0, protocol.EncodeSyncSceneMove(bm.BotID, bm.X, bm.Y, bm.MoveSpeed, bm.Direction, 0))
 	}
 	for _, bf := range botFires {
-		c.broadcast.SendToAll(members, 0, protocol.EncodeSyncSceneFire(bf.BulletID, bf.BotID, bf.StartX, bf.StartY, bf.DestX, bf.DestY, bf.Speed, bf.Template))
+		visTpl := game.TranslateSkinSkill(c.memberExternalID(room, bf.BotID), bf.Template)
+		c.broadcast.SendToAll(members, 0, protocol.EncodeSyncSceneFire(bf.BulletID, bf.BotID, bf.StartX, bf.StartY, bf.DestX, bf.DestY, bf.Speed, visTpl))
 	}
+	nowMS := time.Now().UnixMilli()
 	for _, bsk := range botSkills {
-		bx, by := c.roomMgr.GetMemberPos(room.ID, bsk.BotID)
-		beh := c.roomMgr.GetMemberBehavior(room.ID, bsk.BotID, bsk.TankID)
-		ctx := &game.ActorContext{
-			RoomID:  room.ID,
-			ActorID: bsk.BotID,
-			TankID:  bsk.TankID,
-			Camp:    c.roomMgr.GetMemberCamp(room.ID, bsk.BotID),
-			PosX:    bx,
-			PosY:    by,
-			Config:  game.GetTankConfig(bsk.TankID),
-			Walls:   bs.MoveWalls,
-			Bounds:  bs.MapBounds,
-		}
-		bs.BehaviorMu.Lock()
-		skRes := beh.OnUseSkill(ctx, bsk.SlotNo, 0, bsk.DestX, bsk.DestY)
-		bs.BehaviorMu.Unlock()
-		c.dispatchActionResult(room, bsk.BotID, bsk.TankID, bsk.SlotNo, skRes)
+		c.executeActorSkill(room, bsk.BotID, bsk.TankID, bsk.SlotNo, bsk.TargetID, bsk.DestX, bsk.DestY, nowMS)
 	}
 	c.broadcastTickResult(room, bs, members, result)
 
 	// Run custom behavior OnTick for all alive members (e.g. Lu Bu passive MP regen)
-	nowMS := time.Now().UnixMilli()
+	tickActors := c.buildActorSnapshots(room, bs, positions)
 	for _, mid := range members {
 		if !bs.IsAlive(mid) {
 			continue
@@ -955,11 +1093,18 @@ func (c *WSConn) processTick(room *game.Room) {
 			PosX:    mx,
 			PosY:    my,
 			Config:  game.GetTankConfig(tankID),
+			Walls:   bs.MoveWalls,
+			Bounds:  bs.MapBounds,
+			Actors:  tickActors,
+		}
+		if _, ex, ey, ok := ctx.NearestEnemy(mx, my, 0); ok {
+			ctx.TargetX = ex
+			ctx.TargetY = ey
 		}
 		bs.BehaviorMu.Lock()
 		tickRes := beh.OnTick(ctx, nowMS)
 		bs.BehaviorMu.Unlock()
-		if len(tickRes.Buffs) > 0 || len(tickRes.Fires) > 0 || len(tickRes.AreaHits) > 0 || len(tickRes.Skills) > 0 || len(tickRes.Shields) > 0 || len(tickRes.SlotSwaps) > 0 || tickRes.MPGain > 0 || tickRes.HealSelfMaxPct > 0 || tickRes.HealSelfMissingPct > 0 || tickRes.ClearDamageReduce || len(tickRes.SkillStops) > 0 {
+		if tickRes.HasEffects() {
 			c.dispatchActionResult(room, mid, tankID, 0, tickRes)
 		}
 	}
@@ -1049,7 +1194,7 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 					break
 				}
 			}
-			killFrame := protocol.EncodeNotifyKillInfo(death.KillerID, death.VictimID, death.SkillTpl, death.X, death.Y, multi, streak, deadStreak, fb)
+			killFrame := protocol.EncodeNotifyKillInfo(death.KillerID, death.VictimID, death.SkillTpl, death.X, death.Y, multi, streak, deadStreak, fb, death.AssistIDs)
 			c.broadcast.SendToAll(members, 0, killFrame)
 
 			elapsed := bs.GetElapsedMS()
@@ -1062,6 +1207,10 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			if death.KillerID != 0 && death.KillerID != death.VictimID {
 				kTank := c.roomMgr.GetMemberTank(room.ID, death.KillerID)
 				kx, ky := c.roomMgr.GetMemberPos(room.ID, death.KillerID)
+				vx, vy := death.X, death.Y
+				if vx == 0 && vy == 0 {
+					vx, vy = c.roomMgr.GetMemberPos(room.ID, death.VictimID)
+				}
 				kBeh := c.roomMgr.GetMemberBehavior(room.ID, death.KillerID, kTank)
 				kCtx := &game.ActorContext{
 					RoomID:  room.ID,
@@ -1070,18 +1219,26 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 					Camp:    c.roomMgr.GetMemberCamp(room.ID, death.KillerID),
 					PosX:    kx,
 					PosY:    ky,
+					TargetX: vx,
+					TargetY: vy,
 					Config:  game.GetTankConfig(kTank),
+					Walls:   bs.MoveWalls,
+					Bounds:  bs.MapBounds,
+					Actors:  c.buildActorSnapshots(room, bs, nil),
 				}
 				bs.BehaviorMu.Lock()
 				kRes := kBeh.OnKill(kCtx, death.VictimID)
 				bs.BehaviorMu.Unlock()
-				if len(kRes.Buffs) > 0 || len(kRes.SlotSwaps) > 0 || len(kRes.Cooldowns) > 0 {
+				if kRes.HasEffects() {
 					c.dispatchActionResult(room, death.KillerID, kTank, 0, kRes)
 				}
 			}
 		}
 
-		// Send score update after kills (msg 1710)
+		// Send score & scene stat update after kills (msg 1710 + msg 1561)
+		if len(result.Deaths) > 0 || len(result.KillBanners) > 0 {
+			c.broadcast.SendToAll(members, 0, c.buildSceneStatFrame(room, bs))
+		}
 		if len(result.Deaths) > 0 {
 			scores := bs.GetScores()
 			scoreFrame := protocol.EncodeNotifyCampKillNum(scores[1], scores[2])
@@ -1135,6 +1292,28 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			c.broadcast.SendToAll(members, 0, bornFrame)
 			c.roomMgr.SetMemberPos(room.ID, resp.CharID, resp.X, resp.Y)
 			log.Printf("[battle] 🔄 player %d respawned at (%d,%d)", resp.CharID, resp.X, resp.Y)
+			beh := c.roomMgr.GetMemberBehavior(room.ID, resp.CharID, tankID)
+			spCtx := &game.ActorContext{
+				RoomID:  room.ID,
+				ActorID: resp.CharID,
+				TankID:  tankID,
+				Camp:    camp,
+				PosX:    resp.X,
+				PosY:    resp.Y,
+				Config:  tankCfg,
+				Walls:   bs.MoveWalls,
+				Bounds:  bs.MapBounds,
+				Actors:  c.buildActorSnapshots(room, bs, nil),
+			}
+			beh.OnSpawn(spCtx)
+			if sb, ok := beh.(game.SpawnResultBehavior); ok {
+				bs.BehaviorMu.Lock()
+				spRes := sb.OnSpawnResult(spCtx)
+				bs.BehaviorMu.Unlock()
+				if spRes.HasEffects() {
+					c.dispatchActionResult(room, resp.CharID, tankID, 0, spRes)
+				}
+			}
 		}
 	}
 
@@ -1159,8 +1338,12 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 		if bf.Remove {
 			frame = protocol.EncodeNotifyRemoveBuff(bf.TargetID, bf.InstID)
 		} else {
-			extID := c.memberExternalID(room, bf.TargetID)
-			frame = protocol.EncodeNotifyAddBuff(bf.TargetID, game.TranslateSkinBuff(extID, bf.TemplateID), bf.InstID, bf.Stacks, bf.TargetID, bf.DurationMS)
+			caster := bf.CasterID
+			if caster == 0 {
+				caster = bf.TargetID
+			}
+			extID := c.memberExternalID(room, caster)
+			frame = protocol.EncodeNotifyAddBuff(bf.TargetID, game.TranslateSkinBuff(extID, bf.TemplateID), bf.InstID, bf.Stacks, caster, bf.DurationMS)
 		}
 		c.broadcast.SendToAll(members, 0, frame)
 	}
@@ -1200,11 +1383,17 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 		c.broadcast.SendToAll(members, 0, protocol.EncodeSyncSceneDel(result.RemovedObjects))
 	}
 	for _, tf := range result.TurretFires {
-		c.broadcast.SendToAll(members, 0, protocol.EncodeSyncSceneFire(tf.BulletID, tf.ShooterID, tf.StartX, tf.StartY, tf.DestX, tf.DestY, tf.Speed, tf.Template))
+		visTpl := game.TranslateSkinSkill(c.memberExternalID(room, tf.ShooterID), tf.Template)
+		c.broadcast.SendToAll(members, 0, protocol.EncodeSyncSceneFire(tf.BulletID, tf.ShooterID, tf.StartX, tf.StartY, tf.DestX, tf.DestY, tf.Speed, visTpl))
+	}
+	var hookActors []game.ActorPosSnapshot
+	if len(result.TakeDamages) > 0 || len(result.BulletHits) > 0 {
+		hookActors = c.buildActorSnapshots(room, bs, nil)
 	}
 	for _, td := range result.TakeDamages {
 		tankID := c.roomMgr.GetMemberTank(room.ID, td.TargetID)
 		tx, ty := c.roomMgr.GetMemberPos(room.ID, td.TargetID)
+		ax, ay := c.roomMgr.GetMemberPos(room.ID, td.AttackerID)
 		beh := c.roomMgr.GetMemberBehavior(room.ID, td.TargetID, tankID)
 		ctx := &game.ActorContext{
 			RoomID:  room.ID,
@@ -1213,13 +1402,19 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			Camp:    c.roomMgr.GetMemberCamp(room.ID, td.TargetID),
 			PosX:    tx,
 			PosY:    ty,
+			TargetX: ax,
+			TargetY: ay,
 			Config:  game.GetTankConfig(tankID),
+			Walls:   bs.MoveWalls,
+			Bounds:  bs.MapBounds,
 			Rescued: td.Rescued,
+			Killed:  td.Killed,
+			Actors:  hookActors,
 		}
 		bs.BehaviorMu.Lock()
 		res := beh.OnTakeDamage(ctx, td.AttackerID, td.Damage, td.IsSkill)
 		bs.BehaviorMu.Unlock()
-		if len(res.Buffs) > 0 || len(res.Shields) > 0 || len(res.CooldownPcts) > 0 || len(res.AreaHits) > 0 || len(res.Fires) > 0 || len(res.Skills) > 0 {
+		if res.HasEffects() {
 			c.dispatchActionResult(room, td.TargetID, tankID, 0, res)
 		}
 	}
@@ -1237,11 +1432,14 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			TargetX: bh.TargetX,
 			TargetY: bh.TargetY,
 			Config:  game.GetTankConfig(tankID),
+			Walls:   bs.MoveWalls,
+			Bounds:  bs.MapBounds,
+			Actors:  hookActors,
 		}
 		bs.BehaviorMu.Lock()
 		res := beh.OnBulletHit(ctx, bh.Template, bh.TargetID)
 		bs.BehaviorMu.Unlock()
-		if len(res.Buffs) > 0 || len(res.AreaHits) > 0 || len(res.Fires) > 0 || len(res.Skills) > 0 || res.MPGain > 0 || res.HealSelfMaxPct > 0 || res.HealSelfMissingPct > 0 {
+		if res.HasEffects() {
 			c.dispatchActionResult(room, bh.AttackerID, tankID, 0, res)
 		}
 	}
@@ -1307,15 +1505,17 @@ func (c *WSConn) sendSettlement(room *game.Room, bs *game.BattleState) {
 
 	// Compute post-battle honors (Killer, Assister, KDA/MVP, Destroyer, VictoryMvp, DefeatMvp)
 	var honors protocol.HonorAwards
-	var bestKills, bestAssists, bestDmg int32
+	var bestKills, bestKillerDmg, bestAssists, bestAssistDmg, bestDmg int32
 	var bestKDA, bestWinScore, bestLoseScore float64 = -1, -1, -1
 	for _, sp := range players {
-		if sp.Kills > bestKills {
+		if sp.Kills > bestKills || (sp.Kills > 0 && sp.Kills == bestKills && sp.Damage > bestKillerDmg) {
 			bestKills = sp.Kills
+			bestKillerDmg = sp.Damage
 			honors.Killer = sp.AcctID
 		}
-		if sp.Assists > bestAssists {
+		if sp.Assists > bestAssists || (sp.Assists > 0 && sp.Assists == bestAssists && sp.Damage > bestAssistDmg) {
 			bestAssists = sp.Assists
+			bestAssistDmg = sp.Damage
 			honors.Assister = sp.AcctID
 		}
 		if sp.Damage > bestDmg {
@@ -1342,15 +1542,6 @@ func (c *WSConn) sendSettlement(room *game.Room, bs *game.BattleState) {
 	}
 	if honors.KDA == 0 {
 		honors.KDA = honors.VictoryMvp
-	}
-	if honors.Killer == 0 {
-		honors.Killer = honors.KDA
-	}
-	if honors.Assister == 0 {
-		honors.Assister = honors.KDA
-	}
-	if honors.Destroyer == 0 {
-		honors.Destroyer = honors.KDA
 	}
 
 	// Custom room (room.Type == 1): no stats, Elo, FightScore, EXP, Silver, honors, or quest progress granted.

@@ -75,6 +75,7 @@ func LoadBuildCatalog(staticDir string) {
 	bc.loadRankJSON(filepath.Join(base, "rank.json"))
 	bc.loadHelperJSON(filepath.Join(base, "helper.json"))
 	bc.loadGaragexJSON(filepath.Join(base, "garagex.json"))
+	LoadObjectKindCatalog(staticDir)
 }
 
 func (bc *BuildCatalog) loadCrystalJSON(path string) {

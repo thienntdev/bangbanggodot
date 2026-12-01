@@ -117,7 +117,9 @@ func TestAquamanEDashWhirlpoolAndDeathCancel(t *testing.T) {
 
 	// Death cancels pending delayed E2
 	res2 := beh.OnUseSkill(ctx, 1, aquaSkillE, 900, 500)
-	beh.OnTakeDamage(ctx, 2002, 9999, true)
+	killCtx := *ctx
+	killCtx.Killed = true
+	beh.OnTakeDamage(&killCtx, 2002, 9999, true)
 	landAfterDeath := res2.Delayed[0].Run()
 	if len(landAfterDeath.AreaHits) != 0 || len(landAfterDeath.Objects) != 0 {
 		t.Fatalf("expected cancelled E landing after death, got %+v", landAfterDeath)

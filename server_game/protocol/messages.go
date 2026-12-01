@@ -462,20 +462,20 @@ func EncodeNotifyBossSnapshot(activityID int32, hp int32, maxHP int32, harm int3
 
 // PlayerBriefData holds data for encoding a PLAYER_BRIEF.
 type PlayerBriefData struct {
-	AcctID     uint32
-	CharUUID   string
-	Name       string
-	Level      uint8
-	AvatarID   uint32
-	VipLevel   uint8
-	EloSection uint8
-	Elo        int16
-	DecorateID uint32
-	HonorID    uint32
-	PetItemID  uint32
-	PetRank    uint8
-	PetLevel   uint8
-	PetUpLevel uint8
+	AcctID           uint32
+	CharUUID         string
+	Name             string
+	Level            uint8
+	AvatarID         uint32
+	VipLevel         uint8
+	EloSection       uint8
+	Elo              int16
+	DecorateID       uint32
+	HonorID          uint32
+	PetItemID        uint32
+	PetRank          uint8
+	PetLevel         uint8
+	PetUpLevel       uint8
 	HaloID           uint32
 	SkinFrameType    uint8
 	SprayID          uint32
@@ -497,23 +497,23 @@ func EncodeNotifyPlayerList(listType uint8, players []PlayerBriefData) []byte {
 		if elo == 0 {
 			elo = 1000
 		}
-		w.PutU32(p.AcctID)       // nAcctId
-		w.PutUTF8(p.CharUUID)    // szCharUuid
-		w.PutUTF8(p.Name)        // szName
-		w.PutU8(p.Level)         // bLevel
-		w.PutU8(1)               // bSex
-		w.PutU8(p.VipLevel)      // nVipLevel
-		w.PutU8(eloSec)          // eloSectionId
-		w.PutU8(eloSec)          // preEloSectionId
-		w.PutU32(p.AvatarID)     // nAvatar
-		w.PutU32(p.DecorateID)   // nDecorateId
-		w.PutU16(0)              // nGraduate
-		w.PutI16(elo)            // iElo
-		w.PutU32(p.HonorID)      // nHonorId
-		w.PutU32(0)              // nBoosterAttack
-		w.PutU32(0)              // nMilitaryStar
-		w.PutU32(0)              // nTeamPlace
-		w.PutUTF8("")            // szTeamName
+		w.PutU32(p.AcctID)     // nAcctId
+		w.PutUTF8(p.CharUUID)  // szCharUuid
+		w.PutUTF8(p.Name)      // szName
+		w.PutU8(p.Level)       // bLevel
+		w.PutU8(1)             // bSex
+		w.PutU8(p.VipLevel)    // nVipLevel
+		w.PutU8(eloSec)        // eloSectionId
+		w.PutU8(eloSec)        // preEloSectionId
+		w.PutU32(p.AvatarID)   // nAvatar
+		w.PutU32(p.DecorateID) // nDecorateId
+		w.PutU16(0)            // nGraduate
+		w.PutI16(elo)          // iElo
+		w.PutU32(p.HonorID)    // nHonorId
+		w.PutU32(0)            // nBoosterAttack
+		w.PutU32(0)            // nMilitaryStar
+		w.PutU32(0)            // nTeamPlace
+		w.PutUTF8("")          // szTeamName
 	}
 	return BuildFrame(MsgNotifyPlayerList, 0, w.Bytes())
 }
@@ -572,19 +572,19 @@ func writeCharAndOtherBrief(w *Writer, brief PlayerBriefData, activeTankID uint3
 	w.PutUTF8(brief.CharUUID)
 	w.PutUTF8(brief.Name)
 	w.PutU8(brief.Level)
-	w.PutU8(1)                // bSex (1: male)
-	w.PutU8(brief.VipLevel)   // nVipLevel
-	w.PutU8(eloSec)           // eloSectionId
-	w.PutU8(eloSec)           // preEloSectionId
-	w.PutU32(brief.AvatarID)  // nAvatar
-	w.PutU32(brief.DecorateID)// nDecorateId
-	w.PutU16(0)               // nGraduate
-	w.PutI16(elo)             // iElo
-	w.PutU32(brief.HonorID)   // nHonorId
-	w.PutU32(0)               // nBoosterAttack
-	w.PutU32(0)               // nMilitaryStar
-	w.PutU32(0)               // nTeamPlace
-	w.PutUTF8("")             // szTeamName
+	w.PutU8(1)                 // bSex (1: male)
+	w.PutU8(brief.VipLevel)    // nVipLevel
+	w.PutU8(eloSec)            // eloSectionId
+	w.PutU8(eloSec)            // preEloSectionId
+	w.PutU32(brief.AvatarID)   // nAvatar
+	w.PutU32(brief.DecorateID) // nDecorateId
+	w.PutU16(0)                // nGraduate
+	w.PutI16(elo)              // iElo
+	w.PutU32(brief.HonorID)    // nHonorId
+	w.PutU32(0)                // nBoosterAttack
+	w.PutU32(0)                // nMilitaryStar
+	w.PutU32(0)                // nTeamPlace
+	w.PutUTF8("")              // szTeamName
 
 	// 2. OTHER_BRIEF:
 	w.PutU32(activeTankID)
@@ -801,24 +801,24 @@ func EncodeNotifyLoadedRate(tankID, delay, loaded uint32) []byte {
 
 // TankBattleInfo holds data to encode a TankMessage.TankInfo struct.
 type TankBattleInfo struct {
-	ObjID       uint32
-	AcctOid     uint32
-	X           int16
-	Y           int16
-	HP          int32
-	MaxHP       int32
-	Star        uint8
-	Camp        uint8
-	Name        string
-	LifeCount   int16
-	BattleExp   uint32
-	BattleLevel uint8
-	TankLevel   uint8
-	MP           int32
-	MaxMP        int32
-	Shield       int32
-	FireRate     int16
-	MoveSpeed    int16
+	ObjID            uint32
+	AcctOid          uint32
+	X                int16
+	Y                int16
+	HP               int32
+	MaxHP            int32
+	Star             uint8
+	Camp             uint8
+	Name             string
+	LifeCount        int16
+	BattleExp        uint32
+	BattleLevel      uint8
+	TankLevel        uint8
+	MP               int32
+	MaxMP            int32
+	Shield           int32
+	FireRate         int16
+	MoveSpeed        int16
 	NormalBullet     uint32
 	Skills           [4]uint32
 	ActiveGuildSkill uint32
@@ -1058,24 +1058,34 @@ func EncodeSyncSceneExpiredBullet(objectID uint32) []byte {
 
 // EncodeNotifySkillCooldown builds message 1572 (PropsInfo + m_nOwnerId) to start skill cooldown on client.
 func EncodeNotifySkillCooldown(ownerID, skillID uint32, slotNo uint8, endTimeMS uint64) []byte {
+	return EncodeNotifySkillCooldownEx(ownerID, skillID, slotNo, -1, endTimeMS, 0)
+}
+
+// EncodeNotifySkillCooldownEx builds message 1572 with explicit stack count (iCount) and next-charge timer (nCountCoolTime).
+func EncodeNotifySkillCooldownEx(ownerID, skillID uint32, slotNo uint8, count int8, endTimeMS, nextChargeMS uint64) []byte {
 	w := NewWriter()
 	w.PutU32(skillID)
 	w.PutU8(slotNo)
-	w.PutI8(-1) // iCount = -1 (unlimited)
+	w.PutI8(count)
 	w.PutU64Words(uint32(endTimeMS&0xFFFFFFFF), uint32(endTimeMS>>32))
-	w.PutU64Words(0, 0) // nCountCoolTime
+	w.PutU64Words(uint32(nextChargeMS&0xFFFFFFFF), uint32(nextChargeMS>>32))
 	w.PutU32(ownerID)
 	return BuildFrame(MsgNotifySkillCoolTime, 0, w.Bytes())
 }
 
 // EncodeNotifySwapSkill builds message 1579 to swap a skill slot's active template (e.g. empowered basic attack).
 func EncodeNotifySwapSkill(skillID uint32, slotNo uint8, endTimeMS uint64) []byte {
+	return EncodeNotifySwapSkillEx(skillID, slotNo, -1, endTimeMS, 0)
+}
+
+// EncodeNotifySwapSkillEx builds message 1579 with explicit stack count (iCount) and next-charge timer (nCountCoolTime).
+func EncodeNotifySwapSkillEx(skillID uint32, slotNo uint8, count int8, endTimeMS, nextChargeMS uint64) []byte {
 	w := NewWriter()
 	w.PutU32(skillID)
 	w.PutU8(slotNo)
-	w.PutI8(-1)
+	w.PutI8(count)
 	w.PutU64Words(uint32(endTimeMS&0xFFFFFFFF), uint32(endTimeMS>>32))
-	w.PutU64Words(0, 0)
+	w.PutU64Words(uint32(nextChargeMS&0xFFFFFFFF), uint32(nextChargeMS>>32))
 	return BuildFrame(MsgNotifySwapSkill, 0, w.Bytes())
 }
 
@@ -1191,10 +1201,12 @@ func EncodeSyncSceneDel(removedIDs []uint32) []byte {
 	return BuildFrame(MsgSyncSceneData, 0, w.Bytes())
 }
 
-
 // EncodeSyncSceneHP builds message 1564 with m_hpVec entries.
 // Each entry: u32 objID + i32 hp (current HP, not delta).
-func EncodeSyncSceneHP(hpChanges []struct{ ObjID uint32; HP int32 }) []byte {
+func EncodeSyncSceneHP(hpChanges []struct {
+	ObjID uint32
+	HP    int32
+}) []byte {
 	w := NewWriter()
 	w.PutU16(0) // 1. m_moveVec
 	w.PutU16(0) // 2. m_fireVec
@@ -1216,7 +1228,10 @@ func EncodeSyncSceneHP(hpChanges []struct{ ObjID uint32; HP int32 }) []byte {
 
 // EncodeSyncSceneMP builds message 1564 with m_mpVec entries.
 // Each entry: u32 objID + i32 mp (current MP).
-func EncodeSyncSceneMP(mpChanges []struct{ ObjID uint32; MP int32 }) []byte {
+func EncodeSyncSceneMP(mpChanges []struct {
+	ObjID uint32
+	MP    int32
+}) []byte {
 	w := NewWriter()
 	w.PutU16(0) // 1. m_moveVec
 	w.PutU16(0) // 2. m_fireVec
@@ -1239,8 +1254,14 @@ func EncodeSyncSceneMP(mpChanges []struct{ ObjID uint32; MP int32 }) []byte {
 // EncodeSyncSceneBlown builds message 1564 with m_blowUpVec + m_hpVec + m_deadVec.
 // Combined packet for bullet-hit events.
 func EncodeSyncSceneCombat(
-	hpChanges []struct{ ObjID uint32; HP int32 },
-	deaths []struct{ ObjID uint32; X, Y int16 },
+	hpChanges []struct {
+		ObjID uint32
+		HP    int32
+	},
+	deaths []struct {
+		ObjID uint32
+		X, Y  int16
+	},
 	blownBullets []uint32,
 	expired []uint32,
 ) []byte {
@@ -1295,22 +1316,25 @@ func EncodeNotifyRespawnTimer(acctID uint32, delayMS int32) []byte {
 
 // EncodeNotifyKillInfo builds message 1566.
 // Fields: killer(u32), victim(u32), skill(u32), x(i16), y(i16), multi(u8), streak(u8), dead_streak(u8), first_blood(u8), assist_count(u16), assists([]u32)
-func EncodeNotifyKillInfo(killerID, victimID, skillTpl uint32, x, y int16, multi, streak, deadStreak uint8, firstBlood bool) []byte {
+func EncodeNotifyKillInfo(killerID, victimID, skillTpl uint32, x, y int16, multi, streak, deadStreak uint8, firstBlood bool, assistIDs []uint32) []byte {
 	w := NewWriter()
 	w.PutU32(killerID)
 	w.PutU32(victimID)
 	w.PutU32(skillTpl)
 	w.PutI16(x)
 	w.PutI16(y)
-	w.PutU8(multi)  // multi kill count
-	w.PutU8(streak) // kill streak count
+	w.PutU8(multi)      // multi kill count
+	w.PutU8(streak)     // kill streak count
 	w.PutU8(deadStreak) // victim's dead streak before this death
 	fb := uint8(0)
 	if firstBlood {
 		fb = 1
 	}
-	w.PutU8(fb)     // first blood flag
-	w.PutU16(0)     // assist count (TODO: implement assists)
+	w.PutU8(fb) // first blood flag
+	w.PutU16(uint16(len(assistIDs)))
+	for _, aid := range assistIDs {
+		w.PutU32(aid)
+	}
 	return BuildFrame(MsgNotifyKillInfo, 0, w.Bytes())
 }
 
@@ -1346,11 +1370,20 @@ func EncodeSyncHpChange(deltas []HpDelta) []byte {
 
 // EncodeSyncSceneCombatEx builds message 1564 with hpVec + deadVec + blowUpVec + overVec + shieldVec.
 func EncodeSyncSceneCombatEx(
-	hpChanges []struct{ ObjID uint32; HP int32 },
-	deaths []struct{ ObjID uint32; X, Y int16 },
+	hpChanges []struct {
+		ObjID uint32
+		HP    int32
+	},
+	deaths []struct {
+		ObjID uint32
+		X, Y  int16
+	},
 	blownBullets []uint32,
 	expired []uint32,
-	shields []struct{ ObjID uint32; Shield int32 },
+	shields []struct {
+		ObjID  uint32
+		Shield int32
+	},
 ) []byte {
 	w := NewWriter()
 	w.PutU16(0) // 1. m_moveVec
@@ -1407,14 +1440,14 @@ func EncodeSyncSceneCombatEx(
 //   m_nVictoryMvp(u32), m_nDefeatMvp(u32), m_sceneUuid(utf8)
 func EncodeNotifySettlement(sceneID, mapID uint32, elapsedMS int32, roomType, winner, winType uint8, scores [3]int32, players []SettlementPlayer, honors HonorAwards) []byte {
 	w := NewWriter()
-	w.PutU32(sceneID)                 // m_nSceneId
-	w.PutU32(mapID)                   // m_nMapId
+	w.PutU32(sceneID)                  // m_nSceneId
+	w.PutU32(mapID)                    // m_nMapId
 	w.PutU32(uint32(elapsedMS / 1000)) // m_battleTime (seconds)
-	w.PutU8(roomType)                 // m_roomType
-	w.PutU8(winner)                   // m_winCamp (0=draw, 1=camp1, 2=camp2)
-	w.PutU8(winType)                  // m_winType (1=normal, 3=surrender, 4=draw)
-	w.PutI16(int16(scores[1]))        // m_rebLifeCount (red kills)
-	w.PutI16(int16(scores[2]))        // m_buleLifeCount (blue kills)
+	w.PutU8(roomType)                  // m_roomType
+	w.PutU8(winner)                    // m_winCamp (0=draw, 1=camp1, 2=camp2)
+	w.PutU8(winType)                   // m_winType (1=normal, 3=surrender, 4=draw)
+	w.PutI16(int16(scores[1]))         // m_rebLifeCount (red kills)
+	w.PutI16(int16(scores[2]))         // m_buleLifeCount (blue kills)
 
 	// m_tankVec: array[u16] of TankSettleInfo
 	w.PutU16(uint16(len(players)))
@@ -1429,8 +1462,8 @@ func EncodeNotifySettlement(sceneID, mapID uint32, elapsedMS int32, roomType, wi
 	w.PutF32(1.0) // m_svrExpRate
 	w.PutF32(1.0) // m_tokengoldRate
 
-	w.PutU8(0)  // m_bpvpActOpen
-	w.PutU32(0) // m_nItemDropRate
+	w.PutU8(0)                  // m_bpvpActOpen
+	w.PutU32(0)                 // m_nItemDropRate
 	w.PutU32(honors.Killer)     // m_nKiller
 	w.PutU32(honors.Assister)   // m_nAssister
 	w.PutU32(honors.KDA)        // m_nKDA (MVP)
@@ -1453,8 +1486,8 @@ func EncodeNotifySettlement(sceneID, mapID uint32, elapsedMS int32, roomType, wi
 //   m_tankExpVec(array[u16] of SettleGroup), m_itemVec(array[u16] of GiveItemStruct),
 //   m_evalPve(PVE_Evaluation_Result: 5x u8)
 func putTankSettleInfo(w *Writer, p *SettlementPlayer, winner uint8) {
-	w.PutU32(p.AcctID)  // m_charOid
-	w.PutU32(p.TankID)  // m_tankTpltId
+	w.PutU32(p.AcctID) // m_charOid
+	w.PutU32(p.TankID) // m_tankTpltId
 
 	// m_iStatData: array of i32
 	// [0]=deaths, [1]=kills, [2]=score, [3]=assists, [4..9]=0/damage, [10]=char exp, [11]=silver coins
@@ -1468,12 +1501,12 @@ func putTankSettleInfo(w *Writer, p *SettlementPlayer, winner uint8) {
 		w.PutI32(v)
 	}
 
-	w.PutI16(p.TeamMerit)    // m_iTeamMerit
-	w.PutI16(p.OldElo)       // m_iOldElo
-	w.PutI16(p.NewElo)       // m_iNewElo
-	w.PutI16(0)              // m_iTankGains
-	w.PutI32(0)              // m_iNewTankGains
-	w.PutU8(0)               // m_bAward
+	w.PutI16(p.TeamMerit) // m_iTeamMerit
+	w.PutI16(p.OldElo)    // m_iOldElo
+	w.PutI16(p.NewElo)    // m_iNewElo
+	w.PutI16(0)           // m_iTankGains
+	w.PutI32(0)           // m_iNewTankGains
+	w.PutU8(0)            // m_bAward
 
 	var isWin uint8
 	if p.Camp == winner {
@@ -1622,10 +1655,10 @@ func EncodeNotifyOccupyScore(index, camp, gain int32) []byte {
 // Schema: m_validCount(u8), m_nShowEndTime(u32), m_nNextTime(u32), m_nSponsor(u32)
 func EncodeNotifyShowSurrenderVotation(validCount uint8, showEndTime, nextTime, sponsor uint32) []byte {
 	w := NewWriter()
-	w.PutU8(validCount)      // number of eligible voters
-	w.PutU32(showEndTime)    // server time when vote popup ends (seconds since battle start)
-	w.PutU32(nextTime)       // earliest next vote allowed (seconds since battle start)
-	w.PutU32(sponsor)        // charID who initiated the vote
+	w.PutU8(validCount)   // number of eligible voters
+	w.PutU32(showEndTime) // server time when vote popup ends (seconds since battle start)
+	w.PutU32(nextTime)    // earliest next vote allowed (seconds since battle start)
+	w.PutU32(sponsor)     // charID who initiated the vote
 	return BuildFrame(MsgNotifyShowSurrenderVotation, 0, w.Bytes())
 }
 
@@ -1650,7 +1683,6 @@ func EncodeNotifySurrenderVotationCoolTime(coolTime uint32) []byte {
 	return BuildFrame(MsgNotifySurrenderVotationCoolTime, 0, w.Bytes())
 }
 
-
 // EncodeNotifyCharOption builds message 1047 (NotifyCharOption).
 // Schema: m_strOption(utf8) — JSON string with key bindings and smartcast config.
 func EncodeNotifyCharOption(jsonPayload string) []byte {
@@ -1658,7 +1690,6 @@ func EncodeNotifyCharOption(jsonPayload string) []byte {
 	w.PutUTF8(jsonPayload)
 	return BuildFrame(MsgNotifyCharOption, 0, w.Bytes())
 }
-
 
 // EncodeNotifySpray builds message 1569 (TankMessage.NotifySpray).
 // Schema: m_sprayId(u32), m_x(i16), m_y(i16)
@@ -1885,7 +1916,6 @@ func EncodeNotifyMatchConfirmCount(confirmed int32) []byte {
 func EncodeNotifyMatchCancel() []byte {
 	return BuildFrame(1750, 0, nil)
 }
-
 
 // EncodeNotifySkillStop builds message 1583 (NotifySkillStop) to cancel a held skill visual effect on the client.
 // Fields: m_nCasterId (u32), m_nSkillId (u32).

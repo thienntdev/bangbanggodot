@@ -285,8 +285,8 @@ func (h *HulkBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID 
 	}
 }
 
-func (h *HulkBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
-	if !isKill {
+func (h *HulkBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if !ctx.Killed {
 		return ActionResult{}
 	}
 	h.mu.Lock()

@@ -339,11 +339,11 @@ func (g *GrootBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 	return g.explodeELocked(ctx, ctx.TargetX, ctx.TargetY)
 }
 
-func (g *GrootBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
+func (g *GrootBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if isKill {
+	if ctx.Killed {
 		g.castEpoch++
 		g.drainActive = false
 		g.regrowthTicks = 0

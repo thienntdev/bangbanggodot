@@ -47,8 +47,9 @@ type basicShotProfile struct {
 var eliteBasicShots = map[uint32]basicShotProfile{
 	10000008: {302600, 2.0},  // gundam
 	10000001: {363100, 1.0},  // ironman
-	10000003: {323100, 1.0},  // captain
-	10000029: {340100, 1.0},  // mermaid	10000019: {301100, 1.0},  // panda
+	10000003: {323100, 1.0}, // captain
+	10000029: {340100, 1.0}, // mermaid
+	10000019: {301100, 1.0}, // panda
 	10000004: {304100, 1.0},  // chopper
 	10000006: {306100, 1.0},  // teddy
 	10000015: {315100, 1.5},  // legolas
@@ -79,6 +80,11 @@ var projectileGuards = map[uint32]bool{
 
 // ─── elite bot state ───────────────────────────────────────────────────────
 
+type enemySample struct {
+	X, Y float64
+	At   int64
+}
+
 // EliteBotState holds per-bot elite AI state across ticks.
 type EliteBotState struct {
 	TargetID         uint32
@@ -97,6 +103,7 @@ type EliteBotState struct {
 
 	// Observation timing
 	NextObserveAt int64
+	LastSamples   map[uint32]enemySample
 }
 
 // ─── pressure calculation ──────────────────────────────────────────────────
@@ -513,8 +520,10 @@ func eliteEvade(botX, botY float64, goalX, goalY float64,
 // EliteDecision holds the refined decision from elite AI.
 type EliteDecision struct {
 	TargetID   uint32
-	TargetX    float64
-	TargetY    float64
+	TargetX    float64 // true sampled enemy X for distance/spacing checks
+	TargetY    float64 // true sampled enemy Y for distance/spacing checks
+	AimX       float64 // lead-predicted aim X for firing/casting
+	AimY       float64 // lead-predicted aim Y for firing/casting
 	GoalX      float64
 	GoalY      float64
 	ShouldFire bool
@@ -538,7 +547,10 @@ func MakeEliteDecision(bs *BattleState, botID uint32, botState *MemberState,
 		bs.Mode.EliteStates[botID] = elite
 	}
 
-	// Build enemy contacts
+	// Build enemy contacts with bounded velocity estimates
+	if elite.LastSamples == nil {
+		elite.LastSamples = make(map[uint32]enemySample)
+	}
 	enemies := make([]*EnemyContact, 0, len(bs.States))
 	for eid, es := range bs.States {
 		if eid == botID || !es.Alive || es.Camp == botState.Camp {
@@ -548,10 +560,22 @@ func MakeEliteDecision(bs *BattleState, botID uint32, botState *MemberState,
 		if epos == nil {
 			continue
 		}
+		ex, ey := float64(epos.X), float64(epos.Y)
+		var vx, vy float64
+		if prev, ok := elite.LastSamples[eid]; ok && nowMS > prev.At && nowMS-prev.At <= 600 {
+			dt := float64(nowMS-prev.At) / 1000.0
+			if dt >= 0.04 {
+				vx = (ex - prev.X) / dt
+				vy = (ey - prev.Y) / dt
+			}
+		}
+		elite.LastSamples[eid] = enemySample{X: ex, Y: ey, At: nowMS}
 		enemies = append(enemies, &EnemyContact{
 			ID:         eid,
-			PosX:       float64(epos.X),
-			PosY:       float64(epos.Y),
+			PosX:       ex,
+			PosY:       ey,
+			VelX:       vx,
+			VelY:       vy,
 			HP:         float64(es.HP) / float64(max(1, es.MaxHP)),
 			ObservedAt: nowMS - EliteMinReactionMS,
 		})
@@ -648,10 +672,8 @@ func MakeEliteDecision(bs *BattleState, botID uint32, botState *MemberState,
 	aimX, aimY := eliteAim(bx, by, bestTarget, nowMS)
 
 	cfg := GetTankConfig(botState.TankID)
-	desiredRange := float64(cfg.NormalBullet.Range)
-	if desiredRange <= 0 {
-		desiredRange = 300
-	}
+	desiredRange := BotDesiredRange(bs, botState, cfg, nowMS)
+	basicRange := BotBasicRange(bs, botState, cfg, nowMS)
 
 	// Compute movement goal
 	var goalX, goalY float64
@@ -665,15 +687,17 @@ func MakeEliteDecision(bs *BattleState, botID uint32, botState *MemberState,
 			bs.States, positions, botState.Camp, order, desiredRange, botID)
 	}
 
-	// Should fire: not in retreat, within firing range
+	// Should fire: within effective basic/skill reach
 	distance := teamDist(bx, by, bestTarget.PosX, bestTarget.PosY)
-	fireRange := math.Max(600, desiredRange+65)
+	fireRange := math.Max(math.Max(basicRange, desiredRange)+65, 600)
 	shouldFire := distance <= fireRange
 
 	return &EliteDecision{
 		TargetID:   bestTarget.ID,
-		TargetX:    aimX,
-		TargetY:    aimY,
+		TargetX:    bestTarget.PosX,
+		TargetY:    bestTarget.PosY,
+		AimX:       aimX,
+		AimY:       aimY,
 		GoalX:      goalX,
 		GoalY:      goalY,
 		ShouldFire: shouldFire,

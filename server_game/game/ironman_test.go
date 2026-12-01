@@ -130,10 +130,52 @@ func TestIronManSpaceBeamChannelAndCancel(t *testing.T) {
 		t.Fatalf("expected early cancel 363601 unlock at 1000ms, got %+v", unlockTick)
 	}
 
-	// Manual cancel
+	// Manual cancel preserves remaining Space cooldown
 	cancelRes := beh.OnUseSkill(ctx, 2, ironSkillCancel, 800, 500)
 	if beh.channeling || !cancelRes.BypassCooldown || len(cancelRes.SkillStops) == 0 {
 		t.Fatalf("expected clean Space channel cancel, got %+v", cancelRes)
 	}
+	if len(cancelRes.SlotSwaps) != 1 || !cancelRes.SlotSwaps[0].PreserveCooldown {
+		t.Fatalf("expected Space cancel SlotSwap to preserve cooldown, got %+v", cancelRes.SlotSwaps)
+	}
 	_ = time.Now()
+}
+
+func TestIronManAimAndSkinAndKillCheck(t *testing.T) {
+	ctxZeroAim := &ActorContext{
+		RoomID:  1,
+		ActorID: 1003,
+		TankID:  10000001,
+		Camp:    1,
+		PosX:    500,
+		PosY:    500,
+		Config:  GetTankConfig(10000001),
+		Bounds:  ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000},
+	}
+	beh := NewTankBehavior(10000001).(*IronManBehavior)
+	beh.OnSpawn(ctxZeroAim)
+	spInit := beh.OnSpawnResult(ctxZeroAim)
+	if len(spInit.Shields) != 1 || spInit.Shields[0].MaxHPPct != 0.30 {
+		t.Fatalf("expected OnSpawnResult shield, got %+v", spInit)
+	}
+	// Passing (800, 500) while ctx.TargetX/Y is (0,0) must aim right (+X), not toward (0,0)
+	basic := beh.OnUseSkill(ctxZeroAim, 0, ironBasicNormal, 800, 500)
+	if len(basic.Fires) != 1 || basic.Fires[0].DestX <= 500 {
+		t.Fatalf("expected basic shot aimed right (+X), got %+v", basic.Fires)
+	}
+	// Non-lethal skill damage (isSkill=true, Killed=false) must NOT wipe shield
+	beh.OnTakeDamage(ctxZeroAim, 2002, 100, true)
+	if !beh.shieldActive {
+		t.Fatalf("expected non-lethal skill hit to preserve shieldActive")
+	}
+	// Skin 10126 (Hong Lien) & 10508/10676 (Minion) & 10602/10625 (Quan Vu) translations
+	if got := TranslateSkinSkill(10126, ironSkillE); got != 663201 {
+		t.Fatalf("expected IronMan 10126 E skill 663201, got %d", got)
+	}
+	if got := TranslateSkinNPC(10508, 20006); got != 20008 {
+		t.Fatalf("expected Minion 10508 turret NPC 20008, got %d", got)
+	}
+	if got := TranslateSkinSkill(10602, qvSkillEHit); got != 412203 {
+		t.Fatalf("expected QuanVu 10602 EHit skill 412203, got %d", got)
+	}
 }

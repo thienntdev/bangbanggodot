@@ -3,6 +3,7 @@ package game
 import (
 	"math"
 	"math/rand"
+	"sort"
 	"sync"
 	"time"
 )
@@ -163,10 +164,11 @@ type DeathEvent struct {
 	KillerID   uint32
 	SkillTpl   uint32
 	X, Y       int16
-	MultiKill  uint8 // killer's multi-kill count (2=double, 3=triple, etc.)
-	KillStreak uint8 // killer's consecutive kill streak
-	DeadStreak uint8 // victim's death streak before this death
-	FirstBlood bool  // true if this is the first kill in the match
+	MultiKill  uint8    // killer's multi-kill count (2=double, 3=triple, etc.)
+	KillStreak uint8    // killer's consecutive kill streak
+	DeadStreak uint8    // victim's death streak before this death
+	FirstBlood bool     // true if this is the first kill in the match
+	AssistIDs  []uint32 // allied contributors who damaged victim within AssistWindowMS
 }
 
 // BlownBulletEvent represents a bullet that hit something (m_blowUpVec).
@@ -229,10 +231,11 @@ type BattleState struct {
 	MapBounds ArenaBounds // playable area bounds for tank clamping
 
 	// Intro lock / kill streak tracking
-	IntroUntil     int64
-	IntroCleared   bool
-	IntroBuffs     map[uint32][3]uint32 // charID -> [inst50353, inst336302, inst4083]
-	FirstBloodDone bool
+	IntroUntil         int64
+	IntroCleared       bool
+	IntroBuffs         map[uint32][3]uint32 // charID -> [inst50353, inst336302, inst4083]
+	FirstBloodDone     bool
+	AssistContributors map[uint32]map[uint32]int64 // victimID -> attackerID -> lastHitAtMS
 
 	// Mode & map-specific runtime state
 	Mode    ModeState
@@ -254,13 +257,14 @@ func NewBattleState(durationMS int64) *BattleState {
 		durationMS = DefaultDuration
 	}
 	return &BattleState{
-		StartTime: now,
-		Deadline:  now + durationMS,
-		Duration:  durationMS,
-		WinTarget: WinKills,
-		States:    make(map[uint32]*MemberState),
-		Bullets:   make(map[uint32]*BulletFlight),
-		stopCh:    make(chan struct{}),
+		StartTime:          now,
+		Deadline:           now + durationMS,
+		Duration:           durationMS,
+		WinTarget:          WinKills,
+		States:             make(map[uint32]*MemberState),
+		Bullets:            make(map[uint32]*BulletFlight),
+		AssistContributors: make(map[uint32]map[uint32]int64),
+		stopCh:             make(chan struct{}),
 	}
 }
 
@@ -941,6 +945,7 @@ type TakeDamageEvent struct {
 	Damage     int32
 	IsSkill    bool
 	Rescued    bool
+	Killed     bool
 }
 
 // KillBannerEvent represents First Blood, Multi-Kill, Kill Streak, or Shut Down announcements.
@@ -1076,6 +1081,123 @@ func (bs *BattleState) recordKillLocked(killerID, victimID uint32, nowMS int64, 
 			Streak:     attacker.KillStreak,
 			DeadStreak: deadStreak,
 		})
+	}
+}
+
+// recordAssistDamageLocked records real HP loss caused by an opposing player within AssistWindowMS.
+func (bs *BattleState) recordAssistDamageLocked(victimID, attackerID uint32, hpLoss int32, nowMS int64) {
+	if hpLoss <= 0 || attackerID == 0 || attackerID == victimID {
+		return
+	}
+	victim := bs.States[victimID]
+	attacker := bs.States[attackerID]
+	if victim == nil || attacker == nil {
+		return
+	}
+	if attacker.Camp == 0 || victim.Camp == 0 || attacker.Camp == victim.Camp {
+		return
+	}
+	if bs.AssistContributors == nil {
+		bs.AssistContributors = make(map[uint32]map[uint32]int64)
+	}
+	contribs, ok := bs.AssistContributors[victimID]
+	if !ok {
+		contribs = make(map[uint32]int64)
+		bs.AssistContributors[victimID] = contribs
+	}
+	contribs[attackerID] = nowMS
+}
+
+// resolveAssistsLocked awards assists to allied players who damaged victim within AssistWindowMS
+// and clears the victim's contributor history for their next life.
+func (bs *BattleState) resolveAssistsLocked(killerID, victimID uint32, nowMS int64) []uint32 {
+	if bs.AssistContributors == nil {
+		return nil
+	}
+	contribs := bs.AssistContributors[victimID]
+	delete(bs.AssistContributors, victimID)
+	if len(contribs) == 0 || killerID == victimID {
+		return nil
+	}
+	victim := bs.States[victimID]
+	var killerCamp uint8
+	if killer, ok := bs.States[killerID]; ok {
+		killerCamp = killer.Camp
+		if victim != nil && killerCamp == victim.Camp {
+			return nil
+		}
+	} else if victim != nil && (victim.Camp == 1 || victim.Camp == 2) {
+		killerCamp = 3 - victim.Camp
+	}
+	if killerCamp == 0 {
+		return nil
+	}
+	var assistIDs []uint32
+	for attackerID, hitAt := range contribs {
+		if attackerID == killerID || attackerID == victimID {
+			continue
+		}
+		if nowMS-hitAt > AssistWindowMS {
+			continue
+		}
+		att := bs.States[attackerID]
+		if att == nil || att.Camp != killerCamp {
+			continue
+		}
+		att.Assists++
+		assistIDs = append(assistIDs, attackerID)
+	}
+	if len(assistIDs) > 1 {
+		sort.Slice(assistIDs, func(i, j int) bool { return assistIDs[i] < assistIDs[j] })
+	}
+	return assistIDs
+}
+
+// handlePlayerKillDeathLocked finalizes a player's death, killer stats, assists, and win checks.
+func (bs *BattleState) handlePlayerKillDeathLocked(victimID, killerID, skillTpl uint32, px, py int16, nowMS int64, spawnDrop bool, result *TickResult) {
+	state := bs.States[victimID]
+	if state == nil {
+		return
+	}
+	state.Alive = false
+	state.Deaths++
+	elapsed := nowMS - bs.StartTime
+	state.RespawnAt = nowMS + RespawnDelay(elapsed)
+	ClearBuffsOnDeathLocked(state, victimID, result)
+	if spawnDrop {
+		bs.SpawnDropAtLocked(px, py, 0.30, result)
+	}
+
+	var killerCamp uint8
+	if attacker, ok := bs.States[killerID]; ok && killerID != victimID {
+		attacker.Kills++
+		killerCamp = attacker.Camp
+	}
+	bs.recordKillLocked(killerID, victimID, nowMS, result)
+	if killerCamp > 0 && killerCamp <= 2 && bs.ModeType != 1 && bs.ModeType != 2 {
+		bs.Scores[killerCamp]++
+	}
+	assistIDs := bs.resolveAssistsLocked(killerID, victimID, nowMS)
+	result.Deaths = append(result.Deaths, DeathEvent{
+		VictimID:  victimID,
+		KillerID:  killerID,
+		SkillTpl:  skillTpl,
+		X:         px,
+		Y:         py,
+		AssistIDs: assistIDs,
+	})
+
+	winTarget := bs.WinTarget
+	if winTarget <= 0 {
+		winTarget = WinKills
+	}
+	if killerCamp > 0 && bs.ModeType != 1 && bs.ModeType != 2 && bs.Scores[killerCamp] >= winTarget {
+		bs.Finished = true
+		bs.Winner = killerCamp
+		result.GameOver = true
+		result.Winner = killerCamp
+		result.Scores = bs.Scores
+		result.ElapsedMS = int32(elapsed)
 	}
 }
 
@@ -1422,9 +1544,11 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 					state.HP = 0
 				}
 
-				// Track damage for the attacker
+				// Track damage for the attacker & victim
 				totalDmg := shieldAbsorbed + damage
 				hpLoss := hpBefore - state.HP
+				state.DamageIn += totalDmg
+				bs.recordAssistDamageLocked(memberID, bullet.OwnerID, hpLoss, now)
 				if attacker, ok := bs.States[bullet.OwnerID]; ok {
 					attacker.DamageOut += totalDmg
 					// Lifesteal: heal attacker based on actual HP loss (not shield, not overkill)
@@ -1445,7 +1569,7 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 								result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: bullet.OwnerID, HP: attacker.HP})
 								result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: bullet.OwnerID, Delta: actualVamp, CasterID: bullet.OwnerID})
 								if attacker.TankID == 10000067 {
-									bf := BuffEvent{TargetID: bullet.OwnerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
+									bf := BuffEvent{TargetID: bullet.OwnerID, CasterID: bullet.OwnerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
 									bs.applyBuffLocked(bf, bullet.OwnerID, now)
 									result.Buffs = append(result.Buffs, bf)
 								}
@@ -1499,50 +1623,14 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 							result.TakeDamages[n-1].Rescued = true
 						}
 					} else {
-						state.Alive = false
-					state.Deaths++
-					elapsed := now - bs.StartTime
-					state.RespawnAt = now + RespawnDelay(elapsed)
-					ClearBuffsOnDeathLocked(state, memberID, &result)
-					if pos != nil {
-						bs.SpawnDropAtLocked(pos.X, pos.Y, 0.30, &result)
-					}
-
-					var killerCamp uint8
-					if attacker, ok := bs.States[bullet.OwnerID]; ok {
-						attacker.Kills++
-						killerCamp = attacker.Camp
-					}
-					bs.recordKillLocked(bullet.OwnerID, memberID, now, &result)
-					if killerCamp > 0 && killerCamp <= 2 && bs.ModeType != 1 && bs.ModeType != 2 {
-						bs.Scores[killerCamp]++
-					}
-
-					px, py := int16(0), int16(0)
-					if pos != nil {
-						px, py = pos.X, pos.Y
-					}
-					result.Deaths = append(result.Deaths, DeathEvent{
-						VictimID: memberID,
-						KillerID: bullet.OwnerID,
-						SkillTpl: bullet.Template,
-						X:        px,
-						Y:        py,
-					})
-
-					// Check win condition (first camp to reach WinTarget wins in score/deathmatch modes)
-					winTarget := bs.WinTarget
-					if winTarget <= 0 {
-						winTarget = WinKills
-					}
-					if killerCamp > 0 && bs.ModeType != 1 && bs.ModeType != 2 && bs.Scores[killerCamp] >= winTarget {
-						bs.Finished = true
-						bs.Winner = killerCamp
-						result.GameOver = true
-						result.Winner = killerCamp
-						result.Scores = bs.Scores
-						result.ElapsedMS = int32(now - bs.StartTime)
-					}
+						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+							result.TakeDamages[n-1].Killed = true
+						}
+						px, py := int16(0), int16(0)
+						if pos != nil {
+							px, py = pos.X, pos.Y
+						}
+						bs.handlePlayerKillDeathLocked(memberID, bullet.OwnerID, bullet.Template, px, py, now, pos != nil, &result)
 					}
 				}
 
@@ -1612,7 +1700,7 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 							}
 						}
 						if attacker.TankID == 10000067 {
-							bf := BuffEvent{TargetID: bullet.OwnerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
+							bf := BuffEvent{TargetID: bullet.OwnerID, CasterID: bullet.OwnerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
 							bs.applyBuffLocked(bf, bullet.OwnerID, now)
 							result.Buffs = append(result.Buffs, bf)
 						}

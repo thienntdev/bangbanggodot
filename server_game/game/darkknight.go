@@ -324,11 +324,11 @@ func (dk *DarkKnightBehavior) OnBulletHit(ctx *ActorContext, template uint32, ta
 	return res
 }
 
-func (dk *DarkKnightBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
+func (dk *DarkKnightBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	dk.mu.Lock()
 	defer dk.mu.Unlock()
 
-	if isKill {
+	if ctx.Killed {
 		dk.castEpoch++
 		res := dk.breakStealthLocked(ctx.ActorID)
 		res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: dkSkillR}}

@@ -338,12 +338,12 @@ func (p *PegasusBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResul
 	return res
 }
 
-func (p *PegasusBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
+func (p *PegasusBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if isKill {
+	if ctx.Killed {
 		p.castEpoch++
 		p.vanishActive = false
 		p.wardCount = 0

@@ -2946,23 +2946,18 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 		}
 		if room != nil && charID != 0 {
-			// Check if intro-locked, dead, CC'd, battle finished
 			nowMS := time.Now().UnixMilli()
 			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
-			canCast := room.Battle == nil || room.Battle.CanCastSlot(charID, req.SlotNo, nowMS) || (tankID == 10000063 && (req.SlotNo == 3 || req.SlotNo == 10))
-			if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !canCast) {
-				return nil
-			}
-			// Cooldown check: custom behaviors may bypass (e.g. Lu Bu E recast)
-			// We still check here but allow behavior to override via BypassCooldown
-			slotOnCD := room.Battle != nil && room.Battle.IsSlotOnCooldown(charID, req.SlotNo, nowMS)
 			// Handle Guild Active Skill (Slot 4 or 13)
 			if (req.SlotNo == 4 || req.SlotNo == 13) && room.Battle != nil {
+				canCast := room.Battle.CanCastSlot(charID, req.SlotNo, nowMS)
+				if room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !canCast {
+					return nil
+				}
 				gSkillID, _ := room.Battle.GetActiveGuildSkill(charID)
 				if gSkillID == 0 {
 					return nil
 				}
-				tankID := c.roomMgr.GetMemberTank(room.ID, charID)
 				startX, startY := c.roomMgr.GetMemberPos(room.ID, charID)
 				res, cdMS := room.Battle.ExecuteGuildActiveSkill(charID, gSkillID, req.TargetID, req.DestX, req.DestY, nowMS)
 				if cdMS > 0 {
@@ -2973,70 +2968,7 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				c.dispatchActionResult(room, charID, tankID, req.SlotNo, res)
 				return nil
 			}
-			startX, startY := c.roomMgr.GetMemberPos(room.ID, charID)
-			cfg := game.GetTankConfig(tankID)
-			var mpCost int32
-			if cfg != nil {
-				switch req.SlotNo {
-				case 1:
-					mpCost = cfg.Skills[0].MPCost
-				case 2:
-					mpCost = cfg.Skills[1].MPCost
-				case 3, 10:
-					mpCost = cfg.Skills[3].MPCost
-				}
-			}
-			beh := c.roomMgr.GetMemberBehavior(room.ID, charID, tankID)
-			var walls []game.WallRect
-			var bounds game.ArenaBounds
-			if room.Battle != nil {
-				walls = room.Battle.MoveWalls
-				bounds = room.Battle.MapBounds
-			}
-			ctx := &game.ActorContext{
-				RoomID:  room.ID,
-				ActorID: charID,
-				TankID:  tankID,
-				Camp:    c.roomMgr.GetMemberCamp(room.ID, charID),
-				PosX:    startX,
-				PosY:    startY,
-				Config:  cfg,
-				Walls:   walls,
-				Bounds:  bounds,
-			}
-			if room.Battle != nil {
-				room.Battle.BehaviorMu.Lock()
-			}
-			res := beh.OnUseSkill(ctx, req.SlotNo, req.TargetID, req.DestX, req.DestY)
-			if room.Battle != nil {
-				room.Battle.BehaviorMu.Unlock()
-			}
-			// If slot was on cooldown and behavior didn't bypass, reject
-			if slotOnCD && !res.BypassCooldown {
-				return nil
-			}
-			if !res.BypassMPCost && mpCost > 0 && room.Battle != nil && !room.Battle.HasEnoughMP(charID, mpCost) {
-				return nil
-			}
-			// If behavior says bypass MP cost, skip consumption; otherwise consume if applicable
-			if !res.BypassMPCost && mpCost > 0 && room.Battle != nil && (len(res.Fires) > 0 || len(res.Skills) > 0 || len(res.AreaHits) > 0 || len(res.Moves) > 0 || len(res.Buffs) > 0) {
-				if newMP, ok := room.Battle.ConsumeMP(charID, mpCost); ok {
-					c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneMP([]struct {
-						ObjID uint32
-						MP    int32
-					}{{charID, newMP}}))
-				}
-			}
-			// Process MPGain from behavior result (e.g. Lu Bu passive regen, hit gain)
-			if res.MPGain > 0 && room.Battle != nil {
-				if newMP, ok := room.Battle.AddMP(charID, res.MPGain); ok {
-					c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneMP([]struct {
-						ObjID uint32
-						MP    int32
-					}{{charID, newMP}}))
-				}
-			}
-			c.dispatchActionResult(room, charID, tankID, req.SlotNo, res)
+			c.executeActorSkill(room, charID, tankID, req.SlotNo, req.TargetID, req.DestX, req.DestY, nowMS)
 		}
 		return nil
 

@@ -339,8 +339,11 @@ func (bs *BattleState) canMoveLocked(charID uint32, nowMS int64) bool {
 func (bs *BattleState) CanCastSlot(charID uint32, slotNo uint8, nowMS int64) bool {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
-	s, ok := bs.States[charID]
-	if !ok || s.ActiveBuffs == nil {
+	return canCastSlotLocked(bs.States[charID], slotNo, nowMS)
+}
+
+func canCastSlotLocked(s *MemberState, slotNo uint8, nowMS int64) bool {
+	if s == nil || s.ActiveBuffs == nil {
 		return true
 	}
 	var mask int32
@@ -838,6 +841,8 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 		state.HP = 0
 	}
 	hpLoss := hpBefore - state.HP
+	state.DamageIn += shieldAbsorbed + hpLoss
+	bs.recordAssistDamageLocked(memberID, b.CasterID, hpLoss, now)
 	if caster, ok := bs.States[b.CasterID]; ok {
 		caster.DamageOut += shieldAbsorbed + hpLoss
 	}
@@ -851,32 +856,7 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 	}
 
 	if state.HP <= 0 && !checkDeathRescueLocked(state, memberID, now, result) {
-		state.Alive = false
-		state.Deaths++
-		elapsed := now - bs.StartTime
-		state.RespawnAt = now + RespawnDelay(elapsed)
-		ClearBuffsOnDeathLocked(state, memberID, result)
-
-		var killerCamp uint8
-		if caster, ok := bs.States[b.CasterID]; ok {
-			caster.Kills++
-			killerCamp = caster.Camp
-			if bs.ModeType != 1 && bs.ModeType != 2 {
-				bs.Scores[killerCamp]++
-			}
-		}
-		result.Deaths = append(result.Deaths, DeathEvent{
-			VictimID: memberID,
-			KillerID: b.CasterID,
-		})
-		if bs.ModeType != 1 && bs.ModeType != 2 && bs.WinTarget > 0 && killerCamp > 0 && bs.Scores[killerCamp] >= bs.WinTarget {
-			bs.Finished = true
-			bs.Winner = killerCamp
-			result.GameOver = true
-			result.Winner = killerCamp
-			result.Scores = bs.Scores
-			result.ElapsedMS = int32(elapsed)
-		}
+		bs.handlePlayerKillDeathLocked(memberID, b.CasterID, b.TemplateID, 0, 0, now, false, result)
 	}
 }
 

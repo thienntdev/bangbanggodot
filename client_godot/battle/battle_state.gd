@@ -2379,7 +2379,7 @@ func receive(type: int, v: Dictionary) -> void :
 			for fx: Dictionary in effects:
 				if int(fx.get("caster", -1)) != stop_caster or str(fx.kind) != "skill":
 					continue
-				if (fx.get("hold", false) and int(fx.skill) == int(v.m_nSkillId)) or (int(v.m_nSkillId) == 383301 and int(fx.get("charge", 0)) == 90803):
+				if ((fx.get("hold", false) or fx.get("ready", false)) and int(fx.skill) == int(v.m_nSkillId)) or (int(v.m_nSkillId) == 383301 and int(fx.get("charge", 0)) == 90803):
 					fx.cut = true
 			if SELF_CHARGE_SKILLS.has(int(v.m_nSkillId)):
 				_charge_cancel(stop_caster, int(v.m_nSkillId))

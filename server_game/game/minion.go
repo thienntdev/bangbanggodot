@@ -70,6 +70,38 @@ func (m *MinionBehavior) OnSpawn(ctx *ActorContext) {
 	m.readyActive = false
 }
 
+func (m *MinionBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Cooldowns: []CooldownEvent{{
+			SlotNo:     1,
+			SkillID:    mnSkillE,
+			CooldownMS: 0,
+		}},
+	}
+}
+
+func (m *MinionBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if !ctx.Killed {
+		return ActionResult{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	wasReady := m.readyActive
+	m.readyActive = false
+	m.turrets = nil
+	m.devices = nil
+	if wasReady {
+		return ActionResult{
+			SkillStops: []SkillStopEvent{{
+				CasterID: ctx.ActorID,
+				SkillID:  mnSkillR,
+			}},
+		}
+	}
+	return ActionResult{}
+}
+
 func (m *MinionBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -134,6 +166,7 @@ func (m *MinionBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				Camp:            ctx.Camp,
 				OwnerID:         ctx.ActorID,
 				LifeMS:          20000,
+				ObjectKind:      5,
 				DestroyOnExpire: true,
 			}},
 		}
@@ -162,8 +195,8 @@ func (m *MinionBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				DestY:    ty,
 			}},
 			Objects: []ObjectEvent{
-				{Template: mnSkillSpace, PosX: tx, PosY: ty, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 1000},
-				{Template: mnObjPrepare2, PosX: tx, PosY: ty, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 4000},
+				{Template: mnSkillSpace, PosX: tx, PosY: ty, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 1000, ObjectKind: 4, DestroyOnExpire: true},
+				{Template: mnObjPrepare2, PosX: tx, PosY: ty, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 4000, ObjectKind: 4},
 			},
 		}
 
@@ -207,9 +240,11 @@ func (m *MinionBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer m.mu.Unlock()
 
 	var res ActionResult
+	eRecharged := false
 	for m.eNextChargeMS != 0 && m.eNextChargeMS <= nowMs {
 		if m.eCount < 2 {
 			m.eCount++
+			eRecharged = true
 		}
 		if m.eCount < 2 {
 			m.eNextChargeMS += 6000
@@ -217,9 +252,29 @@ func (m *MinionBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			m.eNextChargeMS = 0
 		}
 	}
+	if eRecharged {
+		remCD := uint32(0)
+		if m.eNextChargeMS > nowMs {
+			remCD = uint32(m.eNextChargeMS - nowMs)
+		}
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+			SlotNo:     1,
+			SkillID:    mnSkillE,
+			CooldownMS: remCD,
+		})
+	}
 
 	if m.readyActive && nowMs >= m.readyAtMS {
 		m.readyActive = false
+		res.Skills = append(res.Skills, SkillEvent{
+			Template: mnSkillR,
+			TargetID: ctx.ActorID,
+			StartX:   ctx.PosX,
+			StartY:   ctx.PosY,
+			DestX:    m.readyDestX,
+			DestY:    m.readyDestY,
+			Ready:    0,
+		})
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape:      "rect",
 			Template:   mnSkillR,
@@ -241,26 +296,33 @@ func (m *MinionBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		if nowMs >= tr.nextMS {
 			tr.ticks++
 			tr.nextMS += 1000
-			tx, ty := Aimed(tr.x, tr.y, ctx.TargetX, ctx.TargetY, 480, false)
-			res.Fires = append(res.Fires, FireEvent{
-				Template:   mnBulletTurret,
-				StartX:     tr.x,
-				StartY:     tr.y,
-				DestX:      tx,
-				DestY:      ty,
-				Speed:      565,
-				DamageMult: 0.5,
-				School:     "physical",
-				Basic:      true,
-			})
+			_, ex, ey, found := ctx.NearestEnemy(tr.x, tr.y, 480)
+			if !found && len(ctx.Actors) == 0 && (ctx.TargetX != 0 || ctx.TargetY != 0) {
+				ex, ey, found = ctx.TargetX, ctx.TargetY, true
+			}
+			if found {
+				tx, ty := Aimed(tr.x, tr.y, ex, ey, 480, false)
+				res.Fires = append(res.Fires, FireEvent{
+					Template:   mnBulletTurret,
+					StartX:     tr.x,
+					StartY:     tr.y,
+					DestX:      tx,
+					DestY:      ty,
+					Speed:      565,
+					DamageMult: 0.5,
+					School:     "physical",
+					Basic:      true,
+				})
+			}
 			if tr.ticks >= 20 {
 				res.Objects = append(res.Objects, ObjectEvent{
-					Template: mnObjPart,
-					PosX:     tr.x,
-					PosY:     tr.y,
-					Camp:     ctx.Camp,
-					OwnerID:  ctx.ActorID,
-					LifeMS:   5000,
+					Template:   mnObjPart,
+					PosX:       tr.x,
+					PosY:       tr.y,
+					Camp:       ctx.Camp,
+					OwnerID:    ctx.ActorID,
+					LifeMS:     5000,
+					ObjectKind: 4,
 				})
 				continue
 			}
@@ -289,6 +351,7 @@ func (m *MinionBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 				Camp:            ctx.Camp,
 				OwnerID:         ctx.ActorID,
 				LifeMS:          3000,
+				ObjectKind:      5,
 				DestroyOnExpire: true,
 			})
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
@@ -306,12 +369,13 @@ func (m *MinionBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		}
 		if nowMs >= dv.endMS {
 			res.Objects = append(res.Objects, ObjectEvent{
-				Template: mnObjPart,
-				PosX:     dv.x,
-				PosY:     dv.y,
-				Camp:     ctx.Camp,
-				OwnerID:  ctx.ActorID,
-				LifeMS:   5000,
+				Template:   mnObjPart,
+				PosX:       dv.x,
+				PosY:       dv.y,
+				Camp:       ctx.Camp,
+				OwnerID:    ctx.ActorID,
+				LifeMS:     5000,
+				ObjectKind: 4,
 			})
 			continue
 		}

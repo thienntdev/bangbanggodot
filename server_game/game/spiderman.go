@@ -437,8 +437,8 @@ func (s *SpiderManBehavior) OnBulletHit(ctx *ActorContext, template uint32, targ
 	return res
 }
 
-func (s *SpiderManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
-	if !isKill {
+func (s *SpiderManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if !ctx.Killed {
 		return ActionResult{}
 	}
 	s.mu.Lock()

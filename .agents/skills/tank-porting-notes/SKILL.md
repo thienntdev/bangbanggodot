@@ -8,9 +8,16 @@ description: >-
 
 # Tank Porting & Assets Audit Skill
 
-Khi làm hoặc kiểm tra logic một Tank (tướng) từ Python (`BangBang_Offline/server/`) sang Go (`server_game/game/`), luôn tạo/cập nhật bộ tài liệu chuẩn trong thư mục `tank_notes/<tank_id>_<slug>/` (ví dụ: `tank_notes/10000075_lubu/`).
+Khi làm hoặc kiểm tra logic một Tank (tướng) từ Python (`BangBang_Offline/server/`) sang Go (`server_game/game/`), luôn thực hiện đầy đủ các bước kiểm tra từ **Python -> Engine/Handler Go -> Client Asset/Skin -> Test xuyên tầng (`game` + `handler`)**, và cập nhật tài liệu trong `tank_notes/<tank_id>_<slug>/` (ví dụ: `tank_notes/10000075_lubu/`).
 
-> **Quy tắc trình bày ID (Bắt buộc):** Mọi **Buff ID** (và Skill/SceneItem ID) dạng chữ số khi viết trong tài liệu note **phải mở ngoặc đơn `(...)` ghi chú ý nghĩa ngay đằng sau** (tra từ `BuffTemplate_table.xml` / `buff_data.go` / logic chiêu), ví dụ: `385112 (Trói chân 250ms)`, `385311 (Miễn khống chế)`, `385315 (Khiên 100% MaxHP giảm dần)`. Tuyệt đối không chỉ ghi trơ trọi con số gây khó hiểu khi đọc.
+> [!IMPORTANT]
+> **3 Quy tắc tối thượng khi viết/sửa Tank:**
+> 1. **Nguyên tắc Nguồn Chuẩn ("Logic giống Python — Chỉ số giống XML"):**
+>    - **Logic & Luồng cơ chế** (cách chiêu hoạt động, pha tụ lực/ra đòn, tích đạn, điều kiện kích hoạt, di chuyển/đẩy/kéo, dọn state, gói tin `1572`/`1579`/`1583`): lấy chuẩn theo **Python (`BangBang_Offline/server/*_actions.py`)**.
+>    - **Chỉ số & Thông số số học** (HP, Công, Giáp, Xuyên, Tốc chạy, Tốc bắn, Tầm bắn, `CoolTime`, `MpCost`, `FlyRange`, kích thước vùng `iRange`/`iSRangeParam`, thời lượng buff `iPersistTime`, stack tối đa `iStackCount`, hệ số sát thương `fAddVal`, giá trị buff `fEffectValA`/`iStackAdd`): lấy chuẩn theo **XML (`BangBang_Offline/data/xmlpack/*.xml` / `bangbang.sqlite3`)**.
+>    - **Đối chiếu Mô tả Chiêu & Buff (`szDesc`, `szDesc2`, `szBuffDesc`):** Khi Python `*_actions.py`, XML số liệu (`EffectTemplate`/`BuffTemplate`), và Mô tả chiêu có chỗ vênh nhau (ví dụ Python sửa balance chỉ số khác XML, hoặc Python+`szDesc` bỏ hẳn phần sát thương còn `EffectTemplate` XML vẫn giữ `fAddVal`), **bắt buộc liệt kê rõ cả 3 nguồn (Python vs Go vs XML + Mô tả)** để xử lý chuẩn và không ghi nhầm.
+> 2. **Quy tắc trình bày ID (Bắt buộc):** Mọi `BuffID`, `SkillID`, `SceneItem/NPC ID` dạng số trong ghi chú/bảng đối chiếu **phải mở ngoặc đơn `(...)` giải thích ý nghĩa ngay đằng sau** (tra từ `BuffTemplate_table.xml` / `buff_data.go` / logic chiêu), ví dụ: `385112 (Trói chân 250ms)`, `331212 (Xuất huyết E2 Quan Vũ)`. Không ghi trơ trọi con số.
+> 3. **Quy tắc trung thực Parity:** Tuyệt đối **không ghi "Khớp 100%"** nếu đang dùng cơ chế xấp xỉ (ví dụ: dùng cửa sổ thời gian thay vì kiểm tra điều kiện trực tiếp, thay `% HP đã mất` bằng `% MaxHP`, lướt không dừng khi chạm địch, chưa hỗ trợ xoay tia `Msg 514`, hoặc tự hồi `+5 MP/s` sai với tài nguyên riêng). Phải ghi rõ `Xấp xỉ` hoặc `Thiếu` và nêu chính xác sai khác.
 
 ## Cấu trúc thư mục ghi chú
 
@@ -24,76 +31,107 @@ tank_notes/
 
 ---
 
-## Bước 1: Tạo `python_logic.md` (Đặc tả chi tiết từ Python)
+## Bước 1: Tạo `python_logic.md` (Đặc tả chi tiết 100% từ Python)
 
-Đọc kỹ file `BangBang_Offline/server/<tank>_actions.py`, `SkillTemplate_table.xml`, `BuffTemplate_table.xml`, `battle_runtime.py` và ghi đầy đủ các mục sau (không tóm tắt qua loa):
+Đọc toàn bộ `BangBang_Offline/server/<tank>_actions.py`, `SkillTemplate_table.xml`, `BuffTemplate_table.xml`, `BangBang_Offline/data/bangbang.sqlite3` (`client_SkillTemplate_table`, `client_BuffTemplate_table`), `battle_runtime.py` và ghi đầy đủ các mục sau (không tóm tắt qua loa):
+
+> [!NOTE]
+> **Bắt buộc kiểm tra Mô tả Chiêu & Buff (`szDesc`, `szDesc2`, `szBuffDesc`) song song với code Python và `EffectTemplate`:**
+> - Đọc kỹ mô tả từng chiêu/buff trong `SkillTemplate_table.xml`, `BuffTemplate_table.xml` và `bangbang.sqlite3`. Nhiều kỹ năng đã được tác giả cân bằng lại ở bản Python offline — khi đó **code `*_actions.py` và mô tả tiếng Việt (`szDesc`/`szDesc2`) đã đổi theo bản mới**, nhưng dòng `EffectTemplate` cũ (như `fAddVal`) đôi khi vẫn còn sót trong DB/XML gốc (ví dụ Space Triệu Vân `342301` chỉ định thân + kéo không sát thương theo `zhaoyun_actions.py` & `szDesc`, dù `EffectTemplate 342303` vẫn ghi `2.57`).
+> - Nếu phát hiện `*_actions.py` + `szDesc` khác với `EffectTemplate` / `BuffTemplate` trong XML (hoặc Python tự hardcode số khác XML), **phải ghi chú rõ cả hai nguồn vào `python_logic.md`**: áp dụng quy tắc **Logic theo `*_actions.py`, Chỉ số theo XML** (trường hợp đặc biệt như thay đổi hẳn bản chất chiêu có/không có sát thương thì hỏi/xác nhận rõ với người dùng trước khi chốt).
 
 1. **Thông tin chung & Bảng so sánh Chỉ số cấu hình:**
    - `TankID`, tên tiếng Việt/Anh, vai trò.
-   - **Hệ sát thương:** Tank **Vật lý** (`physical` — dùng `Attack` / `Pierce` / `Armor`) hay **Năng lượng** (`energy` — dùng `EnergyAtk` / `EnergyPen` / `EnergyDef`), ghi rõ từng chiêu có dùng `physical` / `energy` / `true` khác nhau không.
-   - **Hệ tài nguyên / Mana:** Tank **có dùng Mana hay không** (`MP = 0` hay `MP > 0`):
-     - Nếu dùng Mana thường: ghi rõ `MaxMP`, tốc độ hồi tự động (`MPRecover` / `MPRecInterv`), mức tiêu hao từng chiêu E/Space/R.
-     - Nếu dùng tài nguyên đặc biệt (Nộ/Năng lượng riêng như Lữ Bố, hoặc không tốn Mana): ghi rõ cách nhận/tiêu hao, không để engine tự hồi Mana mặc định làm sai lệch.
-   - **Bảng chỉ số cấu hình gốc (`TankTemplate` / `TankUpTemplate`):** Ghi rõ HP, Công VL, Công NL, Giáp VL, Giáp NL, Xuyên VL, Xuyên NL, Tốc chạy, Tốc bắn (`FireRateMS`), Tầm bắn (`Range`), MP, Hồi MP.
-   - Bảng ID kỹ năng (`SLOTS = {0, 1, 2, 10}`) và ID skin (`external_id`, `skin_catalog`).
+   - **Hệ sát thương:** Tank **Vật lý** (`physical` — `Attack` / `Pierce` / `Armor`) hay **Năng lượng** (`energy` — `EnergyAtk` / `EnergyPen` / `EnergyDef`), ghi rõ từng chiêu có dùng `physical` / `energy` / `true` (sát thương chuẩn) hay không.
+   - **Hệ tài nguyên / Mana:** `MP = 0` (không dùng Mana), dùng Mana thường (`MaxMP`, `MPRecover`, `MpCost`), hay dùng tài nguyên đặc biệt (Nộ, Kiếm Khí, đạn đặc biệt, hồi MP riêng).
+   - **Bảng chỉ số cấu hình gốc (`TankTemplate` / `TankUpTemplate`):** HP, Công VL, Công NL, Giáp VL, Giáp NL, Xuyên VL, Xuyên NL, Tốc chạy, Tốc bắn (`FireRateMS`), Tầm bắn (`Range`), MP, Hồi MP.
+   - Bảng ID kỹ năng (`SLOTS = {0, 1, 2, 10}`), `SkillID` pha 1/pha 2, `NPC/Object ID`, và danh sách `SkinID` (`external_id`, `skin_catalog`).
 2. **Bị động / Nội tại chính & Bị động kèm theo chiêu:**
-   - Buff khởi tạo ở `on_spawn` (ID buff, thời lượng).
-   - Điều kiện kích hoạt (`on_damage`, `on_kill`, khi dùng chiêu, theo tick...), công thức chính xác (tỉ lệ %, cộng dồn tối đa, giảm hồi chiêu, hút máu, khiên...).
-   - Liệt kê riêng cả các **bị động ẩn / bị động kèm theo từng chiêu E, Space, R** (ví dụ: tăng tốc sau lướt, tăng giới hạn stack, reset hồi chiêu khi hạ địch, miễn khống chế trong lúc gồng...).
-3. **Chi tiết từng kỹ năng (tách mục riêng cho Đánh thường, E, Space, R):**
-   - Với **mỗi chiêu** (Đánh thường / Cường hóa, E1/E2, Space, R), bắt buộc ghi đầy đủ:
-     - Skill ID, thông số cấu hình (`CoolTime`, `MpCost`, `FlyRange`, `LifeTime`, `Range`, `Charges`).
-     - Cơ chế thi triển: gồng/chờ (`ready`, `DelayMS`), di chuyển (`_set_motion`/`clip_motion` chặn tường vs `blink_destination`/`clear_tank_landing` vượt tường mỏng), miễn khống chế (`cc_immune`), không thể chọn (`untargetable`), bất tử (`damage_immune`).
-     - Vùng ảnh hưởng (`circle`, `cone`, `rect`, `strip`), kích thước chính xác (bán kính, góc, chiều dài, bề rộng), công thức sát thương, điều kiện buff đính kèm lên địch/bản thân, hiệu ứng khống chế (đẩy/lùa `MoveType=1`, kéo `MoveType=5`, choáng, trói, làm chậm).
-     - Bị động đi kèm riêng của chiêu đó (nếu có) và cơ chế ngắt chiêu (`interrupt`), dọn dẹp khi chết (`dead`), `1583`, `1579`/`1572`, `SceneItem`.
+   - Logic khởi tạo lúc **spawn và hồi sinh (`on_spawn`)**: ID buff/khiên, stack, thời lượng.
+   - Điều kiện kích hoạt (`on_damage`, `on_kill`, `on_bullet_hit`, khi dùng chiêu, theo tick...), công thức chính xác (tỉ lệ %, cộng dồn tối đa, giảm hồi chiêu, hút máu, khiên, miễn dịch kết liễu / `death_floor`).
+   - Liệt kê riêng **bị động ẩn đi kèm từng chiêu E, Space, R** (tăng tốc sau lướt, reset CD khi kết liễu, hồi % HP đã mất, miễn CC khi gồng...).
+3. **Chi tiết từng kỹ năng (tách riêng Đánh thường, E, Space, R):**
+   - `SkillID`, thông số (`CoolTime`, `MpCost`, `FlyRange`, `LifeTime`, `Range`, `Charges`).
+   - Chuỗi gói tin trình diễn (`Ready: 1` tụ lực → `Ready: 0` phóng chiêu, `1583` `NotifySkillStop` khi ngắt/xong, `1572`/`1579` cooldown & `iCount`/`nCountCoolTime`, `1556`/`1564` `SceneItem` vs `AINpc`).
+   - Cơ chế di chuyển (`clip_motion` dừng mép tường vs `blink_destination` vượt tường mỏng, dừng khi chạm địch), miễn khống chế (`cc_immune`), không thể chọn (`untargetable`), bất tử (`damage_immune`).
+   - Vùng ảnh hưởng (`circle`, `cone`, `rect`, `strip`), kích thước chính xác, công thức sát thương, điều kiện `execute` (ngưỡng HP, xuyên khiên/miễn dmg), đẩy/kéo (`MoveType`), ngắt chiêu (`interrupt` khi bị CC/chết) và dọn state.
 
 ---
 
-## Bước 2: Tạo `go_implementation.md` (Triển khai Go & Kiểm kê Assets)
+## Bước 2: Tạo `go_implementation.md` & Triển khai Go chuẩn Engine
 
-1. **Kiểm tra & So sánh Chỉ số cấu hình (Bắt buộc trước khi viết behavior):**
-   - Lập bảng so sánh trực tiếp chỉ số cấu hình gốc giữa XML/Python (`TankTemplate_table.xml` / `TankUpTemplate_table.xml`) và Go (`tank_stats.go`, `tank_skills.go`, `tank_config.go`): HP, Công VL, Công NL, Giáp VL, Giáp NL, Xuyên VL, Xuyên NL, Tốc chạy, Tốc bắn, Tầm bắn, MP, Hồi MP, 4 slot skill `{E, Space, Passive, R}`.
-   - So sánh cấu hình từng kỹ năng & buff trong `SkillTemplate_table.xml` / `BuffTemplate_table.xml` với `skill_data.go` & `buff_data.go`: `CoolTime`, `MpCost`, `FlyRange`, `LifeTime`, `AddVal`, `EffectType`, `TypeParam`, `PersistTime` (cả bản Base lẫn Skin). Phát hiện và sửa ngay nếu số cấu hình bị lệch.
-2. **Kiến trúc triển khai Go (`server_game/game/<slug>.go`):**
-   - Struct `<Tank>Behavior`, các state cần lưu trên struct (`charges`, `lockedUntil`, `empowered`, `spaceUntil`, v.v.) và reset toàn bộ trong `OnSpawn`.
-   - Mapping từng hàm `ActorBehavior`: `OnSpawn`, `OnUseSkill`, `OnBulletHit`, `OnTakeDamage`, `OnKill`, `OnTick`.
-   - Các phần cần nối thêm ở engine chung (nếu có): `battle_tick.go`, `battle_aoe.go`, `buff_system.go`, `actor_behavior.go`, `handler_battle.go`.
-   - Bảng đối chiếu **Python vs Go**: ghi rõ phần nào đã khớp 100%, phần nào xấp xỉ, phần nào đã sửa bug. **Tuyệt đối không ghi "Khớp" nếu đang xấp xỉ** (ví dụ: thay `% máu đã mất` bằng `% MaxHP`, lướt hết đường thay vì dừng khi chạm địch, hoặc cộng `MPGain`/`CooldownPcts` kể cả khi chém trượt).
-3. **Ràng buộc kỹ thuật bắt buộc (Không được bỏ sót):**
-   - **Kiểm tra Năng lực Engine & Tránh Double-Processing (Bắt buộc trước khi viết):**
-     - Kiểm tra `ActorContext` / `ActionResult` / `AreaHitEvent` / `handler_battle.go` xem engine đã có sẵn cơ chế đặc thù chưa: hồi `% máu đã mất` (`HealSelfMissingPct`), hiệu ứng **chỉ kích hoạt khi đánh trúng đích** (chỉ nối combo / hồi MP / giảm CD khi `hit > 0`, không kích hoạt khi chém trượt), va chạm **dọc đường lướt** (dừng khi chạm mục tiêu đầu tiên), và **sát thương đập tường riêng từng mục tiêu**. Nếu thiếu -> bổ sung sạch vào engine hoặc ghi rõ `Xấp xỉ` trong Parity table.
-     - Kiểm tra các hook (`OnBulletHit`, `OnTick`, `OnTakeDamage`) trong `handler_battle.go` để chắc chắn `MPGain`, `HealSelfMaxPct`, `Shields` không bị cộng **2 lần** (ví dụ gọi `dispatchActionResult` rồi lại cộng thêm ở ngoài).
-     - Nếu kỹ năng có `DamageReducePct` khi tụ lực/gồng (như Saitama Space), khi **thả sớm hoặc bị hủy** phải reset `DamageReduce` về `0`, không để buff giảm sát thương tồn tại đến hết thời gian tối đa.
-   - **Hệ sát thương & Tài nguyên / Mana (Bắt buộc):**
-     - Mọi `FireEvent` và `AreaHitEvent` phải truyền đúng `School: "physical"` hoặc `"energy"` (hoặc `"true"`), khớp 100% với loại tank/chiêu ở Python — tuyệt đối không để Tank Năng lượng bắn sát thương Vật lý hoặc ngược lại.
-     - Kiểm tra `tank_stats.go` (`MP`), `skill_data.go` (`MpCost`) và `MPRecover`: nếu tank **không dùng Mana** hoặc dùng **tài nguyên riêng** (tự hồi theo nội tại/trúng chiêu), không để cơ chế hồi MP mặc định cộng sai hoặc chặn cast chiêu.
-   - **Điều kiện thi triển (`CanCastSlot` / MP / CD / CC):**
-     - Nếu chiêu dùng được khi đang bị CC (như giải CC) → kiểm tra `CanCastSlot` không chặn nhầm.
-     - Nếu chiêu có Recast / miễn phí / bỏ qua CD → dùng `BypassMPCost`, `BypassCooldown` và kiểm tra thứ tự check MP/CD trong `handler_battle.go`.
-     - Kiểm tra các buff tự gắn khi cast xem có vô tình mang `EffectType = 31` (Silence) hoặc `66` (BanActions) làm khóa các chiêu khác không.
-   - **Địa hình, lướt/nhảy & đẩy/kéo (`MoveWalls` vs `BulletWalls`):**
-     - Lướt chặn tường (`_set_motion`/`clip_motion`) → bắt buộc dùng `ClipTankMotion`; nhảy vượt tường mỏng (`blink_destination`) → dùng `ClearTankLanding`.
-     - Mọi kỹ năng đẩy/kéo mục tiêu (`PushTargets`) → phải cắt đích qua `ClipTankMotion` để không kéo xuyên tường và phải đồng bộ `bs.BotNav` để bot không bị giật về chỗ cũ.
-     - Đạn xuyên mục tiêu (`Piercing`) / xuyên tường (`ThroughWalls`) → kiểm tra đúng theo Python.
-   - **Dọn dẹp trạng thái, `DelayedAction` & đồng bộ hình ảnh/âm thanh:**
-     - **Mọi tầng `DelayedAction` lồng nhau** (ví dụ gồng -> đặt vùng -> nổ nhiều đợt) đều phải kiểm tra `epoch` / `generation` để nếu tướng chết hoặc bị ngắt giữa chừng thì không còn đợt nổ/hiệu ứng nào chạy tiếp.
-     - **`OnSpawn` & Khiên (`Refresh` vs `Stack`):** Lưu ý `OnSpawn(*ActorContext)` ở Go không trả về `ActionResult`; nếu tank có buff/khiên khởi tạo ngay khi vào trận thì cấp ở `OnTick` / hành động đầu tiên. Phân biệt rõ khiên **làm mới (`Refresh`)** vs **cộng dồn (`Stack`)** vì `AddShield` bên Go mặc định cộng dồn.
-     - **Kênh chiêu xoay hướng (`Msg 514`):** Nếu chiêu đứng yên kênh tia cho phép xoay hướng bằng chuột trong lúc bắn, kiểm tra xem `OnTick` có nhận được hướng aim mới hay không; nếu chưa hỗ trợ thì ghi rõ `Xấp xỉ` trong bảng Parity.
-     - Khi hết thời gian cường hóa, bị ngắt chiêu (`interrupt` do **CC** như Choáng/Câm lặng/Trói — không chỉ khi chết `isKill`), hoặc chết → phải gỡ sạch buff tạm, trả `SlotSwap` về skill gốc, hủy `SceneItem` (`DestroyOnExpire: true` → `1564 m_delVec`), và gửi `1583` (`SkillStops`) cho hiệu ứng loop. Kiểm tra xem `OnTakeDamage` có đủ để bắt CC không hay cần kiểm tra trạng thái CC trong `OnTick`.
-     - Các buff hiệu ứng chỉ kích hoạt theo điều kiện (ví dụ hút máu khi trúng đạn) phải có `DurationMS` hữu hạn và đăng ký qua `applyBuffLocked`, không gắn vĩnh viễn.
-   - **Bot AI (`bot_tank_kits.go`):** Kiểm tra xem Bot dùng tank này có cần bổ sung combo skill AI không.
-4. **Kiểm kê Assets & Âm thanh & Skin (`server/public/godot/a/`):**
-   - Quét tất cả file liên quan đến `<slug>` trong `server/public/godot/a/` (`e/bullet/`, `e/blow/`, `e/use/`, `e/buff/`, `e/item/`, `e/remove/`, `e/face/`, `l/t/`, `l/it/`, `s/f/`) và các bản skin (`_pf01`, `_pf02`, `_pf03`...).
-   - Lập bảng gồm các cột: `Loại` | `Tên file / Key` | `Dùng cho Skill/Buff/Skin ID` | `Trạng thái (Đã dùng / Chưa dùng)` | `Ghi chú`.
-   - Đối chiếu với `server_game/game/skin_catalog.go` (`skinEffectMaps` và bảng đổi skin item → external ID).
-   - Kết luận rõ asset nào chưa dùng (ví dụ: skin chỉ có ngoại hình, không có bộ effect riêng).
-5. **Kiểm tra & Unit Test bắt buộc:**
-   - Viết unit test trong `server_game/game/<slug>_test.go` kiểm chứng từng chiêu (sát thương, budget/cap, CC/cleanse, recast, va chạm tường, cooldown/MP, skin translate) đối chiếu số liệu Python.
-   - Chạy `go build ./...` và `go test ./...` trong `server_game` (bắt buộc pass 100%).
-   - Liệt kê các case test thực tế trong trận cần xác nhận.
+### 2.1. Đối chiếu chỉ số cấu hình trước khi code
+- So sánh XML/Python (`TankTemplate` / `TankUpTemplate` / `SkillTemplate` / `BuffTemplate`) với `tank_stats.go`, `tank_skills.go`, `tank_config.go`, `skill_effect_data.go`, `buff_data.go`: HP, Công VL/NL, Giáp VL/NL, Xuyên VL/NL, Tốc chạy, Tốc bắn, Tầm bắn, MP, Hồi MP, `CoolTime`, `MpCost`, `FlyRange`, `AddVal`, `EffectType`, `TypeParam`, `PersistTime` (cả bản Base lẫn Skin).
+
+### 2.2. Checklist Bẫy Hệ Thống Go ↔ Python (BẮT BUỘC KIỂM TRA ĐỦ 10 MỤC)
+Trước khi viết xong bất kỳ file `server_game/game/<slug>.go` nào, đối chiếu từng mục sau với `actor_behavior.go`, `handler_battle.go`, `battle_aoe.go`, `battle_tick.go`, `buff_system.go`:
+
+1. **Aim (`destX, destY` vs `ctx.TargetX, ctx.TargetY`):**
+   - Trong `OnUseSkill(ctx, slotNo, targetID, destX, destY)`, **luôn dùng tham số `(destX, destY)`** (hoặc tìm `targetID` qua `ctx.Actors`), **TUYỆT ĐỐI KHÔNG đọc `ctx.TargetX/TargetY`** (chỉ có `OnBulletHit` mới được engine gán `TargetX/Y`).
+   - Trong `OnTick` cho trụ/đệ/aura tự nhắm, **bắt buộc dùng `ctx.NearestEnemy(fromX, fromY, maxRange)`** trên `ctx.Actors`, không đọc `ctx.TargetX/Y`.
+2. **Chữ ký `OnTakeDamage` (`isSkill` vs `ctx.Killed`):**
+   - Chữ ký chuẩn là `OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool)`.
+   - **TUYỆT ĐỐI KHÔNG đặt tên biến thứ 4 là `isKill`**. Khi cần biết phát đánh có hạ gục bản thân hay không, phải kiểm tra **`ctx.Killed`** (hoặc `!ctx.Rescued` khi xử lý cứu tử `BuffEffectRescue (58)`).
+3. **Khởi tạo lúc Spawn & Hồi sinh (`SpawnResultBehavior`):**
+   - Nếu tank có buff, khiên, aura hoặc charge khởi tạo lúc vào trận / hồi sinh, **bắt buộc implement `OnSpawnResult(ctx *ActorContext) ActionResult`** (đã được `handler_battle.go` gọi tự động ở cả `startBattle` lẫn `Respawns`).
+   - Trong `OnSpawn(ctx)`, reset toàn bộ biến trạng thái nội bộ của struct (`eSecondUntilMS`, `rCount`, `lifeGen++`,...) về trạng thái sạch.
+4. **Thứ tự & phạm vi xử lý ở `handler_battle.go` (`dispatchActionResult`):**
+   - Kiểm tra điểm gọi thực tế của `OnUseSkill`, `OnTick`, `OnKill`, `OnTakeDamage`, `OnBulletHit` trong `handler_battle.go` xem toàn bộ trường trong `ActionResult` có được giữ qua `HasEffects()` và `dispatchActionResult` hay không.
+   - Khi 1 chiêu vừa trả `Cooldowns`/`SlotSwaps` ban đầu vừa có thể kích hoạt `OnKill`/`OnAreaHit` làm thay đổi cooldown (ví dụ: kết liễu giảm/reset CD), **bắt buộc kiểm chứng bằng test tầng `handler`** để chắc chắn cooldown gốc không ghi đè mất kết quả `OnKill`/`OnAreaHit`.
+5. **Vùng AOE, Sát thương bằng 0 & Kết liễu (`AreaHitEvent`):**
+   - Mọi AOE chỉ dùng để đẩy, kéo, trói, câm lặng, đánh dấu mà **không gây sát thương**: bắt buộc đặt **`NoDamage: true`** (nếu không `ApplyAreaHit` có thể xử lý `DamageMult <= 0` sai).
+   - Chiêu kết liễu dưới ngưỡng % HP (kể cả khi mục tiêu còn khiên/miễn dmg thông thường): dùng **`ExecuteMaxHPPct`**; chiêu tăng sát thương khi địch dưới ngưỡng % HP: dùng **`LowHPThreshold` + `LowHPBonusMult`**.
+   - Chiêu có nhiều phân đoạn vùng (`multi-segment` / dash sweep): dùng chung `HitSet: map[uint32]bool{}` để không đánh trúng 1 mục tiêu nhiều lần trong 1 lần thi triển.
+   - Chỉ kích hoạt phần thưởng "khi đánh trúng" (nối combo, hồi MP, giảm CD, hồi máu) bên trong callback `OnAreaHit(hitCount int)` khi **`hitCount > 0`** hoặc `OnBulletHit`, **không kích hoạt nếu chém trượt**.
+6. **Phân biệt `ObjectKind` & Hủy hiệu ứng (`ObjectEvent`, `SkillEvent`, `SkillStopEvent`):**
+   - `SceneItem` (bẫy, vòng cảnh báo, hộp quà, vùng đất, đạn cảnh) phải có **`ObjectKind: 4`** và **`DestroyOnExpire: true`** nếu cần client phát FX biến mất qua `1564 m_delVec` (tổng hợp kiểm chứng qua `ResolveObjectKind` và `e/index.json`).
+   - `AINpc` (trụ Minion, ma con Bí Ngô, phân thân có HP/AI) phải có **`ObjectKind: 5`** (khớp `l/ainpc.json`), không để bị biến thành `kind=4`.
+   - Mọi chiêu có pha gồng `SkillEvent{Ready: 1}` phải phát `SkillEvent{Ready: 0}` khi ra đòn (nếu client có entry `s:` trong `e/index.json`) và phát `SkillStops` (`1583`) khi kết thúc, thả sớm, bị CC ngắt hoặc chết.
+7. **Cooldown, Charge & SlotSwap (`CooldownEvent`, `SlotSwapEvent`):**
+   - Chiêu tích nhiều đạn (như R Quan Vũ, E Minion) phải truyền đủ `HasCount: true`, `Count`, `NextChargeMS` để đồng bộ `1572`/`1579`.
+   - Khi đổi skin skill trên 1 slot nhưng **giữ nguyên hồi chiêu hiện có**, đặt **`PreserveCooldown: true`** (không gửi `CooldownMS: 0` vì `0` sẽ xóa sạch CD của slot).
+   - Không đặt `CooldownEvent{CooldownMS: X}` đè lên `SlotSwapEvent` khác ID nếu làm client mất thanh chiêu đang recast, và kiểm tra `BypassMPCost`/`BypassCooldown` cho recast pha 2.
+8. **Di chuyển, Va chạm tường & Đẩy/Kéo:**
+   - Lướt/đẩy dừng mép tường (`clip_motion`) → dùng `ClipTankMotion`; nhảy/tốc biến vượt tường mỏng (`blink_destination`) → dùng `ClearTankLanding`; lướt xuyên hay dừng khi chạm địch → kiểm tra bằng `ctx.Actors`.
+   - Kéo/đẩy (`PushTargets: true`) phải đảm bảo tương thích với `ClipTankMotion`, `WallSlamMissingPct`, `WallSlamBuff` và đồng bộ `BotNav`.
+9. **Buff, Stack, `DamageReduce` & Tài nguyên / Mana:**
+   - `BuffEvent.Stacks`: để `0` nếu muốn tự `+1` stack khi tái kích hoạt; đặt `>= 1` nếu muốn đặt cứng số stack. Gắn `CasterID` khi buff phát sinh từ tick/AOE cần dịch skin theo người tung.
+   - Kiểm tra `EffectType` trong `buff_system.go` (`40/41/60` DoT, `44` giảm phép, `49` xuyên giáp, `58` rescue, `74` HP floor=1, `76` chuyển dmg thành heal...). Nếu chưa hỗ trợ đủ thì bổ sung vào `buff_system.go` hoặc ghi rõ `Thiếu/Xấp xỉ` trong bảng Parity.
+   - Nếu chiêu có `DamageReducePct` khi gồng/tụ lực, phải gửi `ClearDamageReduce: true` khi thả sớm/hết giờ/bị ngắt.
+   - Nếu tank không dùng Mana thường hoặc dùng tài nguyên riêng (Nộ, Kiếm Khí, tự hồi MP khác chuẩn), kiểm tra logic hồi `+5 MP/s` trong `handler_battle.go` (`battleTickLoop`) không làm lệch.
+10. **Multi-stage `DelayedAction`, Hủy trạng thái khi CC/Chết & Bot AI:**
+    - Mọi `DelayedAction` phải chụp và kiểm tra `generation` (`lifeGen` tăng khi chết/spawn/ngắt) để không nổ bù sau khi đã chết hoặc bị CC.
+    - Kiểm tra dọn sạch trạng thái tạm (gồng, slot swap, biến hình, buff tạm, `1583`) ở cả `OnTakeDamage` (khi trúng CC / chết) lẫn `OnTick` (hết giờ / đang bị choáng-câm lặng).
+    - Kiểm tra `bot_tank_kits.go` nếu Bot AI dùng tank này cần bổ sung bộ combo skill.
+
+### 2.3. Kiểm kê Assets, Client `e/index.json` & Skin (`server/public/godot/a/`)
+1. Quét tất cả file/key liên quan đến `<slug>` trong `server/public/godot/a/` (`e/bullet/`, `e/blow/`, `e/use/`, `e/buff/`, `e/item/`, `e/remove/`, `e/face/`, `l/t/`, `l/it/`, `s/f/`) và skin (`_pf01`, `_pf02`,...).
+2. **Bắt buộc đối chiếu trực tiếp mọi `SkillID`, `BuffID`, `Object Template` dự định gửi với `server/public/godot/a/e/index.json` (và `l/ainpc.json`)**: không gửi `SkillEvent`/`ObjectEvent` bằng một ID không có trong manifest client (ví dụ phải gửi ID phát hình thực tế như `331203` thay vì `331201`).
+3. Đối chiếu `server_game/game/skin_catalog.go` (`skinItemToExternal`, `skinEffectMaps`, `TranslateSkinNPC`, `TranslateSkinObject`) và `externals` trong `server/public/godot/a/index.json` để đảm bảo đủ 100% skin của tank không bị mất hiệu ứng chiêu hay NPC.
+4. Lập bảng kiểm kê trong `go_implementation.md`: `Loại` | `Tên file / Key` | `Skill/Buff/Skin ID` | `Trạng thái (Đã dùng / Chưa dùng)` | `Ghi chú`.
 
 ---
 
-## Bước 3: Cập nhật `tank_notes/README.md`
+## Bước 3: Kiểm chứng Dual-Layer (`game` + `handler`) BẮT BUỘC
 
-Sau khi hoàn thành mỗi tank, **thay thế đúng dòng của Tank ID đó** (tuyệt đối không chèn thêm dòng mới gây trùng lặp) hoặc chạy script đồng bộ bảng trong `tank_notes/README.md` (Tank ID, Tên, Python class, Go Stats/Skills, Go Behavior, Link tới `python_logic.md` và `go_implementation.md`, Trạng thái).
+Không bao giờ chỉ viết unit test rời trong `server_game/game/` rồi kết luận chiêu đúng 100%, vì nhiều bug chỉ lộ ra khi ghép qua `handler_battle.go` + `BattleState`.
+
+1. **Unit test trong `server_game/game/<slug>_test.go`:**
+   - Kiểm chứng từng chiêu (sát thương, `School`, ngưỡng HP/kết liễu, budget/cap, CC/cleanse, recast, va chạm tường, cooldown/MP, `TranslateSkin*`, `OnSpawnResult`).
+2. **Integration test tầng Handler trong `server_game/handler/<slug>_dispatch_test.go` (Bắt buộc với chiêu có tương tác xuyên tầng):**
+   - Gọi thực tế qua `WSConn.executeActorSkill` / `processTick` / `dispatchActionResult` trên `Room` + `BattleState` thật cho các kịch bản dễ gãy:
+     - `OnKill` / `OnAreaHit` thay đổi cooldown hoặc slot swap (xác nhận không bị `Cooldowns` gốc đè lại).
+     - `ExecuteMaxHPPct` xuyên giáp / `OnSpawnResult` chạy ở cả spawn lẫn respawn.
+     - Trúng CC / chết (`Killed: true` vs `isSkill: true`) dọn đúng trạng thái và `1583`.
+     - Recast / đổi slot có `PreserveCooldown` hoặc trừ tích đạn `1572`/`1579`.
+3. **Chạy lệnh xác nhận không dùng cache:**
+   - Chạy trong `server_game`:
+     - `go build ./...`
+     - `go test -count=1 ./...`
+   - Bắt buộc tất cả package (`game`, `handler`, `protocol`) pass 100% sau chỉnh sửa cuối cùng.
+
+---
+
+## Bước 4: Cập nhật `tank_notes/README.md`
+
+Sau khi hoàn thành mỗi tank, **thay thế đúng dòng của Tank ID đó** trong `tank_notes/README.md` (không chèn trùng dòng) với trạng thái trung thực (`Hoàn chỉnh` / `Còn xấp xỉ: ...` / `Đang sửa`), link tới `python_logic.md` và `go_implementation.md`.

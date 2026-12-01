@@ -291,11 +291,11 @@ func (p *PandaBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 	}
 }
 
-func (p *PandaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
+func (p *PandaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if isKill {
+	if ctx.Killed {
 		p.castEpoch++
 		p.auraActive = false
 		return ActionResult{}

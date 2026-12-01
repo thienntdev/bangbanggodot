@@ -277,8 +277,8 @@ func (c *CaptainBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 	return ActionResult{}
 }
 
-func (c *CaptainBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
-	if !isKill {
+func (c *CaptainBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if !ctx.Killed {
 		return ActionResult{}
 	}
 	c.mu.Lock()

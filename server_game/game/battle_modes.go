@@ -254,7 +254,8 @@ func (bs *BattleState) tickModesLocked(positions map[uint32]*MemberPos, now int6
 					if s.HP == 0 {
 						s.Alive = false
 						s.Deaths++
-						result.Deaths = append(result.Deaths, DeathEvent{VictimID: id, X: p.X, Y: p.Y})
+						assistIDs := bs.resolveAssistsLocked(0, id, now)
+						result.Deaths = append(result.Deaths, DeathEvent{VictimID: id, X: p.X, Y: p.Y, AssistIDs: assistIDs})
 					}
 				}
 			}
@@ -279,6 +280,7 @@ func (bs *BattleState) tickModesLocked(positions map[uint32]*MemberPos, now int6
 			}
 			bs.Mode.Round++
 			bs.Mode.RoundStartAt = now
+			bs.AssistContributors = make(map[uint32]map[uint32]int64)
 			for id, s := range bs.States {
 				s.Alive = true
 				s.HP = s.MaxHP

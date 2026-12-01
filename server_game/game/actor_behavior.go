@@ -13,15 +13,15 @@ type VolleyBudget struct {
 
 // FireEvent represents a single projectile emitted by an actor (m_fireVec in 1564).
 type FireEvent struct {
-	Template   uint32
-	StartX     int16
-	StartY     int16
-	DestX      int16
-	DestY      int16
-	Speed      int16
-	DamageMult float64 // damage multiplier (0 = use 1.0); skill bullets can be 1.5x, 2.0x, etc.
-	School     string  // "physical" or "energy" (empty = infer from EffectTemplate.HarmType)
-	Basic      bool    // true = basic attack (eligible for crit)
+	Template       uint32
+	StartX         int16
+	StartY         int16
+	DestX          int16
+	DestY          int16
+	Speed          int16
+	DamageMult     float64       // damage multiplier (0 = use 1.0); skill bullets can be 1.5x, 2.0x, etc.
+	School         string        // "physical" or "energy" (empty = infer from EffectTemplate.HarmType)
+	Basic          bool          // true = basic attack (eligible for crit)
 	ForceCrit      bool          // true = guaranteed critical hit (e.g. Lu Bu enhanced basic after skill)
 	CritMultiplier float64       // custom crit multiplier (0 = use default 2.0)
 	Piercing       bool          // true = bullet passes through enemies (hits all, not just first)
@@ -33,36 +33,40 @@ type FireEvent struct {
 
 // AreaHitEvent represents an immediate melee/cone/circle/beam AOE hit evaluated on the server.
 type AreaHitEvent struct {
-	Shape      string   // "circle", "cone", "rect"
-	Template   uint32   // skill/effect template ID for kill attribution
-	StartX     int16
-	StartY     int16
-	DestX      int16
-	DestY      int16
-	Radius     float64  // circle/cone radius or rect length
-	HalfWidth  float64  // rect half-width (e.g. 36 for 72px laser)
-	AngleDeg   float64  // cone full angle in degrees (e.g. 180)
-	School           string   // "physical" or "energy"
-	TargetID         uint32   // non-zero = hit only this specific target ID (e.g. Deadpool E2)
-	TargetMissingPct float64  // if > 0, raw damage = target missing HP * TargetMissingPct
-	DamageMult       float64
-	Basic      bool     // true = eligible for crit
-	ForceCrit      bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
-	Lifesteal      float64  // fraction of damage healed to caster (e.g. 0.25)
-	HealMissingPct float64  // fraction of caster's missing HP healed per hit (e.g. 0.15 = 15%)
-	OnHitBuffs     []uint32 // buff template IDs applied to each hit enemy
-	MarkBuff       uint32   // if target has this active buff, multiply raw damage by MarkBonusMult
-	MarkBonusMult  float64
-	PushTargets    bool  // if true, non-CC-immune hit enemies are pushed/pulled to PushDest
-	PushDestX      int16
-	PushDestY      int16
-	PushSpeed      int16
-	PushMoveType   uint8
-	WallSlamMissingPct float64                   // if > 0 and PushTargets is clipped by a wall, deals this fraction of target's missing HP
-	WallSlamBuff       uint32                    // optional buff applied when target slams into a wall (e.g. stun)
+	Shape              string // "circle", "cone", "rect"
+	Template           uint32 // skill/effect template ID for kill attribution
+	StartX             int16
+	StartY             int16
+	DestX              int16
+	DestY              int16
+	Radius             float64 // circle/cone radius or rect length
+	HalfWidth          float64 // rect half-width (e.g. 36 for 72px laser)
+	AngleDeg           float64 // cone full angle in degrees (e.g. 180)
+	School             string  // "physical" or "energy"
+	TargetID           uint32  // non-zero = hit only this specific target ID (e.g. Deadpool E2)
+	TargetMissingPct   float64 // if > 0, raw damage = target missing HP * TargetMissingPct
+	DamageMult         float64
+	NoDamage           bool     // true = utility/CC/mark only; deals 0 damage instead of defaulting to 1.0
+	Basic              bool     // true = eligible for crit
+	ForceCrit          bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
+	Lifesteal          float64  // fraction of damage healed to caster (e.g. 0.25)
+	HealMissingPct     float64  // fraction of caster's missing HP healed per hit (e.g. 0.15 = 15%)
+	OnHitBuffs         []uint32 // buff template IDs applied to each hit enemy
+	MarkBuff           uint32   // if target has this active buff, multiply raw damage by MarkBonusMult
+	MarkBonusMult      float64
+	LowHPThreshold     float64  // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
+	LowHPBonusMult     float64
+	ExecuteMaxHPPct    float64  // if > 0 and target.HP <= target.MaxHP*ExecuteMaxHPPct, bypass shield/armor & execute target
+	PushTargets        bool     // if true, non-CC-immune hit enemies are pushed/pulled to PushDest
+	PushDestX          int16
+	PushDestY          int16
+	PushSpeed          int16
+	PushMoveType       uint8
+	WallSlamMissingPct float64                         // if > 0 and PushTargets is clipped by a wall, deals this fraction of target's missing HP
+	WallSlamBuff       uint32                          // optional buff applied when target slams into a wall (e.g. stun)
 	OnAreaHit          func(hitCount int) ActionResult // optional callback invoked with number of hit players
-	ConditionalBuffs   []BuffEvent               // buffs applied per hit target (supports RequireBuff)
-	HitSet             map[uint32]bool           // optional shared per-cast hit deduplication across segments
+	ConditionalBuffs   []BuffEvent                     // buffs applied per hit target (supports RequireBuff)
+	HitSet             map[uint32]bool                 // optional shared per-cast hit deduplication across segments
 }
 
 // SkillEvent represents a cast/melee/AOE skill visual (m_skillVec in 1564).
@@ -87,15 +91,19 @@ type MoveEvent struct {
 
 // CooldownEvent triggers a skill cooldown timer on client (msg 1572).
 type CooldownEvent struct {
-	SlotNo     uint8
-	SkillID    uint32
-	CooldownMS uint32
+	SlotNo       uint8
+	SkillID      uint32
+	CooldownMS   uint32
+	HasCount     bool   // true when carrying explicit charge count (iCount)
+	Count        int8   // remaining charge count when HasCount is true
+	NextChargeMS uint64 // unix ms when next charge restores (0 if full)
 }
 
 // BuffEvent adds (1558) or removes (1559) a buff on an actor.
 type BuffEvent struct {
 	Remove      bool
 	TargetID    uint32
+	CasterID    uint32 // optional explicit caster ID for TickResult skin translation
 	TemplateID  uint32
 	InstID      uint32
 	Stacks      uint8
@@ -105,9 +113,13 @@ type BuffEvent struct {
 
 // SlotSwapEvent replaces a skill slot's active template on client (msg 1579).
 type SlotSwapEvent struct {
-	SlotNo     uint8
-	SkillID    uint32
-	CooldownMS uint32
+	SlotNo           uint8
+	SkillID          uint32
+	CooldownMS       uint32
+	PreserveCooldown bool // if true and CooldownMS == 0, keep existing slot cooldown instead of clearing it
+	HasCount         bool
+	Count            int8
+	NextChargeMS     uint64
 }
 
 // ObjectEvent adds (1556) or removes (via expired_bullets in 1564) a scene object.
@@ -115,7 +127,8 @@ type SlotSwapEvent struct {
 // Object IDs use (kind<<26)|serial; kind=4 or 5 for scene objects.
 type ObjectEvent struct {
 	Remove          bool   // true = remove (send via 1564 expired_bullets)
-	DestroyOnExpire bool   // true = use kind=4 (4<<26) and remove via 1564 m_delVec to play SceneItem remove FX
+	DestroyOnExpire bool   // true = remove via 1564 m_delVec to play SceneItem remove FX
+	ObjectKind      uint8  // 0 = auto-resolve (4=SceneItem, 5=AINpc), 4 = SceneItem, 5 = AINpc
 	Template        uint32 // m_tplId (e.g., 310302, 310304, 310305 for Wukong space)
 	PosX            int16
 	PosY            int16
@@ -152,15 +165,15 @@ type DelayedAction struct {
 
 // ActionResult bundles all scene/protocol outputs produced by a combat hook.
 type ActionResult struct {
-	Fires     []FireEvent
-	AreaHits  []AreaHitEvent
-	Skills    []SkillEvent
-	Moves     []MoveEvent
-	Cooldowns []CooldownEvent
-	Buffs     []BuffEvent
-	SlotSwaps []SlotSwapEvent
-	Objects         []ObjectEvent
-	Delayed         []DelayedAction
+	Fires              []FireEvent
+	AreaHits           []AreaHitEvent
+	Skills             []SkillEvent
+	Moves              []MoveEvent
+	Cooldowns          []CooldownEvent
+	Buffs              []BuffEvent
+	SlotSwaps          []SlotSwapEvent
+	Objects            []ObjectEvent
+	Delayed            []DelayedAction
 	ImmuneMS           int64              // grants damage immunity for this duration
 	DamageReducePct    float64            // grants % damage reduction (0.0-1.0) for DamageReduceMS
 	DamageReduceMS     int64              // duration of DamageReducePct
@@ -173,7 +186,41 @@ type ActionResult struct {
 	HealSelfMaxPct     float64            // heals caster by fraction of MaxHP (e.g. 0.25 = 25%)
 	HealSelfMissingPct float64            // heals caster by fraction of missing HP (e.g. 0.05 = 5%)
 	CleanseCC          bool               // removes harmful CC debuffs from caster
-	SkillStops      []SkillStopEvent   // cancel held skill visual effects (msg 1583)
+	SkillStops         []SkillStopEvent   // cancel held skill visual effects (msg 1583)
+}
+
+// HasEffects returns true if the ActionResult contains any combat, visual, state, or delayed effect.
+func (r ActionResult) HasEffects() bool {
+	return len(r.Fires) > 0 ||
+		len(r.AreaHits) > 0 ||
+		len(r.Skills) > 0 ||
+		len(r.Moves) > 0 ||
+		len(r.Cooldowns) > 0 ||
+		len(r.Buffs) > 0 ||
+		len(r.SlotSwaps) > 0 ||
+		len(r.Objects) > 0 ||
+		len(r.Delayed) > 0 ||
+		r.ImmuneMS > 0 ||
+		r.DamageReduceMS > 0 ||
+		r.ClearDamageReduce ||
+		len(r.Shields) > 0 ||
+		len(r.CooldownPcts) > 0 ||
+		r.MPGain != 0 ||
+		r.HealSelfMaxPct > 0 ||
+		r.HealSelfMissingPct > 0 ||
+		r.CleanseCC ||
+		len(r.SkillStops) > 0
+}
+
+// ActorPosSnapshot captures a lightweight snapshot of a living/dead actor in the arena.
+type ActorPosSnapshot struct {
+	ID    uint32
+	Camp  uint8
+	X     int16
+	Y     int16
+	HP    int32
+	MaxHP int32
+	Alive bool
 }
 
 // ActorContext provides an actor's current state and config when executing combat hooks.
@@ -189,7 +236,42 @@ type ActorContext struct {
 	Config  *TankConfig
 	Walls   []WallRect
 	Bounds  ArenaBounds
-	Rescued bool // true if lethal damage was just prevented by BuffEffectRescue (58)
+	Rescued bool               // true if lethal damage was just prevented by BuffEffectRescue (58)
+	Killed  bool               // true if this hit reduced target HP to 0 without rescue
+	Actors  []ActorPosSnapshot // optional snapshot of arena actors for turret/aura queries
+}
+
+// NearestEnemy returns the closest living enemy actor within maxRange (<=0 means unlimited) from (fromX, fromY).
+func (c *ActorContext) NearestEnemy(fromX, fromY int16, maxRange float64) (uint32, int16, int16, bool) {
+	if c == nil || len(c.Actors) == 0 {
+		return 0, 0, 0, false
+	}
+	bestDist := math.MaxFloat64
+	if maxRange > 0 {
+		bestDist = maxRange
+	}
+	var bestID uint32
+	var bx, by int16
+	found := false
+	for _, a := range c.Actors {
+		if !a.Alive || a.ID == c.ActorID || a.Camp == c.Camp {
+			continue
+		}
+		d := math.Hypot(float64(a.X-fromX), float64(a.Y-fromY))
+		if d <= bestDist && (!found || d < bestDist || (d == bestDist && a.ID < bestID)) {
+			bestDist = d
+			bestID = a.ID
+			bx, by = a.X, a.Y
+			found = true
+		}
+	}
+	return bestID, bx, by, found
+}
+
+// SpawnResultBehavior is an optional extension of ActorBehavior for behaviors that emit
+// initial buffs, shields, or stack cooldowns on battle start and respawn.
+type SpawnResultBehavior interface {
+	OnSpawnResult(ctx *ActorContext) ActionResult
 }
 
 // ArenaBounds defines playable arena boundaries for tank movement and skill clamping.

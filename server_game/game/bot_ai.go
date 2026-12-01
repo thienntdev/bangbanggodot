@@ -4,7 +4,6 @@ import (
 	"container/heap"
 	"fmt"
 	"math"
-	"math/rand"
 	"sync/atomic"
 )
 
@@ -16,17 +15,6 @@ var nextBotSeq uint32 = BotIDMin
 var botNames = []string{
 	"AlphaBot", "BravoBot", "ViperAI", "TitanAI",
 	"NovaBot", "CobraAI", "PhantomBot", "IronBot",
-}
-
-var botTankPool = []uint32{
-	10000001, // Iron Man / Classic
-	10000002, // Sniper
-	10000003, // Po / Panda
-	10000008, // Spider-Man
-	10000019, // Gundam
-	10000036, // Wukong
-	10000067, // Zhao Yun / Triệu Vân
-	10000075, // Lu Bu / Lữ Bố
 }
 
 // IsBotID reports whether charID belongs to an AI bot.
@@ -49,9 +37,13 @@ func BotDisplayName(botID uint32) string {
 	return fmt.Sprintf("%s#%d", botNames[int(botID)%len(botNames)], botID%100)
 }
 
-// BotTankID picks a tank template ID for a bot.
+// BotTankID picks a deterministic tank template ID for a bot across all 91 tanks.
 func BotTankID(botID uint32) uint32 {
-	return botTankPool[int(botID)%len(botTankPool)]
+	if len(botTankPool) == 0 {
+		return 10000019
+	}
+	idx := int((uint64(botID) * 2654435761) % uint64(len(botTankPool)))
+	return botTankPool[idx]
 }
 
 // BotMoveEvent is emitted when an AI bot moves.
@@ -82,6 +74,7 @@ type BotNavState struct {
 	PrevTargetX, PrevTargetY   float64
 	PrevTargetAt               int64
 	TargetVX, TargetVY         float64
+	AttemptCD                  [16]int64
 }
 
 type astarNode struct {
@@ -258,13 +251,14 @@ type BotFireEvent struct {
 	Speed    int16
 }
 
-// BotSkillEvent is emitted when an AI bot casts skill E (slot 1), Space (slot 2), or R (slot 10).
+// BotSkillEvent is emitted when an AI bot fires basic (slot 0) or casts skill E (slot 1), Space (slot 2), or R (slot 10).
 type BotSkillEvent struct {
-	BotID  uint32
-	TankID uint32
-	SlotNo uint8
-	DestX  int16
-	DestY  int16
+	BotID    uint32
+	TankID   uint32
+	SlotNo   uint8
+	TargetID uint32
+	DestX    int16
+	DestY    int16
 }
 
 // TickBots runs tactical combat AI for all alive bots: bullet dodging, obstacle steering, basic fire, and skill casting.
@@ -310,11 +304,13 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 
 		// Find target: elite decision overrides simple nearest-enemy
 		var targetX, targetY float64
+		var fallbackTargetID uint32
 		bestDist := math.MaxFloat64
 		found := false
 
 		if decision != nil && decision.TargetID != 0 {
 			// Use elite target
+			fallbackTargetID = decision.TargetID
 			targetX = decision.TargetX
 			targetY = decision.TargetY
 			bestDist = math.Hypot(targetX-float64(bpos.X), targetY-float64(bpos.Y))
@@ -334,6 +330,7 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 				d := math.Hypot(float64(epos.X-bpos.X), float64(epos.Y-bpos.Y))
 				if d < bestDist {
 					bestDist = d
+					fallbackTargetID = eid
 					targetX = float64(epos.X)
 					targetY = float64(epos.Y)
 					found = true
@@ -349,6 +346,7 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 				d := math.Hypot(float64(npc.X-bpos.X), float64(npc.Y-bpos.Y))
 				if d < bestDist {
 					bestDist = d
+					fallbackTargetID = npc.ID
 					targetX = float64(npc.X)
 					targetY = float64(npc.Y)
 					found = true
@@ -561,24 +559,9 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 			}
 		}
 
-		// 2. Tank-specific skill kit selection (E=1, Space=2, R=10)
-		if bot.Cooldowns == nil {
-			bot.Cooldowns = make(map[uint8]int64)
-		}
-		shouldFire := decision == nil || decision.ShouldFire
-		if slotNo, destX, destY, ok := chooseBotSkillSlot(bs, botID, bot, cfg, bpos, targetX, targetY, bestDist, decision, nowMS); ok {
-			skills = append(skills, BotSkillEvent{
-				BotID:  botID,
-				TankID: bot.TankID,
-				SlotNo: slotNo,
-				DestX:  destX,
-				DestY:  destY,
-			})
-		}
-
-		// Track target velocity for Python-style lead aiming
-		if decision != nil && decision.TargetID != 0 {
-			if nav.PrevTargetID == decision.TargetID && nowMS > nav.PrevTargetAt && nowMS-nav.PrevTargetAt <= 600 {
+		// 2. Track target velocity for Python-style lead aiming
+		if fallbackTargetID != 0 {
+			if nav.PrevTargetID == fallbackTargetID && nowMS > nav.PrevTargetAt && nowMS-nav.PrevTargetAt <= 600 {
 				dt := float64(nowMS-nav.PrevTargetAt) / 1000.0
 				if dt > 0.01 {
 					nav.TargetVX = (targetX - nav.PrevTargetX) / dt
@@ -587,80 +570,91 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 			} else {
 				nav.TargetVX, nav.TargetVY = 0, 0
 			}
-			nav.PrevTargetID = decision.TargetID
+			nav.PrevTargetID = fallbackTargetID
 			nav.PrevTargetX, nav.PrevTargetY = targetX, targetY
 			nav.PrevTargetAt = nowMS
 		} else {
 			nav.TargetVX, nav.TargetVY = 0, 0
 		}
 
-		// 3. Fire normal shot when in range and off fire cooldown
-		fireMS := int64(cfg.FireRateMS)
-		if fireMS < 400 {
-			fireMS = 700
-		}
-		fireRange := math.Max(600, float64(cfg.NormalBullet.Range)+65)
-		if bestDist <= fireRange && nowMS >= bot.Cooldowns[0] && (shouldFire || (decision != nil && decision.Retreat)) && BotHasClearShot(bs, float64(bpos.X), float64(bpos.Y), targetX, targetY) {
-			bot.Cooldowns[0] = nowMS + fireMS + int64(rand.Intn(200))
-			bid := nextBulletID()
-			tpl := cfg.NormalBullet.Template
-			if tpl == 0 {
-				tpl = 1
-			}
-			spd := int16(cfg.NormalBullet.Speed)
+		// Lead-adjusted aim position for projectiles & skillshots (avoid double-leading when eliteAim already computed AimX/AimY)
+		aimX, aimY := targetX, targetY
+		if decision != nil && decision.TargetID != 0 {
+			aimX, aimY = decision.AimX, decision.AimY
+		} else if nav.TargetVX != 0 || nav.TargetVY != 0 {
+			spd := float64(cfg.NormalBullet.Speed)
 			if spd <= 0 {
-				spd = 600
+				spd = 650
 			}
-			aimX, aimY := targetX, targetY
-			if nav.TargetVX != 0 || nav.TargetVY != 0 {
-				leadT := bestDist / float64(spd)
-				if leadT > 0.55 {
-					leadT = 0.55
-				}
-				aimX += nav.TargetVX * leadT
-				aimY += nav.TargetVY * leadT
+			leadT := bestDist / spd
+			if leadT > 0.50 {
+				leadT = 0.50
 			}
-			power := cfg.Combat.Attack
-			school := "physical"
-			pierce := cfg.Combat.Pierce
-			if cfg.Combat.EnergyAtk > power {
-				power = cfg.Combat.EnergyAtk
-				school = "energy"
-				pierce = cfg.Combat.EnergyPen
+			aimX += nav.TargetVX * leadT
+			aimY += nav.TargetVY * leadT
+		}
+
+		// 3. Tank-specific support, combat skill kit, and behavior-driven basic attack (all 91 tanks)
+		if bot.Cooldowns == nil {
+			bot.Cooldowns = make(map[uint8]int64)
+		}
+		kitDecision := decision
+		if kitDecision == nil && fallbackTargetID != 0 {
+			kitDecision = &EliteDecision{
+				TargetID:   fallbackTargetID,
+				TargetX:    targetX,
+				TargetY:    targetY,
+				AimX:       aimX,
+				AimY:       aimY,
+				GoalX:      targetX,
+				GoalY:      targetY,
+				ShouldFire: true,
 			}
-			if power <= 0 {
-				power = 100
-			}
-			lifeMS := int64(float64(bestDist)/float64(spd)*1000.0) + 150
-			if lifeMS > 2000 {
-				lifeMS = 2000
-			}
-			bs.Bullets[bid] = &BulletFlight{
-				ID:        bid,
-				OwnerID:   botID,
-				Camp:      bot.Camp,
-				Template:  tpl,
-				StartX:    float64(bpos.X),
-				StartY:    float64(bpos.Y),
-				DestX:     aimX,
-				DestY:     aimY,
-				Speed:     float64(spd),
-				StartTime: nowMS,
-				LifeMS:    lifeMS,
-				Power:     power,
-				School:    school,
-				Pierce:    pierce,
-				Basic:     true,
-			}
-			fires = append(fires, BotFireEvent{
+		}
+		kitCtx := newBotKitCtx(bs, nav, botID, bot, cfg, bpos, positions, aimX, aimY, bestDist, kitDecision, nowMS)
+
+		acted := false
+		if act, ok := chooseBotSupportAction(&kitCtx); ok {
+			skills = append(skills, BotSkillEvent{
 				BotID:    botID,
-				BulletID: bid,
-				Template: tpl,
-				StartX:   bpos.X,
-				StartY:   bpos.Y,
-				DestX:    int16(aimX),
-				DestY:    int16(aimY),
-				Speed:    spd,
+				TankID:   bot.TankID,
+				SlotNo:   act.SlotNo,
+				TargetID: act.TargetID,
+				DestX:    act.DestX,
+				DestY:    act.DestY,
+			})
+			acted = true
+		}
+
+		holdStealth := BotHoldStealth(bs, bot, cfg, bestDist, kitCtx.targetIsObj, kitCtx.retreat, nowMS)
+		if !acted && !holdStealth && (decision == nil || decision.ShouldFire || kitCtx.retreat) {
+			if act, ok := chooseBotCombatAction(&kitCtx); ok {
+				skills = append(skills, BotSkillEvent{
+					BotID:    botID,
+					TankID:   bot.TankID,
+					SlotNo:   act.SlotNo,
+					TargetID: act.TargetID,
+					DestX:    act.DestX,
+					DestY:    act.DestY,
+				})
+				acted = true
+			}
+		}
+
+		// Basic attack (slot 0) executed through ActorBehavior so empowered attacks, melee AOEs,
+		// passive stacks, CD reductions, and lifesteal all work identically to human players.
+		basicRange := BotBasicRange(bs, bot, cfg, nowMS)
+		if !acted && !holdStealth && fallbackTargetID != 0 && bestDist <= basicRange &&
+			botCanAttemptSlot(bs, nav, botID, bot, cfg, 0, false, nowMS) &&
+			BotHasClearShot(bs, float64(bpos.X), float64(bpos.Y), aimX, aimY) {
+			kitCtx.markAttempt(0)
+			skills = append(skills, BotSkillEvent{
+				BotID:    botID,
+				TankID:   bot.TankID,
+				SlotNo:   0,
+				TargetID: fallbackTargetID,
+				DestX:    int16(math.Round(aimX)),
+				DestY:    int16(math.Round(aimY)),
 			})
 		}
 	}

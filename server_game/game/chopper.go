@@ -231,12 +231,12 @@ func (c *ChopperBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 	}
 }
 
-func (c *ChopperBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
+func (c *ChopperBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if isKill {
+	if ctx.Killed {
 		c.shieldActive = false
 		c.shieldHP = 0
 		c.shieldReturnMS = 0
