@@ -24,12 +24,26 @@ type helperStatEntry struct {
 	HP          int32
 }
 
-// BuildCatalog holds static attribute tables from crystal.json, rank.json, and helper.json.
+type skinBonusRow struct {
+	ActiveType int
+	Kind       int
+	AttrOrBuff int
+	Value      float64
+}
+
+type skinGradePair struct {
+	TemplateID uint32
+	Quality    int
+}
+
+// BuildCatalog holds static attribute tables from crystal.json, rank.json, helper.json, and garagex.json.
 type BuildCatalog struct {
 	mu           sync.RWMutex
 	crystalAttrs map[uint32][]StatAttrMod
 	rankSteps    [][]StatAttrMod
 	helperStats  map[uint32]helperStatEntry
+	skinBonuses  map[uint32][]skinBonusRow
+	skinGrades   map[uint32][]skinGradePair
 }
 
 var (
@@ -43,12 +57,14 @@ func GetBuildCatalog() *BuildCatalog {
 		globalBuildCatalog = &BuildCatalog{
 			crystalAttrs: make(map[uint32][]StatAttrMod),
 			helperStats:  make(map[uint32]helperStatEntry),
+			skinBonuses:  make(map[uint32][]skinBonusRow),
+			skinGrades:   make(map[uint32][]skinGradePair),
 		}
 	})
 	return globalBuildCatalog
 }
 
-// LoadBuildCatalog loads crystal.json, rank.json, and helper.json from staticDir.
+// LoadBuildCatalog loads crystal.json, rank.json, helper.json, and garagex.json from staticDir.
 func LoadBuildCatalog(staticDir string) {
 	if staticDir == "" {
 		return
@@ -58,6 +74,7 @@ func LoadBuildCatalog(staticDir string) {
 	bc.loadCrystalJSON(filepath.Join(base, "crystal.json"))
 	bc.loadRankJSON(filepath.Join(base, "rank.json"))
 	bc.loadHelperJSON(filepath.Join(base, "helper.json"))
+	bc.loadGaragexJSON(filepath.Join(base, "garagex.json"))
 }
 
 func (bc *BuildCatalog) loadCrystalJSON(path string) {
@@ -153,6 +170,67 @@ func (bc *BuildCatalog) loadHelperJSON(path string) {
 	log.Printf("[build] Loaded %d booster templates from helper.json", len(parsed))
 }
 
+func (bc *BuildCatalog) loadGaragexJSON(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var raw struct {
+		Skin  map[string][][]float64 `json:"skin"`
+		Skins map[string][][]int     `json:"skins"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return
+	}
+	parsedBonuses := make(map[uint32][]skinBonusRow, len(raw.Skin))
+	for idStr, rows := range raw.Skin {
+		id, err := strconv.ParseUint(idStr, 10, 32)
+		if err != nil {
+			continue
+		}
+		var list []skinBonusRow
+		for _, r := range rows {
+			if len(r) < 4 {
+				continue
+			}
+			list = append(list, skinBonusRow{
+				ActiveType: int(r[0]),
+				Kind:       int(r[1]),
+				AttrOrBuff: int(r[2]),
+				Value:      r[3],
+			})
+		}
+		if len(list) > 0 {
+			parsedBonuses[uint32(id)] = list
+		}
+	}
+	parsedGrades := make(map[uint32][]skinGradePair, len(raw.Skins))
+	for idStr, rows := range raw.Skins {
+		id, err := strconv.ParseUint(idStr, 10, 32)
+		if err != nil {
+			continue
+		}
+		var list []skinGradePair
+		for _, r := range rows {
+			if len(r) < 2 {
+				continue
+			}
+			list = append(list, skinGradePair{
+				TemplateID: uint32(r[0]),
+				Quality:    r[1],
+			})
+		}
+		if len(list) > 0 {
+			parsedGrades[uint32(id)] = list
+		}
+	}
+	bc.mu.Lock()
+	bc.skinBonuses = parsedBonuses
+	bc.skinGrades = parsedGrades
+	bc.mu.Unlock()
+	log.Printf("[build] Loaded %d tank skin bonus tables from garagex.json", len(parsedBonuses))
+}
+
 func parseAttrModSlice(v interface{}) []StatAttrMod {
 	arr, ok := v.([]interface{})
 	if !ok {
@@ -206,8 +284,9 @@ type BattleBuildBonus struct {
 	BasicLifesteal    float64 // e.g. 0.05 = 5%
 	SkillLifesteal    float64 // e.g. 0.05 = 5%
 	HPRegenPer5S      int32
-	ExternalID        uint32 // equipped skin ID
-	ActiveGuildSkill  uint32 // slot 4 guild active skill ID
+	ExternalID        uint32   // equipped skin ID
+	ActiveGuildSkill  uint32   // slot 4 guild active skill ID
+	BornBuffs         []uint32 // skin collection born buff IDs (e.g. 10200629)
 }
 
 func (b *BattleBuildBonus) applyMod(m StatAttrMod) {
@@ -295,6 +374,81 @@ func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentM
 			break
 		}
 	}
+
+	// 1b. Tank Skin collection bonuses (garagex.json: active qualities in cont=6)
+	ownedSkins := make(map[uint32]bool)
+	for _, it := range ch.Items {
+		if it.ContType == 6 && it.Count > 0 {
+			ownedSkins[it.TemplateID] = true
+		}
+	}
+	bc.mu.RLock()
+	var gradeFlags [4]bool // index 0..3 => quality 2..5
+	for _, tidKey := range []uint32{tankID, 0} {
+		for _, pair := range bc.skinGrades[tidKey] {
+			if ownedSkins[pair.TemplateID] && pair.Quality >= 2 && pair.Quality <= 5 {
+				gradeFlags[pair.Quality-2] = true
+			}
+		}
+	}
+	gradeCount := 0
+	for _, f := range gradeFlags {
+		if f {
+			gradeCount++
+		}
+	}
+	isSkinTypeActive := func(kind int) bool {
+		switch kind {
+		case 1, 2, 3, 4:
+			return gradeFlags[kind-1]
+		case 11:
+			return gradeCount >= 1
+		case 12:
+			return gradeCount >= 2
+		case 13:
+			return gradeCount >= 3 && gradeFlags[3]
+		case 14:
+			return gradeCount >= 4
+		}
+		return false
+	}
+	for _, row := range bc.skinBonuses[tankID] {
+		if !isSkinTypeActive(row.ActiveType) {
+			continue
+		}
+		if row.Kind == 2 && row.Value > 0 {
+			buffID := uint32(row.Value)
+			dup := false
+			for _, existing := range out.BornBuffs {
+				if existing == buffID {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				out.BornBuffs = append(out.BornBuffs, buffID)
+			}
+			continue
+		}
+		if row.Kind != 1 {
+			continue
+		}
+		switch row.AttrOrBuff {
+		case 1:
+			out.PctATK += row.Value
+		case 2:
+			out.PctArmor += row.Value
+		case 10:
+			out.PctFireRate += row.Value
+		case 11:
+			out.PctMoveSpeed += row.Value
+		case 12:
+			out.PctHP += row.Value
+		case 14, 16:
+			out.PctCDR += row.Value
+		}
+	}
+	bc.mu.RUnlock()
 
 	// 2. Crystal Scheme bonuses
 	if crystalMgr != nil {

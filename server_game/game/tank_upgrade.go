@@ -66,6 +66,17 @@ func LoadTankUpgradeXML(staticDir string) {
 	log.Printf("[tank_upgrade] Loaded %d tanks from TankUpTemplate, %d tanks from TankStrengthenTemplate", len(newUp), len(newSt))
 }
 
+// AllTankUpIDs returns all tank IDs loaded from TankUpTemplate_table.xml.
+func AllTankUpIDs() []uint32 {
+	upgradeMu.RLock()
+	defer upgradeMu.RUnlock()
+	ids := make([]uint32, 0, len(tankUpTable))
+	for id := range tankUpTable {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func parseTankUpXML(path string) map[uint32]map[uint8]*TankUpEntry {
 	out := make(map[uint32]map[uint8]*TankUpEntry)
 	rows, err := readXMLRecordMaps(path)

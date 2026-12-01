@@ -77,9 +77,18 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if !state.Alive || state.Camp == ownerCamp || memberID == ownerID {
 			continue
 		}
-		pos := positions[memberID]
-		if pos == nil || !inShape(float64(pos.X), float64(pos.Y), HitboxRadius) {
+		if ev.HitSet != nil && ev.HitSet[memberID] {
 			continue
+		}
+		if ev.TargetID != 0 && memberID != ev.TargetID {
+			continue
+		}
+		pos := positions[memberID]
+		if ev.TargetID == 0 && (pos == nil || !inShape(float64(pos.X), float64(pos.Y), HitboxRadius)) {
+			continue
+		}
+		if ev.HitSet != nil {
+			ev.HitSet[memberID] = true
 		}
 		hitPlayers = append(hitPlayers, memberID)
 
@@ -96,6 +105,21 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			}
 		}
 		hitRaw := raw
+		if ev.TargetMissingPct > 0 {
+			missing := state.MaxHP - state.HP
+			if missing < 0 {
+				missing = 0
+			}
+			hitRaw = float64(missing) * ev.TargetMissingPct
+		}
+		if ev.MarkBuff != 0 && ev.MarkBonusMult > 0 {
+			for _, b := range state.ActiveBuffs {
+				if b.TemplateID == ev.MarkBuff && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
+					hitRaw *= ev.MarkBonusMult
+					break
+				}
+			}
+		}
 		hitPierce := pierce
 		var critBonus float64
 		if hasAttacker {
@@ -145,6 +169,62 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		damage, immune = applyDefenseModifiers(state, damage, now, ev.School)
 		if immune {
 			continue
+		}
+		if ev.PushTargets {
+			ccImmune := false
+			for _, b := range state.ActiveBuffs {
+				if (b.ExpiresAt == 0 || now < b.ExpiresAt) && (b.EffectType == BuffEffectUnstoppable || b.EffectType == 21) {
+					ccImmune = true
+					break
+				}
+			}
+			if !ccImmune && state.DamageImmuneUntil <= now {
+				px, py := ClipTankMotion(bs.MoveWalls, pos.X, pos.Y, ev.PushDestX, ev.PushDestY, bs.MapBounds)
+				if ev.WallSlamMissingPct > 0 && (px != ev.PushDestX || py != ev.PushDestY) {
+					estHP := state.HP - damage
+					if estHP < 0 {
+						estHP = 0
+					}
+					if estHP < state.MaxHP {
+						slamDmg := int32(math.Round(float64(state.MaxHP-estHP) * ev.WallSlamMissingPct))
+						if slamDmg > 0 {
+							damage += slamDmg
+						}
+					}
+					if ev.WallSlamBuff > 0 {
+						bs.applyBuffLocked(BuffEvent{TargetID: memberID, TemplateID: ev.WallSlamBuff, InstID: ev.WallSlamBuff}, ownerID, now)
+					}
+				}
+				if nav := bs.BotNav[memberID]; nav != nil {
+					if ev.PushSpeed > 0 {
+						pDist := math.Hypot(float64(px-pos.X), float64(py-pos.Y))
+						pDur := int64(math.Round(pDist * 1000.0 / float64(ev.PushSpeed)))
+						if pDur < 20 {
+							pDur = 20
+						}
+						nav.FloatX, nav.FloatY = float64(pos.X), float64(pos.Y)
+						nav.MotionStartX, nav.MotionStartY = pos.X, pos.Y
+						nav.MotionDestX, nav.MotionDestY = px, py
+						nav.MotionStartAt = now
+						nav.MotionEndAt = now + pDur
+						nav.Moving = true
+					} else {
+						nav.FloatX, nav.FloatY = float64(px), float64(py)
+						nav.MotionStartX, nav.MotionStartY = px, py
+						nav.MotionDestX, nav.MotionDestY = px, py
+						nav.MotionStartAt = now
+						nav.MotionEndAt = now
+						nav.Moving = false
+					}
+				}
+				result.Moves = append(result.Moves, MoveEvent{
+					TargetID: memberID,
+					DestX:    px,
+					DestY:    py,
+					Speed:    ev.PushSpeed,
+					MoveType: ev.PushMoveType,
+				})
+			}
 		}
 		result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
 			TargetID:   memberID,
@@ -220,7 +300,12 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		}
 
 		if state.HP <= 0 {
-			state.Alive = false
+			if checkDeathRescueLocked(state, memberID, now, &result) {
+				if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+					result.TakeDamages[n-1].Rescued = true
+				}
+			} else {
+				state.Alive = false
 			state.Deaths++
 			elapsed := now - bs.StartTime
 			state.RespawnAt = now + RespawnDelay(elapsed)
@@ -234,6 +319,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					bs.Scores[killerCamp]++
 				}
 			}
+			bs.recordKillLocked(ownerID, memberID, now, &result)
 			result.Deaths = append(result.Deaths, DeathEvent{
 				VictimID: memberID,
 				KillerID: ownerID,
@@ -252,6 +338,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				result.Winner = killerCamp
 				result.Scores = bs.Scores
 				result.ElapsedMS = int32(now - bs.StartTime)
+			}
 			}
 		}
 	}
@@ -287,10 +374,14 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if npcDmg < 1 {
 			npcDmg = 1
 		}
+		npcHPBefore := npc.HP
 		npc.HP -= npcDmg
 		if npc.HP <= 0 {
 			npc.HP = 0
 			npc.Alive = false
+			if npcHPBefore > 0 {
+				bs.rewardNPCDeathLocked(ownerID, npc, &result)
+			}
 		}
 		result.HpChanges = append(result.HpChanges, HpChangeEvent{
 			ObjID: npc.ID,
@@ -359,6 +450,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				Crit:     false,
 				CasterID: ownerID,
 			})
+			if attacker.TankID == 10000067 {
+				bf := BuffEvent{TargetID: ownerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
+				bs.applyBuffLocked(bf, ownerID, now)
+				result.Buffs = append(result.Buffs, bf)
+			}
 		}
 	}
 

@@ -123,6 +123,18 @@ func chooseBotSkillSlot(
 		} else {
 			order = []uint8{2, 1, 10} // Space blink to close gap
 		}
+	case 10000110: // Aquaman: E dash+whirlpool engage, R 3-phase melee cone + CD reduction, Space shield/charge burst
+		if bestDist <= 192 || targetCCd || targetHPRatio < 0.55 {
+			order = []uint8{10, 2, 1}
+		} else {
+			order = []uint8{1, 10, 2}
+		}
+	case 10000102: // Saitama: E dash impact -> R table flip slow -> Space charged punch
+		if bestDist <= 360 || targetCCd || targetHPRatio < 0.55 {
+			order = []uint8{10, 2, 1}
+		} else {
+			order = []uint8{1, 10, 2}
+		}
 	}
 
 	for _, slotNo := range order {

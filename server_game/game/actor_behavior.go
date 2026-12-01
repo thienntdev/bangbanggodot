@@ -5,6 +5,12 @@ import (
 	"sync"
 )
 
+// VolleyBudget caps cumulative raw damage per target across a multi-projectile volley.
+type VolleyBudget struct {
+	MaxRaw float64
+	Used   map[uint32]float64
+}
+
 // FireEvent represents a single projectile emitted by an actor (m_fireVec in 1564).
 type FireEvent struct {
 	Template   uint32
@@ -16,11 +22,13 @@ type FireEvent struct {
 	DamageMult float64 // damage multiplier (0 = use 1.0); skill bullets can be 1.5x, 2.0x, etc.
 	School     string  // "physical" or "energy" (empty = infer from EffectTemplate.HarmType)
 	Basic      bool    // true = basic attack (eligible for crit)
-	ForceCrit      bool    // true = guaranteed critical hit (e.g. Lu Bu enhanced basic after skill)
-	CritMultiplier float64 // custom crit multiplier (0 = use default 2.0)
-	Piercing   bool    // true = bullet passes through enemies (hits all, not just first)
-	TargetID   uint32  // non-zero = homing missile tracking this target ID
-	Lifesteal  float64 // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
+	ForceCrit      bool          // true = guaranteed critical hit (e.g. Lu Bu enhanced basic after skill)
+	CritMultiplier float64       // custom crit multiplier (0 = use default 2.0)
+	Piercing       bool          // true = bullet passes through enemies (hits all, not just first)
+	ThroughWalls   bool          // true = bullet ignores static map walls
+	TargetID       uint32        // non-zero = homing missile tracking this target ID
+	Lifesteal      float64       // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
+	Budget         *VolleyBudget // optional shared per-target raw damage cap across a volley
 }
 
 // AreaHitEvent represents an immediate melee/cone/circle/beam AOE hit evaluated on the server.
@@ -34,13 +42,27 @@ type AreaHitEvent struct {
 	Radius     float64  // circle/cone radius or rect length
 	HalfWidth  float64  // rect half-width (e.g. 36 for 72px laser)
 	AngleDeg   float64  // cone full angle in degrees (e.g. 180)
-	School     string   // "physical" or "energy"
-	DamageMult float64
+	School           string   // "physical" or "energy"
+	TargetID         uint32   // non-zero = hit only this specific target ID (e.g. Deadpool E2)
+	TargetMissingPct float64  // if > 0, raw damage = target missing HP * TargetMissingPct
+	DamageMult       float64
 	Basic      bool     // true = eligible for crit
 	ForceCrit      bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
 	Lifesteal      float64  // fraction of damage healed to caster (e.g. 0.25)
 	HealMissingPct float64  // fraction of caster's missing HP healed per hit (e.g. 0.15 = 15%)
 	OnHitBuffs     []uint32 // buff template IDs applied to each hit enemy
+	MarkBuff       uint32   // if target has this active buff, multiply raw damage by MarkBonusMult
+	MarkBonusMult  float64
+	PushTargets    bool  // if true, non-CC-immune hit enemies are pushed/pulled to PushDest
+	PushDestX      int16
+	PushDestY      int16
+	PushSpeed      int16
+	PushMoveType   uint8
+	WallSlamMissingPct float64                   // if > 0 and PushTargets is clipped by a wall, deals this fraction of target's missing HP
+	WallSlamBuff       uint32                    // optional buff applied when target slams into a wall (e.g. stun)
+	OnAreaHit          func(hitCount int) ActionResult // optional callback invoked with number of hit players
+	ConditionalBuffs   []BuffEvent               // buffs applied per hit target (supports RequireBuff)
+	HitSet             map[uint32]bool           // optional shared per-cast hit deduplication across segments
 }
 
 // SkillEvent represents a cast/melee/AOE skill visual (m_skillVec in 1564).
@@ -56,10 +78,11 @@ type SkillEvent struct {
 
 // MoveEvent represents a forced movement / dash / stop (m_moveVec in 1564).
 type MoveEvent struct {
+	TargetID uint32 // 0 = self (caster)
 	DestX    int16
 	DestY    int16
 	Speed    int16
-	MoveType uint8 // 3=dash/recoil, 5=stop/cast
+	MoveType uint8 // 1=knockback/push, 3=dash/recoil, 5=stop/cast
 }
 
 // CooldownEvent triggers a skill cooldown timer on client (msg 1572).
@@ -71,12 +94,13 @@ type CooldownEvent struct {
 
 // BuffEvent adds (1558) or removes (1559) a buff on an actor.
 type BuffEvent struct {
-	Remove     bool
-	TargetID   uint32
-	TemplateID uint32
-	InstID     uint32
-	Stacks     uint8
-	DurationMS uint32
+	Remove      bool
+	TargetID    uint32
+	TemplateID  uint32
+	InstID      uint32
+	Stacks      uint8
+	DurationMS  uint32
+	RequireBuff uint32 // if non-zero, only apply when TargetID currently has this active buff
 }
 
 // SlotSwapEvent replaces a skill slot's active template on client (msg 1579).
@@ -90,13 +114,14 @@ type SlotSwapEvent struct {
 // Python: add_object(template, position) → (ident, (1556, body))
 // Object IDs use (kind<<26)|serial; kind=4 or 5 for scene objects.
 type ObjectEvent struct {
-	Remove   bool   // true = remove (send via 1564 expired_bullets)
-	Template uint32 // m_tplId (e.g., 310302, 310304, 310305 for Wukong space)
-	PosX     int16
-	PosY     int16
-	Camp     uint8
-	OwnerID  uint32
-	LifeMS   int // auto-remove after this many ms (0 = no auto-remove)
+	Remove          bool   // true = remove (send via 1564 expired_bullets)
+	DestroyOnExpire bool   // true = use kind=4 (4<<26) and remove via 1564 m_delVec to play SceneItem remove FX
+	Template        uint32 // m_tplId (e.g., 310302, 310304, 310305 for Wukong space)
+	PosX            int16
+	PosY            int16
+	Camp            uint8
+	OwnerID         uint32
+	LifeMS          int // auto-remove after this many ms (0 = no auto-remove)
 }
 
 // ShieldEvent adds shield HP to a target actor (fixed Amount or fraction MaxHPPct of MaxHP).
@@ -136,14 +161,18 @@ type ActionResult struct {
 	SlotSwaps []SlotSwapEvent
 	Objects         []ObjectEvent
 	Delayed         []DelayedAction
-	ImmuneMS        int64              // grants damage immunity for this duration
-	DamageReducePct float64            // grants % damage reduction (0.0-1.0) for DamageReduceMS
-	DamageReduceMS  int64              // duration of DamageReducePct
-	Shields         []ShieldEvent      // adds shield HP to targets
-	CooldownPcts    []CooldownPctEvent // scales remaining slot cooldowns
-	MPGain          int32              // MP to gain (e.g. 20 for Lu Bu R hit)
-	BypassCooldown  bool               // if true, this skill bypasses server-side slot cooldown check
-	BypassMPCost    bool               // if true, this skill bypasses MP cost
+	ImmuneMS           int64              // grants damage immunity for this duration
+	DamageReducePct    float64            // grants % damage reduction (0.0-1.0) for DamageReduceMS
+	DamageReduceMS     int64              // duration of DamageReducePct
+	ClearDamageReduce  bool               // clears active damage reduction immediately
+	Shields            []ShieldEvent      // adds shield HP to targets
+	CooldownPcts       []CooldownPctEvent // scales remaining slot cooldowns
+	MPGain             int32              // MP to gain (e.g. 20 for Lu Bu R hit)
+	BypassCooldown     bool               // if true, this skill bypasses server-side slot cooldown check
+	BypassMPCost       bool               // if true, this skill bypasses MP cost
+	HealSelfMaxPct     float64            // heals caster by fraction of MaxHP (e.g. 0.25 = 25%)
+	HealSelfMissingPct float64            // heals caster by fraction of missing HP (e.g. 0.05 = 5%)
+	CleanseCC          bool               // removes harmful CC debuffs from caster
 	SkillStops      []SkillStopEvent   // cancel held skill visual effects (msg 1583)
 }
 
@@ -160,6 +189,7 @@ type ActorContext struct {
 	Config  *TankConfig
 	Walls   []WallRect
 	Bounds  ArenaBounds
+	Rescued bool // true if lethal damage was just prevented by BuffEffectRescue (58)
 }
 
 // ArenaBounds defines playable arena boundaries for tank movement and skill clamping.
@@ -177,6 +207,7 @@ type ActorBehavior interface {
 	OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult
 	OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult
 	OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult
+	OnKill(ctx *ActorContext, victimID uint32) ActionResult
 	OnTick(ctx *ActorContext, nowMs int64) ActionResult
 }
 
@@ -321,6 +352,10 @@ func (b *DefaultBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	return ActionResult{}
 }
 
+func (b *DefaultBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult {
+	return ActionResult{}
+}
+
 func (b *DefaultBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	return ActionResult{}
 }
@@ -456,6 +491,72 @@ func RectContactSingle(w WallRect, x1, y1, x2, y2, padding float64) (bool, float
 	}
 
 	return true, low
+}
+
+// ClipTankMotion clips movement from (startX,startY) to (destX,destY) at the nearest wall/water boundary
+// so pushed/pulled tanks stop right before walls instead of passing through them.
+func ClipTankMotion(walls []WallRect, startX, startY, destX, destY int16, bounds ArenaBounds) (int16, int16) {
+	destX, destY = ClampToArena(destX, destY, bounds)
+	if len(walls) == 0 || (startX == destX && startY == destY) {
+		return destX, destY
+	}
+	sX, sY := float64(startX), float64(startY)
+	dX, dY := float64(destX)-sX, float64(destY)-sY
+	pad := TankMoveHalf - 0.001
+	bestT := 1.0
+	for _, w := range walls {
+		left, right := w.Left-pad, w.Right+pad
+		top, bottom := w.Top-pad, w.Bottom+pad
+		tMin, tMax := 0.0, 1.0
+		if math.Abs(dX) < 1e-9 {
+			if sX < left || sX > right {
+				continue
+			}
+		} else {
+			t1 := (left - sX) / dX
+			t2 := (right - sX) / dX
+			if t1 > t2 {
+				t1, t2 = t2, t1
+			}
+			if t1 > tMin {
+				tMin = t1
+			}
+			if t2 < tMax {
+				tMax = t2
+			}
+			if tMin > tMax {
+				continue
+			}
+		}
+		if math.Abs(dY) < 1e-9 {
+			if sY < top || sY > bottom {
+				continue
+			}
+		} else {
+			t1 := (top - sY) / dY
+			t2 := (bottom - sY) / dY
+			if t1 > t2 {
+				t1, t2 = t2, t1
+			}
+			if t1 > tMin {
+				tMin = t1
+			}
+			if t2 < tMax {
+				tMax = t2
+			}
+			if tMin > tMax {
+				continue
+			}
+		}
+		if tMin >= 0 && tMin < bestT {
+			bestT = tMin
+		}
+	}
+	if bestT < 1.0 {
+		t := math.Max(0, bestT-1e-3)
+		return int16(math.Round(sX + dX*t)), int16(math.Round(sY + dY*t))
+	}
+	return destX, destY
 }
 
 // ClearTankLanding calculates the legal landing position for dashes and blinks (e.g. Wukong E, Space, Gundam R recoil).

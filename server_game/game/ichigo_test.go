@@ -1,0 +1,92 @@
+package game
+
+import (
+	"testing"
+	"time"
+)
+
+func newIchigoTestCtx() *ActorContext {
+	return &ActorContext{
+		RoomID:  1,
+		ActorID: 113,
+		TankID:  10000064,
+		Camp:    1,
+		PosX:    500,
+		PosY:    500,
+		TargetX: 700,
+		TargetY: 500,
+		Config: &TankConfig{
+			HP:         2450,
+			MP:         150,
+			MoveSpeed:  175,
+			FireRateMS: 900,
+			Combat: CombatStats{
+				Attack:    259,
+				Armor:     185,
+				Pierce:    55,
+				EnergyAtk: 107,
+				EnergyDef: 164,
+				EnergyPen: 18,
+			},
+		},
+		Bounds: ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000},
+	}
+}
+
+func TestIchigoRegistrationAndBankai(t *testing.T) {
+	b := NewTankBehavior(10000064)
+	if _, ok := b.(*IchigoBehavior); !ok {
+		t.Fatalf("expected *IchigoBehavior, got %T", b)
+	}
+	ctx := newIchigoTestCtx()
+	b.OnSpawn(ctx)
+
+	now := time.Now().UnixMilli()
+	tick := b.OnTick(ctx, now)
+	if len(tick.Buffs) != len(icPassiveBuffs) {
+		t.Fatalf("expected %d passive buffs on spawn, got %+v", len(icPassiveBuffs), tick.Buffs)
+	}
+
+	basic := b.OnUseSkill(ctx, 0, 0, 800, 500)
+	if len(basic.Fires) != 1 || basic.Fires[0].Template != icBasicZangetsu {
+		t.Fatalf("unexpected basic Zangetsu fire: %+v", basic.Fires)
+	}
+
+	// E step -> +50ms damage 1.25x + empowers basic
+	_ = b.OnUseSkill(ctx, 1, 213, 700, 500)
+	eTick := b.OnTick(ctx, now+60)
+	if len(eTick.AreaHits) != 1 || eTick.AreaHits[0].DamageMult != 1.25 {
+		t.Fatalf("expected 1.25x Shunpo hit at +50ms, got %+v", eTick.AreaHits)
+	}
+	slash := b.OnUseSkill(ctx, 0, 0, 800, 500)
+	if len(slash.AreaHits) != 1 || slash.AreaHits[0].Template != icSkillSlash {
+		t.Fatalf("expected empowered slash 339121, got %+v", slash)
+	}
+
+	// Space Bankai -> upgrades R & Space
+	_ = b.OnUseSkill(ctx, 2, 0, 500, 500)
+	bkTick := b.OnTick(ctx, time.Now().UnixMilli()+60)
+	if !bkTick.CleanseCC || bkTick.MPGain != 75 || len(bkTick.SlotSwaps) != 3 {
+		t.Fatalf("expected Bankai transform at +50ms, got %+v", bkTick)
+	}
+
+	// Bankai R 339305
+	rRes := b.OnUseSkill(ctx, 10, 0, 800, 500)
+	if len(rRes.Fires) != 1 || rRes.Fires[0].Template != icSkillBkR || !rRes.Fires[0].Piercing {
+		t.Fatalf("expected Bankai R projectile %d, got %+v", icSkillBkR, rRes.Fires)
+	}
+
+	// Bankai Space recast 339306 -> 4 crit cuts
+	sp2 := b.OnUseSkill(ctx, 2, 0, 700, 500)
+	if sp2.ImmuneMS != 1500 || len(sp2.Objects) != 1 {
+		t.Fatalf("expected Bankai Space recast vanish, got %+v", sp2)
+	}
+	tCut := time.Now().UnixMilli() + 400
+	for i := 1; i <= 4; i++ {
+		ct := b.OnTick(ctx, tCut)
+		if len(ct.AreaHits) != 1 || !ct.AreaHits[0].ForceCrit || ct.AreaHits[0].DamageMult != 1.5 {
+			t.Fatalf("cut %d expected 1.5x ForceCrit, got %+v", i, ct.AreaHits)
+		}
+		tCut += 375
+	}
+}

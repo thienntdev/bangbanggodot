@@ -755,6 +755,40 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 			frames = append(frames, protocol.EncodeSystemTip(fmt.Sprintf("Đã kích hoạt Thẻ tăng Vàng (+150%% Vàng khi thắng), còn %d lượt!", left)))
 			return c.SendMulti(frames...)
+		case 2001001, 2001002, 2001011, 2001012, 2001013, 2001014, 2001016, 2001017: // Room gifts / fireworks -> Romantic (giver) + Charm (target)
+			ptsByTpl := map[uint32]int32{
+				2001001: 1,
+				2001002: 1,
+				2001011: 10,
+				2001012: 10,
+				2001016: 10,
+				2001013: 100,
+				2001014: 100,
+				2001017: 100,
+			}
+			count := req.Count
+			if count <= 0 {
+				count = 1
+			}
+			if count > item.Count {
+				count = item.Count
+			}
+			removedUUID, remaining := c.store.RemoveItem(charID, uint8(req.ContType), req.SlotNo, count)
+			totalPts := ptsByTpl[templateID] * count
+			giverUUID, _, targetName, _ := c.store.AddGiftRomanticCharm(charID, req.TargetUuid, totalPts)
+			var frames [][]byte
+			if remaining <= 0 && removedUUID != "" {
+				frames = append(frames, protocol.EncodeNotifyItemRemove(req.ContType, []int16{req.SlotNo}, []string{removedUUID}))
+			} else {
+				frames = append(frames, c.encodeItemList(req.ContType, 1))
+			}
+			notifyFrame := protocol.EncodeNotifyUseItem(giverUUID, req.TargetUuid, targetName, templateID, uint32(count))
+			if room := c.roomMgr.FindRoomByMember(charID); room != nil {
+				c.broadcast.SendToAll(c.roomMgr.GetMembers(room.ID), 0, notifyFrame)
+			} else {
+				frames = append(frames, notifyFrame)
+			}
+			return c.SendMulti(frames...)
 		}
 
 		// --- Tank Card (type 46 from bag.json) ---
@@ -2914,7 +2948,9 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		if room != nil && charID != 0 {
 			// Check if intro-locked, dead, CC'd, battle finished
 			nowMS := time.Now().UnixMilli()
-			if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !room.Battle.CanCastSlot(charID, req.SlotNo, nowMS)) {
+			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
+			canCast := room.Battle == nil || room.Battle.CanCastSlot(charID, req.SlotNo, nowMS) || (tankID == 10000063 && (req.SlotNo == 3 || req.SlotNo == 10))
+			if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !canCast) {
 				return nil
 			}
 			// Cooldown check: custom behaviors may bypass (e.g. Lu Bu E recast)
@@ -2938,7 +2974,6 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				return nil
 			}
 			startX, startY := c.roomMgr.GetMemberPos(room.ID, charID)
-			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
 			cfg := game.GetTankConfig(tankID)
 			var mpCost int32
 			if cfg != nil {
@@ -2950,9 +2985,6 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				case 3, 10:
 					mpCost = cfg.Skills[3].MPCost
 				}
-			}
-			if mpCost > 0 && room.Battle != nil && !room.Battle.HasEnoughMP(charID, mpCost) {
-				return nil
 			}
 			beh := c.roomMgr.GetMemberBehavior(room.ID, charID, tankID)
 			var walls []game.WallRect
@@ -2981,6 +3013,9 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 			// If slot was on cooldown and behavior didn't bypass, reject
 			if slotOnCD && !res.BypassCooldown {
+				return nil
+			}
+			if !res.BypassMPCost && mpCost > 0 && room.Battle != nil && !room.Battle.HasEnoughMP(charID, mpCost) {
 				return nil
 			}
 			// If behavior says bypass MP cost, skip consumption; otherwise consume if applicable

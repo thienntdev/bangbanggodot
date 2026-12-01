@@ -719,7 +719,8 @@ func LoadMapWalls(staticDir string, mapID uint32) MapWalls {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return MapWalls{}
 	}
-	var bulletWalls, movementOnly []WallRect
+	var bulletWalls, movementOnly, blockWalls []WallRect
+	hasGrids := false
 	for _, chunk := range doc.Chunks {
 		if chunk.Tag == 1 {
 			var chunkData struct {
@@ -735,7 +736,7 @@ func LoadMapWalls(staticDir string, mapID uint32) MapWalls {
 					if b.Width <= 0 || b.Height <= 0 {
 						continue
 					}
-					bulletWalls = append(bulletWalls, WallRect{
+					blockWalls = append(blockWalls, WallRect{
 						Left:   b.CenterX - b.Width/2.0,
 						Top:    b.CenterY - b.Height/2.0,
 						Right:  b.CenterX + b.Width/2.0,
@@ -744,6 +745,7 @@ func LoadMapWalls(staticDir string, mapID uint32) MapWalls {
 				}
 			}
 		} else if chunk.Tag == 6 && doc.Header.MapWidth >= 24 {
+			hasGrids = true
 			var chunkData struct {
 				Grids []struct {
 					GridIndex  int `json:"gridIndex"`
@@ -783,7 +785,14 @@ func LoadMapWalls(staticDir string, mapID uint32) MapWalls {
 			}
 		}
 	}
-	// MovementWalls = all bullet walls + water-only walls
+	// Chunk tag 1 (blocks) often covers water (-2) areas on maps other than map 1/35.
+	// When tag 6 grids are present, use -1 grids for BulletWalls and keep blocks in MovementWalls only.
+	if hasGrids {
+		movementOnly = append(movementOnly, blockWalls...)
+	} else {
+		bulletWalls = append(bulletWalls, blockWalls...)
+	}
+	// MovementWalls = all bullet walls + water-only/block walls
 	moveWalls := make([]WallRect, 0, len(bulletWalls)+len(movementOnly))
 	moveWalls = append(moveWalls, bulletWalls...)
 	moveWalls = append(moveWalls, movementOnly...)

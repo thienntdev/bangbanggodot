@@ -1,0 +1,639 @@
+package game
+
+import (
+	"math"
+	"sync"
+	"time"
+)
+
+func init() {
+	RegisterTankBehavior(10000110, func() ActorBehavior {
+		return &AquamanBehavior{}
+	})
+}
+
+const (
+	aquamanTankID = 10000110
+
+	// Skill IDs
+	aquaBasicNormal   = 385100
+	aquaBasicEnhanced = 385111
+	aquaSkillE        = 385201
+	aquaSkillELand    = 385211
+	aquaSkillEWhirl   = 385212
+	aquaSkillSpace    = 385301
+	aquaSkillSpaceRel = 385321
+	aquaSkillR1       = 385401
+	aquaSkillR2       = 385411
+	aquaSkillR3       = 385421
+
+	// Buff IDs
+	aquaBuffBasicSwap1 = 385121
+	aquaBuffBasicSwap2 = 385122
+	aquaBuffBasicRoot  = 385112
+	aquaBuffEDash      = 385202
+	aquaBuffEWhirl     = 385213
+	aquaBuffEStun      = 385223
+	aquaBuffCharge1    = 385311 // CC immunity during Space charge
+	aquaBuffCharge2    = 385312
+	aquaBuffCharge3    = 385313
+	aquaBuffCharge4    = 385314
+	aquaBuffCharge5    = 385316
+	aquaBuffShield     = 385315
+	aquaBuffSpaceStun1 = 385302
+	aquaBuffSpaceStun2 = 385303
+	aquaBuffRPhase1    = 385402
+	aquaBuffRPhase2    = 385412
+	aquaBuffRWindow    = 385408
+	aquaBuffRStun      = 385423
+)
+
+var aquamanChargeBuffs = []uint32{
+	aquaBuffCharge1,
+	aquaBuffCharge2,
+	aquaBuffCharge3,
+	aquaBuffCharge4,
+	aquaBuffCharge5,
+}
+
+// AquamanBehavior implements Aquaman (10000110) combat logic matching BangBang_Offline/server/aquaman_actions.py.
+// Damage school: physical. Resource: 100 MP (+5 MP / 3000ms passive regen, +5 MP on basic hit, +10/+20 MP on R).
+type AquamanBehavior struct {
+	DefaultBehavior
+
+	mu sync.Mutex
+
+	shots int // 0, 1 -> next is 2 (enhanced 3rd shot)
+
+	lastMPRegenMS int64
+
+	dashGen uint64 // incremented on spawn/death to cancel pending E landing/whirlpool
+
+	charging       bool
+	chargeStartMS  int64
+	shieldActive   bool
+	shieldNextMS   int64
+	shieldDecayCnt int
+
+	rPhase       int // 0, 1, 2
+	rWindowEndMS int64
+	rNextCastMS  int64
+}
+
+func (a *AquamanBehavior) OnSpawn(ctx *ActorContext) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+	a.shots = 0
+	a.lastMPRegenMS = now
+	a.dashGen++
+	a.charging = false
+	a.chargeStartMS = 0
+	a.shieldActive = false
+	a.shieldNextMS = 0
+	a.shieldDecayCnt = 0
+	a.rPhase = 0
+	a.rWindowEndMS = 0
+	a.rNextCastMS = 0
+}
+
+func (a *AquamanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+	if a.lastMPRegenMS == 0 {
+		a.lastMPRegenMS = now
+	}
+
+	switch slotNo {
+	case 0:
+		return a.useBasic(ctx)
+	case 1:
+		return a.useSkillE(ctx)
+	case 2:
+		return a.useSkillSpace(ctx, now)
+	case 10:
+		return a.useSkillR(ctx, now)
+	}
+	return ActionResult{}
+}
+
+func (a *AquamanBehavior) useBasic(ctx *ActorContext) ActionResult {
+	var res ActionResult
+	if a.shots == 2 {
+		// 3rd shot empowered: piercing (passes through walls & enemies), 1.5x physical, range 480
+		destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, true)
+		res.Fires = []FireEvent{{
+			Template:   aquaBasicEnhanced,
+			StartX:     ctx.PosX,
+			StartY:     ctx.PosY,
+			DestX:      destX,
+			DestY:      destY,
+			Speed:      700,
+			DamageMult: 1.5,
+			School:     "physical",
+			Basic:      true,
+			Piercing:   true,
+		}}
+		res.Buffs = []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap1, InstID: aquaBuffBasicSwap1, Remove: true},
+			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap2, InstID: aquaBuffBasicSwap2, Remove: true},
+		}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicNormal}}
+		a.shots = 0
+		return res
+	}
+
+	rng := int16(336)
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, rng, true)
+	res.Fires = []FireEvent{{
+		Template:   aquaBasicNormal,
+		StartX:     ctx.PosX,
+		StartY:     ctx.PosY,
+		DestX:      destX,
+		DestY:      destY,
+		Speed:      600,
+		DamageMult: 1.0,
+		School:     "physical",
+		Basic:      true,
+	}}
+	a.shots = (a.shots + 1) % 3
+	if a.shots == 2 {
+		res.Buffs = []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap1, InstID: aquaBuffBasicSwap1, Stacks: 1, DurationMS: 15000},
+		}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicEnhanced}}
+	}
+	return res
+}
+
+func (a *AquamanBehavior) useSkillE(ctx *ActorContext) ActionResult {
+	var res ActionResult
+	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, true)
+	landX, landY := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, intendedX, intendedY, ctx.Bounds)
+
+	dist := math.Hypot(float64(landX-ctx.PosX), float64(landY-ctx.PosY))
+	durMS := int(math.Round(dist * 1000.0 / 960.0))
+	if durMS < 100 {
+		durMS = 100
+	}
+
+	res.Moves = []MoveEvent{{
+		TargetID: ctx.ActorID,
+		DestX:    landX,
+		DestY:    landY,
+		Speed:    960,
+		MoveType: 3,
+	}}
+	res.Skills = []SkillEvent{{
+		Template: aquaSkillE,
+		StartX:   ctx.PosX,
+		StartY:   ctx.PosY,
+		DestX:    landX,
+		DestY:    landY,
+	}}
+	res.Buffs = []BuffEvent{{
+		TargetID:   ctx.ActorID,
+		TemplateID: aquaBuffEDash,
+		InstID:     aquaBuffEDash,
+		Stacks:     1,
+		DurationMS: uint32(durMS),
+	}}
+	res.Cooldowns = []CooldownEvent{{
+		SlotNo:     1,
+		SkillID:    aquaSkillE,
+		CooldownMS: 8000,
+	}}
+
+	gen := a.dashGen
+	camp := ctx.Camp
+	actorID := ctx.ActorID
+
+	res.Delayed = []DelayedAction{{
+		DelayMS: durMS,
+		Run: func() ActionResult {
+			a.mu.Lock()
+			cancelled := a.dashGen != gen
+			a.mu.Unlock()
+			if cancelled {
+				return ActionResult{}
+			}
+			var landRes ActionResult
+			landRes.Skills = []SkillEvent{{
+				Template: aquaSkillELand,
+				StartX:   landX,
+				StartY:   landY,
+				DestX:    landX,
+				DestY:    landY,
+			}}
+			landRes.AreaHits = []AreaHitEvent{{
+				Shape:      "circle",
+				Template:   aquaSkillELand,
+				StartX:     landX,
+				StartY:     landY,
+				DestX:      landX,
+				DestY:      landY,
+				Radius:     168,
+				School:     "physical",
+				DamageMult: 1.35,
+			}}
+			landRes.Objects = []ObjectEvent{{
+				Template:        aquaSkillEWhirl,
+				PosX:            landX,
+				PosY:            landY,
+				Camp:            camp,
+				OwnerID:         actorID,
+				LifeMS:          1000,
+				DestroyOnExpire: true,
+			}}
+			landRes.Buffs = []BuffEvent{{
+				TargetID:   actorID,
+				TemplateID: aquaBuffEWhirl,
+				InstID:     aquaBuffEWhirl,
+				Stacks:     1,
+				DurationMS: 1000,
+			}}
+			landRes.Delayed = []DelayedAction{{
+				DelayMS: 1000,
+				Run: func() ActionResult {
+					a.mu.Lock()
+					cancelled2 := a.dashGen != gen
+					a.mu.Unlock()
+					if cancelled2 {
+						return ActionResult{}
+					}
+					return ActionResult{
+						AreaHits: []AreaHitEvent{{
+							Shape:        "circle",
+							Template:     aquaSkillELand,
+							StartX:       landX,
+							StartY:       landY,
+							DestX:        landX,
+							DestY:        landY,
+							Radius:       168,
+							School:       "physical",
+							DamageMult:   1.87,
+							OnHitBuffs:   []uint32{aquaBuffEStun},
+							PushTargets:  true,
+							PushDestX:    landX,
+							PushDestY:    landY,
+							PushSpeed:    480,
+							PushMoveType: 5,
+						}},
+					}
+				},
+			}}
+			return landRes
+		},
+	}}
+
+	return res
+}
+
+func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResult {
+	if !a.charging {
+		a.charging = true
+		a.chargeStartMS = now
+		a.shieldActive = true
+		a.shieldNextMS = now + 250
+		a.shieldDecayCnt = 0
+
+		var res ActionResult
+		for _, bid := range aquamanChargeBuffs {
+			res.Buffs = append(res.Buffs, BuffEvent{
+				TargetID:   ctx.ActorID,
+				TemplateID: bid,
+				InstID:     bid,
+				Stacks:     1,
+				DurationMS: 3000,
+			})
+		}
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID:   ctx.ActorID,
+			TemplateID: aquaBuffShield,
+			InstID:     aquaBuffShield,
+			Stacks:     1,
+			DurationMS: 5000,
+		})
+		res.Shields = []ShieldEvent{{
+			TargetID: ctx.ActorID,
+			MaxHPPct: 1.0,
+		}}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpaceRel}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: 15000}}
+		res.Skills = []SkillEvent{{
+			Template: aquaSkillSpace,
+			StartX:   ctx.PosX,
+			StartY:   ctx.PosY,
+			DestX:    ctx.PosX,
+			DestY:    ctx.PosY,
+		}}
+		return res
+	}
+
+	// Recast while charging: allow manual release only after >= 750ms
+	elapsed := now - a.chargeStartMS
+	if elapsed < 750 {
+		return ActionResult{BypassCooldown: true, BypassMPCost: true}
+	}
+	res := a.releaseChargeLocked(ctx, now)
+	res.BypassCooldown = true
+	res.BypassMPCost = true
+	return res
+}
+
+func (a *AquamanBehavior) releaseChargeLocked(ctx *ActorContext, now int64) ActionResult {
+	elapsed := now - a.chargeStartMS
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed > 3000 {
+		elapsed = 3000
+	}
+	ratio := float64(elapsed) / 3000.0
+	radius := 120.0 + 240.0*ratio
+	dmgMult := 1.145 * (1.0 + ratio)
+
+	a.charging = false
+	a.chargeStartMS = 0
+
+	var res ActionResult
+	for _, bid := range aquamanChargeBuffs {
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID:   ctx.ActorID,
+			TemplateID: bid,
+			InstID:     bid,
+			Remove:     true,
+		})
+	}
+	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpace}}
+	res.Skills = []SkillEvent{{
+		Template: aquaSkillSpaceRel,
+		StartX:   ctx.PosX,
+		StartY:   ctx.PosY,
+		DestX:    ctx.PosX,
+		DestY:    ctx.PosY,
+	}}
+	res.AreaHits = []AreaHitEvent{{
+		Shape:      "circle",
+		Template:   aquaSkillSpaceRel,
+		StartX:     ctx.PosX,
+		StartY:     ctx.PosY,
+		DestX:      ctx.PosX,
+		DestY:      ctx.PosY,
+		Radius:     radius,
+		School:     "physical",
+		DamageMult: dmgMult,
+		OnHitBuffs: []uint32{aquaBuffSpaceStun1, aquaBuffSpaceStun2},
+	}}
+	return res
+}
+
+func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
+	if a.rPhase > 0 && now > a.rWindowEndMS {
+		a.rPhase = 0
+	}
+	if a.rPhase > 0 && now < a.rNextCastMS {
+		return ActionResult{BypassCooldown: true, BypassMPCost: true}
+	}
+
+	phase := a.rPhase
+	var res ActionResult
+	if phase > 0 {
+		res.BypassCooldown = true
+		res.BypassMPCost = true
+	}
+
+	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 36, true)
+	stepX, stepY := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, intendedX, intendedY, ctx.Bounds)
+
+	res.Moves = []MoveEvent{{
+		TargetID: ctx.ActorID,
+		DestX:    stepX,
+		DestY:    stepY,
+		Speed:    240,
+		MoveType: 3,
+	}}
+
+	tpl := uint32(aquaSkillR1)
+	radius := 168.0
+	healPct := 0.05
+	mpGain := int32(10)
+	if phase == 1 {
+		tpl = aquaSkillR2
+	} else if phase == 2 {
+		tpl = aquaSkillR3
+		radius = 192.0
+		healPct = 0.10
+		mpGain = 20
+	}
+	dmgMult := 1.01 * math.Pow(1.25, float64(phase))
+
+	hit := AreaHitEvent{
+		Shape:          "cone",
+		Template:       tpl,
+		StartX:         ctx.PosX,
+		StartY:         ctx.PosY,
+		DestX:          ctx.TargetX,
+		DestY:          ctx.TargetY,
+		Radius:         radius,
+		AngleDeg:       180,
+		School:         "physical",
+		DamageMult:     dmgMult,
+		HealMissingPct: healPct,
+	}
+	if phase < 2 {
+		pushX, pushY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 36, true)
+		hit.PushTargets = true
+		hit.PushDestX = pushX
+		hit.PushDestY = pushY
+		hit.PushSpeed = 240
+		hit.PushMoveType = 1
+	} else {
+		hit.OnHitBuffs = []uint32{aquaBuffRStun}
+	}
+
+	actorID := ctx.ActorID
+	hit.OnAreaHit = func(hitCount int) ActionResult {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		var cb ActionResult
+		if hitCount <= 0 {
+			// Python: only advances combo / grants MP & CD reduction if hit > 0
+			a.rPhase = 0
+			a.rWindowEndMS = 0
+			a.rNextCastMS = 0
+			cb.Buffs = []BuffEvent{
+				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
+				{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
+				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
+			}
+			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR1}}
+			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000}}
+			return cb
+		}
+
+		cb.MPGain = mpGain
+		cb.CooldownPcts = []CooldownPctEvent{
+			{SlotNo: 1, SkillID: aquaSkillE, Factor: 0.9},
+			{SlotNo: 2, SkillID: aquaSkillSpace, Factor: 0.9},
+		}
+		tNow := time.Now().UnixMilli()
+		switch phase {
+		case 0:
+			a.rPhase = 1
+			a.rWindowEndMS = tNow + 3000
+			a.rNextCastMS = tNow + 500
+			cb.Buffs = []BuffEvent{
+				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Stacks: 1, DurationMS: 3000},
+				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Stacks: 1, DurationMS: 3000},
+			}
+			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR2}}
+		case 1:
+			a.rPhase = 2
+			a.rWindowEndMS = tNow + 3000
+			a.rNextCastMS = tNow + 500
+			cb.Buffs = []BuffEvent{
+				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
+				{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Stacks: 1, DurationMS: 3000},
+				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Stacks: 1, DurationMS: 3000},
+			}
+			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR3}}
+		default:
+			a.rPhase = 0
+			a.rWindowEndMS = 0
+			a.rNextCastMS = 0
+			cb.Buffs = []BuffEvent{
+				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
+				{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
+				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
+			}
+			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR1}}
+			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000}}
+		}
+		return cb
+	}
+
+	res.Skills = []SkillEvent{{
+		Template: tpl,
+		StartX:   ctx.PosX,
+		StartY:   ctx.PosY,
+		DestX:    ctx.TargetX,
+		DestY:    ctx.TargetY,
+	}}
+	res.AreaHits = []AreaHitEvent{hit}
+
+	return res
+}
+
+func (a *AquamanBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
+	var res ActionResult
+	switch template {
+	case aquaBasicNormal:
+		res.MPGain = 5
+	case aquaBasicEnhanced:
+		res.Buffs = []BuffEvent{{
+			TargetID:   targetID,
+			TemplateID: aquaBuffBasicRoot,
+			InstID:     aquaBuffBasicRoot,
+			Stacks:     1,
+			DurationMS: 250,
+		}}
+		res.HealSelfMaxPct = 0.03
+		res.MPGain = 5
+	}
+	return res
+}
+
+func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isKill bool) ActionResult {
+	if !isKill {
+		return ActionResult{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.dashGen++
+	wasCharging := a.charging
+	a.charging = false
+	a.chargeStartMS = 0
+	a.shieldActive = false
+	hadR := a.rPhase > 0
+	a.rPhase = 0
+	a.rWindowEndMS = 0
+	a.rNextCastMS = 0
+
+	var res ActionResult
+	if wasCharging {
+		for _, bid := range aquamanChargeBuffs {
+			res.Buffs = append(res.Buffs, BuffEvent{
+				TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
+			})
+		}
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: aquaSkillSpace})
+	}
+	if hadR {
+		res.Buffs = append(res.Buffs,
+			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
+			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
+			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
+		)
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 10, SkillID: aquaSkillR1})
+	}
+	return res
+}
+
+func (a *AquamanBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var res ActionResult
+
+	// 1. Passive MP regen: +5 MP every 3000ms (Python aqua_energy)
+	if a.lastMPRegenMS == 0 {
+		a.lastMPRegenMS = nowMS
+	} else if nowMS-a.lastMPRegenMS >= 3000 {
+		ticks := int32((nowMS - a.lastMPRegenMS) / 3000)
+		a.lastMPRegenMS += int64(ticks) * 3000
+		res.MPGain += 5 * ticks
+	}
+
+	// 2. Auto-release Space at 3000ms charge
+	if a.charging && nowMS-a.chargeStartMS >= 3000 {
+		rel := a.releaseChargeLocked(ctx, nowMS)
+		res.Buffs = append(res.Buffs, rel.Buffs...)
+		res.SlotSwaps = append(res.SlotSwaps, rel.SlotSwaps...)
+		res.Skills = append(res.Skills, rel.Skills...)
+		res.AreaHits = append(res.AreaHits, rel.AreaHits...)
+	}
+
+	// 3. Space shield decay: -5% MaxHP every 250ms up to 5000ms (20 ticks)
+	if a.shieldActive && nowMS >= a.shieldNextMS {
+		a.shieldDecayCnt++
+		a.shieldNextMS += 250
+		res.Shields = append(res.Shields, ShieldEvent{
+			TargetID: ctx.ActorID,
+			MaxHPPct: -0.05,
+		})
+		if a.shieldDecayCnt >= 20 {
+			a.shieldActive = false
+		}
+	}
+
+	// 4. R combo window expiry (3000ms) -> reset to R1 and start 8000ms CD
+	if a.rPhase > 0 && nowMS >= a.rWindowEndMS {
+		a.rPhase = 0
+		a.rWindowEndMS = 0
+		a.rNextCastMS = 0
+		res.Buffs = append(res.Buffs,
+			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
+			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
+			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
+		)
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 10, SkillID: aquaSkillR1})
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000})
+	}
+
+	return res
+}

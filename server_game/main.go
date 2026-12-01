@@ -198,8 +198,6 @@ func main() {
 	// --- Observe Character Profile & Rank API ---
 	observeHandler := handler.NewObserveHandler(store)
 	mux.Handle("/observechar.php", observeHandler)
-	mux.Handle("/ccharrankquery.php", observeHandler)
-	mux.Handle("/ctoppowertanklist.php", observeHandler)
 	handler.RegisterExtraPhpRoutes(mux, store)
 
 	// --- WebSocket endpoints ---

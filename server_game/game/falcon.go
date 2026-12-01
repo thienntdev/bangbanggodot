@@ -1,0 +1,415 @@
+package game
+
+import (
+	"math"
+	"math/rand"
+	"sync"
+	"time"
+)
+
+const (
+	flTankID uint32 = 10000104
+
+	flBasicAttack uint32 = 379100
+	flBuffPrec1   uint32 = 379111
+	flBuffPrec2   uint32 = 379121
+	flBuffPrec3   uint32 = 379122
+	flBuffPrecMax uint32 = 379113
+	flBuffReload  uint32 = 379114
+
+	flSkillE       uint32 = 379201
+	flBuffEDash    uint32 = 379202
+	flBuffEEnh1    uint32 = 379203
+	flBuffEEnh2    uint32 = 379204
+	flBuffEEnh3    uint32 = 379206
+	flBuffEDash2   uint32 = 379207
+	flBasicEnh     uint32 = 379211
+	flBuffEnhProc  uint32 = 379212
+	flSkillSpace   uint32 = 379301
+	flBuffSpMark1  uint32 = 379302
+	flBuffSpMark2  uint32 = 379303
+	flObjSpMine0   uint32 = 379321
+	flSkillR       uint32 = 379401
+	flObjRadar     uint32 = 379402
+	flBuffRadarRev uint32 = 379411
+	flBuffRadarVul uint32 = 379412
+)
+
+func init() {
+	RegisterTankBehavior(flTankID, func() ActorBehavior {
+		return &FalconBehavior{}
+	})
+}
+
+type flMarkState struct {
+	index    int
+	expireAt int64
+}
+
+type flRadarState struct {
+	posX       int16
+	posY       int16
+	nextPulse  int64
+	expireAt   int64
+}
+
+// FalconBehavior implements Falcon (10000104) matching falcon_actions.py.
+type FalconBehavior struct {
+	DefaultBehavior
+	mu sync.Mutex
+
+	epoch          uint64
+	mp             int32
+	enhanced       int
+	precisionCount int
+	precisionExpAt int64
+
+	reloading   bool
+	reloadEndAt int64
+
+	marks  map[uint32]*flMarkState
+	radars []flRadarState
+}
+
+func (f *FalconBehavior) OnSpawn(ctx *ActorContext) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.epoch++
+	f.mp = 100
+	if ctx.Config != nil && ctx.Config.MP > 0 {
+		f.mp = ctx.Config.MP
+	}
+	f.enhanced = 0
+	f.precisionCount = 0
+	f.precisionExpAt = 0
+	f.reloading = false
+	f.reloadEndAt = 0
+	f.marks = make(map[uint32]*flMarkState)
+	f.radars = nil
+}
+
+func (f *FalconBehavior) startReloadLocked(ctx *ActorContext, now int64) ActionResult {
+	if f.reloading || f.mp >= 10 {
+		return ActionResult{}
+	}
+	f.reloading = true
+	f.reloadEndAt = now + 1000
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID:   ctx.ActorID,
+			TemplateID: flBuffReload,
+			Stacks:     1,
+			DurationMS: 1000,
+		}},
+	}
+}
+
+func (f *FalconBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var res ActionResult
+
+	if f.reloading && nowMs >= f.reloadEndAt {
+		f.reloading = false
+		f.reloadEndAt = 0
+		maxMP := int32(100)
+		if ctx.Config != nil && ctx.Config.MP > 0 {
+			maxMP = ctx.Config.MP
+		}
+		f.mp = maxMP
+		res.MPGain += maxMP
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffReload})
+	} else if !f.reloading && f.mp < 10 {
+		rel := f.startReloadLocked(ctx, nowMs)
+		res.Buffs = append(res.Buffs, rel.Buffs...)
+	}
+
+	if len(f.radars) > 0 {
+		remaining := f.radars[:0]
+		for i := range f.radars {
+			r := &f.radars[i]
+			if nowMs >= r.nextPulse {
+				res.AreaHits = append(res.AreaHits, AreaHitEvent{
+					Shape:      "circle",
+					Template:   flSkillR,
+					StartX:     r.posX,
+					StartY:     r.posY,
+					DestX:      r.posX,
+					DestY:      r.posY,
+					Radius:     192,
+					School:     "energy",
+					DamageMult: 0,
+					OnHitBuffs: []uint32{flBuffRadarRev, flBuffRadarVul},
+				})
+				r.nextPulse = nowMs + 250
+			}
+			if nowMs < r.expireAt {
+				remaining = append(remaining, *r)
+			}
+		}
+		f.radars = remaining
+	}
+
+	return res
+}
+
+func (f *FalconBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+
+	if template == flSkillSpace {
+		if f.marks == nil {
+			f.marks = make(map[uint32]*flMarkState)
+		}
+		f.marks[targetID] = &flMarkState{index: 0, expireAt: now + 4000}
+		return ActionResult{
+			Buffs: []BuffEvent{
+				{TargetID: targetID, TemplateID: flBuffSpMark1, Stacks: 1, DurationMS: 4000},
+				{TargetID: targetID, TemplateID: flBuffSpMark2, Stacks: 1, DurationMS: 4000},
+			},
+		}
+	}
+
+	if template != flBasicAttack && template != flBasicEnh {
+		return ActionResult{}
+	}
+
+	var res ActionResult
+
+	// Precision stacks: 1 -> 2 -> 3 -> 4 (armor reversal buff 379113)
+	if now >= f.precisionExpAt {
+		f.precisionCount = 0
+	}
+	for _, b := range []uint32{flBuffPrec1, flBuffPrec2, flBuffPrec3} {
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: b})
+	}
+	f.precisionCount++
+	if f.precisionCount >= 4 {
+		f.precisionCount = 0
+		f.precisionExpAt = 0
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: flBuffPrecMax, Stacks: 1, DurationMS: 2000})
+	} else {
+		f.precisionExpAt = now + 3000
+		precBuffs := []uint32{flBuffPrec1, flBuffPrec2, flBuffPrec3}
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: precBuffs[f.precisionCount-1], Stacks: 1, DurationMS: 3000})
+	}
+
+	// Enhanced basic 25% proc
+	if template == flBasicEnh && rand.Float64() < 0.25 {
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: targetID, TemplateID: flBuffEnhProc, Stacks: 1, DurationMS: 500})
+	}
+
+	// Space mark explosions (up to 4)
+	if mark, ok := f.marks[targetID]; ok && now < mark.expireAt && mark.index < 4 {
+		idx := mark.index
+		mark.index++
+
+		tx, ty := ctx.TargetX, ctx.TargetY
+		if tx == 0 && ty == 0 {
+			tx, ty = ctx.PosX, ctx.PosY
+		}
+
+		res.Objects = append(res.Objects, ObjectEvent{
+			Template:        flObjSpMine0 + uint32(idx),
+			PosX:            tx,
+			PosY:            ty,
+			Camp:            ctx.Camp,
+			OwnerID:         ctx.ActorID,
+			LifeMS:          400,
+			DestroyOnExpire: true,
+		})
+
+		mult := 0.75 + 0.25*float64(idx)
+		res.Delayed = append(res.Delayed, DelayedAction{
+			DelayMS: 400,
+			Run: func() ActionResult {
+				return ActionResult{
+					AreaHits: []AreaHitEvent{{
+						Shape:      "circle",
+						Template:   flSkillSpace,
+						StartX:     tx,
+						StartY:     ty,
+						DestX:      tx,
+						DestY:      ty,
+						Radius:     192,
+						School:     "energy",
+						DamageMult: mult,
+					}},
+				}
+			},
+		})
+
+		remBuff := flBuffSpMark2
+		if idx > 0 {
+			remBuff = 379310 + uint32(idx)
+		}
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: targetID, TemplateID: remBuff})
+		if idx < 3 {
+			res.Buffs = append(res.Buffs, BuffEvent{
+				TargetID:   targetID,
+				TemplateID: 379311 + uint32(idx),
+				Stacks:     1,
+				DurationMS: uint32(mark.expireAt - now),
+			})
+		}
+	}
+
+	return res
+}
+
+func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+	epoch := f.epoch
+	startX, startY := ctx.PosX, ctx.PosY
+
+	switch slotNo {
+	case 0:
+		if f.mp < 10 {
+			return f.startReloadLocked(ctx, now)
+		}
+		f.mp -= 10
+		enh := f.enhanced > 0
+		tpl := flBasicAttack
+		lifesteal := 0.0
+		if enh {
+			tpl = flBasicEnh
+			lifesteal = 0.5
+		}
+		tx, ty := Aimed(startX, startY, destX, destY, 552, false)
+		res := ActionResult{
+			MPGain: -10,
+			Fires: []FireEvent{{
+				Template:   tpl,
+				StartX:     startX,
+				StartY:     startY,
+				DestX:      tx,
+				DestY:      ty,
+				Speed:      900,
+				DamageMult: 1.0,
+				School:     "energy",
+				Basic:      true,
+				Lifesteal:  lifesteal,
+			}},
+		}
+		if enh {
+			f.enhanced--
+			if f.enhanced == 0 {
+				res.Buffs = append(res.Buffs,
+					BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEEnh1},
+					BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEEnh2},
+				)
+				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: flBasicAttack})
+			}
+		}
+		if f.mp < 10 {
+			rel := f.startReloadLocked(ctx, now)
+			res.Buffs = append(res.Buffs, rel.Buffs...)
+		}
+		return res
+
+	case 1:
+		tx, ty := Aimed(startX, startY, destX, destY, 336, true)
+		lx, ly := ClearTankLanding(ctx.Walls, startX, startY, tx, ty, ctx.Bounds)
+
+		return ActionResult{
+			Skills:    []SkillEvent{{Template: flSkillE, StartX: startX, StartY: startY, DestX: lx, DestY: ly}},
+			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: flSkillE, CooldownMS: 6000}},
+			Moves:     []MoveEvent{{TargetID: 0, DestX: lx, DestY: ly, Speed: 720, MoveType: 4}},
+			Buffs: []BuffEvent{
+				{TargetID: ctx.ActorID, TemplateID: flBuffEDash, Stacks: 1, DurationMS: 450},
+				{TargetID: ctx.ActorID, TemplateID: flBuffEDash2, Stacks: 1, DurationMS: 300},
+			},
+			Delayed: []DelayedAction{{
+				DelayMS: 450,
+				Run: func() ActionResult {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if f.epoch != epoch {
+						return ActionResult{}
+					}
+					maxMP := int32(100)
+					if ctx.Config != nil && ctx.Config.MP > 0 {
+						maxMP = ctx.Config.MP
+					}
+					f.mp = maxMP
+					f.reloading = false
+					f.reloadEndAt = 0
+					f.enhanced = 5
+					return ActionResult{
+						MPGain: maxMP,
+						Buffs: []BuffEvent{
+							{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffReload},
+							{TargetID: ctx.ActorID, TemplateID: flBuffEEnh1, Stacks: 1},
+							{TargetID: ctx.ActorID, TemplateID: flBuffEEnh2, Stacks: 1},
+							{TargetID: ctx.ActorID, TemplateID: flBuffEEnh3, Stacks: 1, DurationMS: 100},
+						},
+						SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: flBasicEnh}},
+					}
+				},
+			}},
+		}
+
+	case 2:
+		tx, ty := Aimed(startX, startY, destX, destY, 720, false)
+		return ActionResult{
+			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: flSkillSpace, CooldownMS: 25000}},
+			Fires: []FireEvent{{
+				Template:     flSkillSpace,
+				StartX:       startX,
+				StartY:       startY,
+				DestX:        tx,
+				DestY:        ty,
+				Speed:        720,
+				DamageMult:   1.57,
+				School:       "energy",
+				ThroughWalls: true,
+			}},
+		}
+
+	case 10:
+		rx, ry := destX, destY
+		dx, dy := float64(destX-startX), float64(destY-startY)
+		if dist := math.Hypot(dx, dy); dist > 600 {
+			rx, ry = Aimed(startX, startY, destX, destY, 600, true)
+		}
+		f.radars = append(f.radars, flRadarState{
+			posX:      rx,
+			posY:      ry,
+			nextPulse: now + 250,
+			expireAt:  now + 5000,
+		})
+		return ActionResult{
+			Skills:    []SkillEvent{{Template: flSkillR, StartX: startX, StartY: startY, DestX: rx, DestY: ry}},
+			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: flSkillR, CooldownMS: 8000}},
+			Objects: []ObjectEvent{{
+				Template:        flObjRadar,
+				PosX:            rx,
+				PosY:            ry,
+				Camp:            ctx.Camp,
+				OwnerID:         ctx.ActorID,
+				LifeMS:          5000,
+				DestroyOnExpire: true,
+			}},
+			AreaHits: []AreaHitEvent{{
+				Shape:      "circle",
+				Template:   flSkillR,
+				StartX:     rx,
+				StartY:     ry,
+				DestX:      rx,
+				DestY:      ry,
+				Radius:     192,
+				School:     "energy",
+				DamageMult: 0,
+				OnHitBuffs: []uint32{flBuffRadarRev, flBuffRadarVul},
+			}},
+		}
+	}
+
+	return ActionResult{}
+}

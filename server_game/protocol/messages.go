@@ -1687,6 +1687,39 @@ func EncodeNotifyChangeSpray(sprayID uint32) []byte {
 	return BuildFrame(1022, 0, w.Bytes())
 }
 
+// EncodeNotifyUseItem builds message 1510 (ItemMessage.NotifyUseItem).
+func EncodeNotifyUseItem(charUUID, targetUUID, targetName string, itemID, count uint32) []byte {
+	w := NewWriter()
+	w.PutUTF8(charUUID)
+	w.PutUTF8(targetUUID)
+	w.PutUTF8(targetName)
+	w.PutU32(itemID)
+	w.PutU32(count)
+	return BuildFrame(1510, 0, w.Bytes())
+}
+
+// EncodeNotifyBattleExp builds message 1585 (SceneMessage.NotifyBattleExp).
+func EncodeNotifyBattleExp(curExp uint16, x, y int16, kill bool) []byte {
+	w := NewWriter()
+	w.PutU16(curExp)
+	w.PutI16(x)
+	w.PutI16(y)
+	if kill {
+		w.PutU8(1)
+	} else {
+		w.PutU8(0)
+	}
+	return BuildFrame(1585, 0, w.Bytes())
+}
+
+// EncodeNotifyBattleLevel builds message 1595 (SceneMessage.NotifyBattleLevel).
+func EncodeNotifyBattleLevel(objectID uint32, level uint8) []byte {
+	w := NewWriter()
+	w.PutU32(objectID)
+	w.PutU8(level)
+	return BuildFrame(1595, 0, w.Bytes())
+}
+
 // EncodeNotifySignalInfo builds message 1594 (TankMessage.NotifySignalInfo).
 // Schema: m_objectId(u32), m_iDestX(i16), m_iDestY(i16), m_iSignalType(u8)
 func EncodeNotifySignalInfo(objectID uint32, destX, destY int16, signalType uint8) []byte {

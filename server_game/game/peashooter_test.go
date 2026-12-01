@@ -1,0 +1,99 @@
+package game
+
+import (
+	"testing"
+)
+
+func newPeaShooterTestCtx() *ActorContext {
+	return &ActorContext{
+		RoomID:  1,
+		ActorID: 1011,
+		TankID:  10000033,
+		Camp:    1,
+		PosX:    500,
+		PosY:    500,
+		TargetX: 800,
+		TargetY: 500,
+		Config:  GetTankConfig(10000033),
+		Bounds:  ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000},
+	}
+}
+
+func TestPeaShooterRegistrationAndConfig(t *testing.T) {
+	beh := NewTankBehavior(10000033)
+	if _, ok := beh.(*PeaShooterBehavior); !ok {
+		t.Fatalf("expected *PeaShooterBehavior for 10000033, got %T", beh)
+	}
+	cfg := GetTankConfig(10000033)
+	if cfg == nil {
+		t.Fatal("missing tank config for 10000033")
+	}
+	if cfg.Combat.EnergyAtk != 266 || cfg.Combat.EnergyPen != 30 {
+		t.Fatalf("unexpected Pea Shooter stats: %+v", cfg.Combat)
+	}
+}
+
+func TestPeaShooterPhotoTrapGatlingAndBomb(t *testing.T) {
+	ctx := newPeaShooterTestCtx()
+	beh := NewTankBehavior(10000033).(*PeaShooterBehavior)
+	beh.OnSpawn(ctx)
+
+	// 1. Photosynthesis after 2500ms stationary
+	beh.mu.Lock()
+	startStat := beh.stationarySinceMS
+	beh.lastMPRegenMS = startStat + 2500
+	beh.mu.Unlock()
+	pStart := beh.OnTick(ctx, startStat+2500)
+	if !beh.photosynthesis || len(pStart.Buffs) != 3 {
+		t.Fatalf("expected photosynthesis start after 2.5s stationary, got %+v", pStart)
+	}
+	pTick := beh.OnTick(ctx, startStat+3000)
+	if pTick.HealSelfMaxPct != 0.025 || pTick.MPGain != 5 {
+		t.Fatalf("expected 2.5%% HP & +5 MP on photo tick, got %+v", pTick)
+	}
+
+	// 2. Gatling mode on/off (clears photosynthesis)
+	sp := beh.OnUseSkill(ctx, 2, peaSkillSpace, 500, 500)
+	if !beh.gatling || beh.photosynthesis || sp.DamageReducePct != 0.5 || len(sp.SlotSwaps) != 2 {
+		t.Fatalf("unexpected Gatling start: %+v", sp)
+	}
+	gShot := beh.OnUseSkill(ctx, 0, peaBasicGatling, 900, 500)
+	if gShot.BypassMPCost || len(gShot.Fires) != 1 || !gShot.Fires[0].Piercing || gShot.Fires[0].School != "energy" {
+		t.Fatalf("unexpected Gatling shot (should cost MP & pierce): %+v", gShot)
+	}
+	bHit := beh.OnBulletHit(ctx, peaBasicGatling, 2002)
+	if bHit.MPGain != 5 || len(bHit.Buffs) != 2 {
+		t.Fatalf("expected +5 MP & 2 bloodseed buffs on bullet hit, got %+v", bHit)
+	}
+	spOff := beh.OnUseSkill(ctx, 2, peaSkillSpaceOff, 500, 500)
+	if beh.gatling || !spOff.ClearDamageReduce || !spOff.BypassCooldown {
+		t.Fatalf("unexpected Gatling off: %+v", spOff)
+	}
+
+	// 3. E trap arm & trigger
+	eRes := beh.OnUseSkill(ctx, 1, peaSkillE, 600, 500)
+	if !eRes.BypassMPCost || beh.eCount != 1 || len(beh.traps) != 1 {
+		t.Fatalf("expected BypassMPCost, eCount=1 and 1 trap planted, got %+v", eRes)
+	}
+	beh.mu.Lock()
+	armTime := beh.traps[0].armMS
+	beh.mu.Unlock()
+	armTick := beh.OnTick(ctx, armTime)
+	if len(armTick.Objects) != 1 || len(armTick.AreaHits) != 1 || armTick.AreaHits[0].Radius != 72 {
+		t.Fatalf("expected armed trap & 72px trigger check, got %+v", armTick)
+	}
+	cb := armTick.AreaHits[0].OnAreaHit(1)
+	if cb.MPGain != 25 || !beh.traps[0].used {
+		t.Fatalf("expected +25 MP & trap marked used on hit, got %+v", cb)
+	}
+
+	// 4. R bomb 2000ms -> 144px 2.78x energy + 0.5 lifesteal + 25 MP
+	rRes := beh.OnUseSkill(ctx, 10, peaSkillR, 700, 500)
+	if len(rRes.Delayed) != 1 || rRes.Delayed[0].DelayMS != 2000 {
+		t.Fatalf("expected 2000ms delay on R bomb, got %+v", rRes)
+	}
+	det := rRes.Delayed[0].Run()
+	if len(det.AreaHits) != 1 || det.AreaHits[0].Radius != 144 || det.AreaHits[0].DamageMult != 2.78 || det.AreaHits[0].Lifesteal != 0.5 {
+		t.Fatalf("unexpected R bomb explosion: %+v", det.AreaHits)
+	}
+}

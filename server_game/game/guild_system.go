@@ -456,18 +456,58 @@ func (m *GuildManager) ListGuildRankRows(store *Store) []map[string]any {
 	out := make([]map[string]any, 0, len(m.guilds))
 	for _, g := range m.guilds {
 		leaderLv := uint8(1)
+		leaderName := ""
+		var leaderMil uint32
+		var leaderVipPts, leaderVipTime, leaderSuperVipTime uint32
 		if leader := store.GetCharacterByUUID(g.LeaderUUID); leader != nil {
 			leaderLv = leader.Level
+			leaderName = leader.Name
+			leaderMil = store.GetMilitaryStar(leader.CharID)
+			if leader.Stats != nil {
+				leaderVipPts = leader.Stats.VipPoints
+				leaderVipTime = leader.Stats.VipTime
+				leaderSuperVipTime = leader.Stats.SuperVipTime
+			}
+			if leaderVipPts == 0 {
+				leaderVipPts = leader.VipPoints
+			}
+			if leaderVipTime == 0 {
+				leaderVipTime = leader.VipTime
+			}
+			if leaderSuperVipTime == 0 {
+				leaderSuperVipTime = leader.SuperVipTime
+			}
+		}
+		var teamLevelSum uint32
+		for _, t := range g.Teams {
+			teamLevelSum += t.Level
 		}
 		out = append(out, map[string]any{
-			"guild_id":               g.ID,
-			"guild_name":             g.Name,
-			"guild_level":            g.Level,
-			"guild_active":           g.Coin + int32(len(g.Members)*10),
-			"guild_number":           len(g.Members),
-			"guild_leader_level":     leaderLv,
-			"guild_leader_mil_level": 0,
+			"guild_id":                 g.ID,
+			"guild_name":               g.Name,
+			"guild_level":              g.Level,
+			"guild_teamlevel":          teamLevelSum,
+			"guild_active":             g.Coin + int32(len(g.Members)*10),
+			"guild_number":             len(g.Members),
+			"guild_leader":             leaderName,
+			"guild_leader_level":       leaderLv,
+			"guild_leader_mil_level":   leaderMil,
+			"guild_leader_vippoint":    leaderVipPts,
+			"guild_leader_vip":         leaderVipTime,
+			"guild_leader_super_vip":   leaderSuperVipTime,
 		})
+	}
+	for i := 1; i < len(out); i++ {
+		cur := out[i]
+		j := i - 1
+		for j >= 0 && out[j]["guild_level"].(uint32) < cur["guild_level"].(uint32) {
+			out[j+1] = out[j]
+			j--
+		}
+		out[j+1] = cur
+	}
+	for i := range out {
+		out[i]["rank"] = i + 1
 	}
 	return out
 }

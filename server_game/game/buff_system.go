@@ -13,6 +13,7 @@ const (
 	BuffEffectRoot        int32 = 36  // Root / Snare (cannot move, can attack/cast)
 	BuffEffectConfuse     int32 = 39  // Confuse / Disorient (client-side reverse controls)
 	BuffEffectUnstoppable int32 = 54  // Unstoppable / CC immunity against harmful hard CC
+	BuffEffectRescue      int32 = 58  // Death prevention / rescue window (Deadpool R 344101)
 	BuffEffectBanActions  int32 = 66  // Ban actions including basic attack (masked by EffectValB)
 	BuffEffectMPRecover   int32 = 82  // Periodic MP recovery every CoolTime ms
 	BuffEffectAttrMod     int32 = 201 // Attribute modifier (TypeParam selects attribute)
@@ -39,8 +40,12 @@ const (
 	AttrEnergyPierce  int32 = 9
 	AttrAttackSpeed   int32 = 10
 	AttrMoveSpeed     int32 = 11
+	AttrDmgTaken      int32 = 19
 	AttrSkillDmgTaken int32 = 20
 	AttrHealMod       int32 = 21
+	AttrCritChance    int32 = 27
+	AttrLifesteal     int32 = 28
+	AttrCritDamage    int32 = 31
 )
 
 // ----- Per-school Immunity Buff Templates -----
@@ -185,6 +190,10 @@ func isHardCC(effectType int32) bool {
 func (bs *BattleState) ApplyBuff(ev BuffEvent, casterID uint32, nowMS int64) (bool, uint32, uint8) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
+	return bs.applyBuffLocked(ev, casterID, nowMS)
+}
+
+func (bs *BattleState) applyBuffLocked(ev BuffEvent, casterID uint32, nowMS int64) (bool, uint32, uint8) {
 	s, ok := bs.States[ev.TargetID]
 	if !ok {
 		return false, 0, 0
@@ -202,6 +211,12 @@ func (bs *BattleState) ApplyBuff(ev BuffEvent, casterID uint32, nowMS int64) (bo
 	}
 	if !s.Alive {
 		return false, 0, 0
+	}
+	if ev.RequireBuff != 0 {
+		rb, ok := s.ActiveBuffs[ev.RequireBuff]
+		if !ok || (rb.ExpiresAt > 0 && nowMS >= rb.ExpiresAt) {
+			return false, 0, 0
+		}
 	}
 
 	tpl, hasTpl := GetBuffTemplate(ev.TemplateID)
@@ -348,10 +363,6 @@ func (bs *BattleState) CanCastSlot(charID uint32, slotNo uint8, nowMS int64) boo
 		switch b.EffectType {
 		case BuffEffectStun:
 			return false
-		case BuffEffectSilence:
-			if slotNo != 0 {
-				return false
-			}
 		case BuffEffectBanSkills:
 			if slotNo != 0 && (b.EffectValB == 0 || (mask != 0 && b.EffectValB&mask != 0)) {
 				return false
@@ -395,6 +406,70 @@ func (bs *BattleState) Cleanse(charID uint32, nowMS int64) []BuffEvent {
 		}
 	}
 	return removed
+}
+
+// HealMaxHPPct heals charID by pct * MaxHP (respecting wounds and AttrHealMod), returning (newHP, actualHeal, ok).
+func (bs *BattleState) HealMaxHPPct(charID uint32, pct float64, nowMS int64) (int32, int32, bool) {
+	if pct <= 0 {
+		return 0, 0, false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s, ok := bs.States[charID]
+	if !ok || !s.Alive || s.MaxHP <= 0 {
+		return 0, 0, false
+	}
+	healMod := 1.0 + AttrBonusLocked(s, nowMS, AttrHealMod)
+	if healMod < 0 {
+		healMod = 0
+	}
+	wounds := WoundReductionsLocked(s, nowMS)
+	healAmt := int32(CalculateHeal(HealParams{
+		Raw:             float64(s.MaxHP) * pct,
+		IncomingBonus:   healMod - 1.0,
+		WoundReductions: wounds,
+	}))
+	if healAmt <= 0 || s.HP >= s.MaxHP {
+		return s.HP, 0, false
+	}
+	before := s.HP
+	s.HP += healAmt
+	if s.HP > s.MaxHP {
+		s.HP = s.MaxHP
+	}
+	return s.HP, s.HP - before, s.HP > before
+}
+
+// HealMissingHPPct heals charID by pct * (MaxHP - HP) with heal modifiers/wounds.
+func (bs *BattleState) HealMissingHPPct(charID uint32, pct float64, nowMS int64) (int32, int32, bool) {
+	if pct <= 0 {
+		return 0, 0, false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s, ok := bs.States[charID]
+	if !ok || !s.Alive || s.MaxHP <= 0 || s.HP >= s.MaxHP {
+		return 0, 0, false
+	}
+	healMod := 1.0 + AttrBonusLocked(s, nowMS, AttrHealMod)
+	if healMod < 0 {
+		healMod = 0
+	}
+	wounds := WoundReductionsLocked(s, nowMS)
+	healAmt := int32(CalculateHeal(HealParams{
+		Raw:             float64(s.MaxHP-s.HP) * pct,
+		IncomingBonus:   healMod - 1.0,
+		WoundReductions: wounds,
+	}))
+	if healAmt <= 0 {
+		return s.HP, 0, false
+	}
+	before := s.HP
+	s.HP += healAmt
+	if s.HP > s.MaxHP {
+		s.HP = s.MaxHP
+	}
+	return s.HP, s.HP - before, s.HP > before
 }
 
 // ClearBuffsOnDeathLocked removes all active buffs on a dead member and emits BuffEvent removals.
@@ -570,7 +645,7 @@ func DamageModifiersLocked(target *MemberState, isBasic bool, nowMS int64) (redu
 				reductions = append(reductions, r)
 			}
 		case BuffEffectAttrMod:
-			if b.TypeParam == AttrSkillDmgTaken && !isBasic {
+			if b.TypeParam == AttrDmgTaken || (b.TypeParam == AttrSkillDmgTaken && !isBasic) {
 				// Negative EffectValA (e.g. -0.5) means 50% reduced skill damage taken.
 				v := buffEffectiveVal(b, nowMS)
 				if v < 0 {
@@ -775,7 +850,7 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 		result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: memberID, Delta: delta, CasterID: b.CasterID})
 	}
 
-	if state.HP <= 0 {
+	if state.HP <= 0 && !checkDeathRescueLocked(state, memberID, now, result) {
 		state.Alive = false
 		state.Deaths++
 		elapsed := now - bs.StartTime
@@ -803,4 +878,48 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 			result.ElapsedMS = int32(elapsed)
 		}
 	}
+}
+
+// checkDeathRescueLocked prevents lethal damage when an active BuffEffectRescue (58) buff is present.
+// It clamps HP to 1, consumes the rescue buff, and suppresses death/kill attribution.
+func checkDeathRescueLocked(state *MemberState, memberID uint32, now int64, result *TickResult) bool {
+	if state == nil || state.ActiveBuffs == nil {
+		return false
+	}
+	hasIceCD := false
+	for _, b := range state.ActiveBuffs {
+		if b.TemplateID == 353124 && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
+			hasIceCD = true
+			break
+		}
+	}
+	for id, b := range state.ActiveBuffs {
+		isPassiveIce := b.TemplateID == 353111 && !hasIceCD
+		if b.EffectType != BuffEffectRescue && !isPassiveIce {
+			continue
+		}
+		if b.ExpiresAt > 0 && now >= b.ExpiresAt {
+			continue
+		}
+		if !isPassiveIce {
+			delete(state.ActiveBuffs, id)
+		}
+		state.HP = 1
+		if result != nil {
+			if !isPassiveIce {
+				result.Buffs = append(result.Buffs, BuffEvent{
+					Remove:     true,
+					TargetID:   memberID,
+					TemplateID: b.TemplateID,
+					InstID:     b.InstID,
+				})
+			}
+			result.HpChanges = append(result.HpChanges, HpChangeEvent{
+				ObjID: memberID,
+				HP:    1,
+			})
+		}
+		return true
+	}
+	return false
 }

@@ -1,0 +1,81 @@
+package game
+
+import "testing"
+
+func TestJokerRegistrationAndSkills(t *testing.T) {
+	beh := NewTankBehavior(jkTankID)
+	jk, ok := beh.(*JokerBehavior)
+	if !ok {
+		t.Fatalf("expected *JokerBehavior for %d, got %T", jkTankID, beh)
+	}
+	ctx := &ActorContext{
+		ActorID: 101,
+		TankID:  jkTankID,
+		Camp:    1,
+		PosX:    500,
+		PosY:    500,
+		Config:  GetTankConfig(jkTankID),
+		Bounds:  ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000},
+	}
+	jk.OnSpawn(ctx)
+
+	// Passive buffs on first tick
+	tick := jk.OnTick(ctx, 1000)
+	if len(tick.Buffs) != 2 || tick.Buffs[0].TemplateID != jkPassiveID || tick.Buffs[1].TemplateID != jkPassiveMark {
+		t.Fatalf("expected passive buffs on first tick, got %+v", tick.Buffs)
+	}
+
+	// 1. Basic attack (451100)
+	basic := jk.OnUseSkill(ctx, 0, 0, 800, 500)
+	if len(basic.Fires) != 1 || basic.Fires[0].Template != jkBasicAttack || basic.Fires[0].School != "physical" || !basic.Fires[0].Basic {
+		t.Fatalf("unexpected basic attack result: %+v", basic)
+	}
+
+	// 2. E (451201) 3 charges + delayed explosion + proc on hit only
+	eRes := jk.OnUseSkill(ctx, 1, 0, 700, 500)
+	if len(eRes.Objects) != 1 || eRes.Objects[0].Template != jkSkillE || !eRes.Objects[0].DestroyOnExpire || len(eRes.Delayed) != 1 {
+		t.Fatalf("unexpected E result: %+v", eRes)
+	}
+	eExpl := eRes.Delayed[0].Run()
+	if len(eExpl.AreaHits) != 1 || eExpl.AreaHits[0].Radius != 144 || eExpl.AreaHits[0].DamageMult != 3.54 {
+		t.Fatalf("unexpected E explosion: %+v", eExpl)
+	}
+	if missProc := eExpl.AreaHits[0].OnAreaHit(0); missProc.HealSelfMaxPct != 0 {
+		t.Fatalf("expected no passive proc on E miss, got %+v", missProc)
+	}
+	if hitProc := eExpl.AreaHits[0].OnAreaHit(1); hitProc.HealSelfMaxPct != 0.08 || len(hitProc.CooldownPcts) != 3 {
+		t.Fatalf("expected 8%% heal + 3 CD reductions on E hit, got %+v", hitProc)
+	}
+
+	// 3. Space (451301) through walls + Soul Tear chain
+	sp := jk.OnUseSkill(ctx, 2, 0, 800, 500)
+	if len(sp.Fires) != 1 || !sp.Fires[0].ThroughWalls || sp.Fires[0].DamageMult != 4.12 {
+		t.Fatalf("unexpected Space result: %+v", sp)
+	}
+	spHit := jk.OnBulletHit(ctx, jkSkillSpace, 202)
+	if len(spHit.Buffs) != 1 || spHit.Buffs[0].TemplateID != jkBuffTearPre || len(spHit.Delayed) != 1 {
+		t.Fatalf("unexpected Space OnBulletHit: %+v", spHit)
+	}
+	tearStart := spHit.Delayed[0].Run()
+	if len(tearStart.Buffs) != 1 || tearStart.Buffs[0].TemplateID != jkBuffTear || len(tearStart.Delayed) != 12 {
+		t.Fatalf("unexpected Soul Tear start: %+v", tearStart)
+	}
+	tearTick := tearStart.Delayed[0].Run()
+	if len(tearTick.AreaHits) != 1 || tearTick.AreaHits[0].School != "true" || tearTick.AreaHits[0].DamageMult != 0.36 {
+		t.Fatalf("unexpected Soul Tear tick: %+v", tearTick)
+	}
+
+	// 4. R (451401) blink + stealth (cleared on attack) + clone explosion after 2s
+	rRes := jk.OnUseSkill(ctx, 10, 0, 700, 500)
+	if len(rRes.Moves) != 1 || len(rRes.Objects) != 1 || rRes.Objects[0].Template != jkSkillR || len(rRes.Buffs) != 1 || rRes.Buffs[0].TemplateID != jkBuffStealth {
+		t.Fatalf("unexpected R result: %+v", rRes)
+	}
+	rExpl := rRes.Delayed[0].Run()
+	if len(rExpl.AreaHits) != 1 || rExpl.AreaHits[0].DamageMult != 2.7 || rExpl.AreaHits[0].Radius != 144 {
+		t.Fatalf("unexpected R clone explosion: %+v", rExpl)
+	}
+	unstealth := jk.OnUseSkill(ctx, 0, 0, 800, 500)
+	if len(unstealth.Buffs) != 1 || !unstealth.Buffs[0].Remove || unstealth.Buffs[0].TemplateID != jkBuffStealth {
+		t.Fatalf("expected basic attack to clear stealth buff 451403, got %+v", unstealth.Buffs)
+	}
+}

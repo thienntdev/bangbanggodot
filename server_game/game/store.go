@@ -30,33 +30,33 @@ type User struct {
 
 // Character represents an in-game character profile (1 User can have multiple Characters).
 type Character struct {
-	CharID         uint32 // Acts as AcctID / ProfileID in Sixcube protocol
-	UserID         uint32
-	CharUuid       string
-	Name           string
-	Level          uint8
-	Exp            int32
-	Cash           int32 // xu vàng
-	Golden         int32 // xu khóa
-	Silver         int32 // bạc
-	Thew           int32 // thể lực
-	AvatarID       uint32
-	DecorateID     uint32 // background template ID
-	VipLevel       uint8
-	VipPoints      uint32
-	VipTime        uint32
-	SuperVipTime   uint32
-	CardUntil      uint32
-	CardPicked     uint32
-	ExpTimes       [3]uint32
-	ExpTanks       [9]uint32
-	Elo            int32
-	CharOption     string // JSON key binding / smartcast settings (persisted in DB `data` JSONB)
-	SettingFlag    uint32 // client setting flags (persisted in DB `data` JSONB)
-	Stats          *CharacterStats // combat & profile stats (persisted in DB `data` JSONB)
-	Tanks          []PlayerTank
-	Items          []PlayerItem
-	Created        time.Time
+	CharID       uint32 // Acts as AcctID / ProfileID in Sixcube protocol
+	UserID       uint32
+	CharUuid     string
+	Name         string
+	Level        uint8
+	Exp          int32
+	Cash         int32 // xu vàng
+	Golden       int32 // xu khóa
+	Silver       int32 // bạc
+	Thew         int32 // thể lực
+	AvatarID     uint32
+	DecorateID   uint32 // background template ID
+	VipLevel     uint8
+	VipPoints    uint32
+	VipTime      uint32
+	SuperVipTime uint32
+	CardUntil    uint32
+	CardPicked   uint32
+	ExpTimes     [3]uint32
+	ExpTanks     [9]uint32
+	Elo          int32
+	CharOption   string          // JSON key binding / smartcast settings (persisted in DB `data` JSONB)
+	SettingFlag  uint32          // client setting flags (persisted in DB `data` JSONB)
+	Stats        *CharacterStats // combat & profile stats (persisted in DB `data` JSONB)
+	Tanks        []PlayerTank
+	Items        []PlayerItem
+	Created      time.Time
 }
 
 // PlayerTank represents a tank instance owned by a character.
@@ -115,11 +115,11 @@ type Session struct {
 // Store holds memory-cached accounts, characters, and sessions with PostgreSQL persistence.
 type Store struct {
 	mu         sync.RWMutex
-	users      map[string]*User       // username -> User
-	characters map[uint32]*Character  // char_id -> Character
-	userChars  map[uint32][]uint32    // user_id -> [char_id, ...]
-	sessions   map[uint32]*Session    // session_key -> Session
-	dirtyChars map[uint32]bool        // char_id -> touched/logged-in since startup
+	users      map[string]*User      // username -> User
+	characters map[uint32]*Character // char_id -> Character
+	userChars  map[uint32][]uint32   // user_id -> [char_id, ...]
+	sessions   map[uint32]*Session   // session_key -> Session
+	dirtyChars map[uint32]bool       // char_id -> touched/logged-in since startup
 	nextUserID atomic.Uint32
 	nextCharID atomic.Uint32
 	nextSess   atomic.Uint32
@@ -2894,20 +2894,31 @@ func (s *Store) GetMilitaryStar(charID uint32) uint32 {
 
 // CharRankRow represents one row for /crankquery.php & /cchallengerankquery.php.
 type CharRankRow struct {
-	CharOid      uint32 `json:"char_oid"`
-	CharUuid     string `json:"char_uuid"`
-	CharName     string `json:"char_name"`
-	CharLevel    uint8  `json:"charLevel"`
-	CharAvatar   uint32 `json:"charAvatar"`
-	CharVipPoint uint32 `json:"char_vippoints"`
-	CharPoint    int32  `json:"char_point"`
-	CharMainTank uint32 `json:"char_maintank"`
-	TankLv       uint8  `json:"tank_lv"`
-	TankHpLv     uint8  `json:"tank_hplv"`
-	BoosterID    uint32 `json:"char_booster_id"`
+	CharRank         int    `json:"char_rank"`
+	CharOid          uint32 `json:"char_oid"`
+	CharUuid         string `json:"char_uuid"`
+	CharName         string `json:"char_name"`
+	CharLevel        uint8  `json:"char_level"`
+	CharAvatar       uint32 `json:"char_avatar"`
+	CharVipPoint     uint32 `json:"char_vippoint"`
+	CharVipTime      uint32 `json:"char_vip_time"`
+	CharSuperVipTime uint32 `json:"char_super_vip_time"`
+	CharHonor        uint32 `json:"char_honor"`
+	EloSectionID     int    `json:"elo_section_id"`
+	CharPoint        int32  `json:"char_point"`
+	CharMainTank     uint32 `json:"char_maintank"`
+	CharMainTankLv   uint8  `json:"char_maintank_l"`
+	CharMainTankExt  uint32 `json:"char_maintank_e"`
+	HaloID           uint32 `json:"halo_id"`
+	TankLv           uint8  `json:"tank_lv"`
+	TankHpLv         uint8  `json:"tank_hplv"`
+	BoosterID        uint32 `json:"char_booster_id"`
+	BoosterLevel     uint8  `json:"char_booster_l"`
+	BoosterRank      uint8  `json:"char_booster_r"`
+	BoosterUp        uint8  `json:"char_booster_ul"`
 }
 
-// ListRankRows builds sorted leaderboard rows for rt (4=elo, 6=pet, 10=tank, 11=military, etc.).
+// ListRankRows builds sorted leaderboard rows for rt (4=elo, 6=pet, 7=charm, 8=romantic, 10=tank, 11=military).
 func (s *Store) ListRankRows(rt int, tid uint32) []CharRankRow {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -2915,35 +2926,74 @@ func (s *Store) ListRankRows(rt int, tid uint32) []CharRankRow {
 	for _, c := range s.characters {
 		mainTank := uint32(10000001)
 		var tankLv, tankStth uint8
+		var mainExt, mainHalo uint32
+		var hasEquipped bool
 		var stars int32
 		for _, t := range c.Tanks {
 			if t.TankLevel > 1 {
 				stars += int32(t.TankLevel - 1)
 			}
-			if tid > 0 && t.TankID == tid {
+			if tid > 0 {
+				if t.TankID == tid {
+					mainTank = t.TankID
+					tankLv = t.TankLevel
+					tankStth = t.StthLevel
+					mainExt = t.ExternalID
+					mainHalo = t.HaloID
+				}
+			} else if t.ExtFlag == 2 {
+				hasEquipped = true
 				mainTank = t.TankID
 				tankLv = t.TankLevel
 				tankStth = t.StthLevel
-			} else if tid == 0 && t.TankLevel >= tankLv {
+				mainExt = t.ExternalID
+				mainHalo = t.HaloID
+			} else if !hasEquipped && t.TankLevel >= tankLv {
 				mainTank = t.TankID
 				tankLv = t.TankLevel
 				tankStth = t.StthLevel
+				mainExt = t.ExternalID
+				mainHalo = t.HaloID
 			}
 		}
 		if tid > 0 && tankLv == 0 {
 			continue
 		}
 		var boosterID uint32
+		var boosterLv, boosterRank, boosterUp uint8
 		var petScore int32
 		for _, it := range c.Items {
 			if it.ContType == 5 {
 				sc := int32(it.Level)*100 + int32(it.Rank)*500 + int32(it.UpLevel)*50
-				if sc > petScore {
+				if boosterID == 0 || sc > petScore {
 					petScore = sc
 					boosterID = it.TemplateID
+					boosterLv = it.Level
+					boosterRank = it.Rank
+					boosterUp = it.UpLevel
 				}
 			}
 		}
+		var vipPts, vipTime, superVipTime, honor uint32
+		var charm, romantic int32
+		if c.Stats != nil {
+			vipPts = c.Stats.VipPoints
+			vipTime = c.Stats.VipTime
+			superVipTime = c.Stats.SuperVipTime
+			honor = c.Stats.EquippedHonorID
+			charm = c.Stats.Charm
+			romantic = c.Stats.Romantic
+		}
+		if vipPts == 0 {
+			vipPts = c.VipPoints
+		}
+		if vipTime == 0 {
+			vipTime = c.VipTime
+		}
+		if superVipTime == 0 {
+			superVipTime = c.SuperVipTime
+		}
+
 		pt := c.Elo
 		switch rt {
 		case 11: // military
@@ -2952,19 +3002,33 @@ func (s *Store) ListRankRows(rt int, tid uint32) []CharRankRow {
 			pt = int32(tankLv)*1000 + int32(tankStth)*100
 		case 6: // pet
 			pt = petScore
+		case 7: // glamour / charm
+			pt = charm
+		case 8: // romantic
+			pt = romantic
 		}
 		rows = append(rows, CharRankRow{
-			CharOid:      c.CharID,
-			CharUuid:     c.CharUuid,
-			CharName:     c.Name,
-			CharLevel:    c.Level,
-			CharAvatar:   c.AvatarID,
-			CharVipPoint: c.VipPoints,
-			CharPoint:    pt,
-			CharMainTank: mainTank,
-			TankLv:       tankLv,
-			TankHpLv:     tankStth,
-			BoosterID:    boosterID,
+			CharOid:          c.CharID,
+			CharUuid:         c.CharUuid,
+			CharName:         c.Name,
+			CharLevel:        c.Level,
+			CharAvatar:       c.AvatarID,
+			CharVipPoint:     vipPts,
+			CharVipTime:      vipTime,
+			CharSuperVipTime: superVipTime,
+			CharHonor:        honor,
+			EloSectionID:     EloSectionID(c.Elo),
+			CharPoint:        pt,
+			CharMainTank:     mainTank,
+			CharMainTankLv:   tankLv,
+			CharMainTankExt:  mainExt,
+			HaloID:           mainHalo,
+			TankLv:           tankLv,
+			TankHpLv:         tankStth,
+			BoosterID:        boosterID,
+			BoosterLevel:     boosterLv,
+			BoosterRank:      boosterRank,
+			BoosterUp:        boosterUp,
 		})
 	}
 	// Insertion sort descending by CharPoint
@@ -2977,7 +3041,97 @@ func (s *Store) ListRankRows(rt int, tid uint32) []CharRankRow {
 		}
 		rows[j+1] = cur
 	}
+	for i := range rows {
+		rows[i].CharRank = i + 1
+	}
 	return rows
+}
+
+// ListTopPowerTanks returns one top-owner entry per owned tank template for /ctoppowertanklist.php.
+func (s *Store) ListTopPowerTanks() []map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	type bestEntry struct {
+		score int32
+		row   map[string]any
+	}
+	bestByTank := make(map[uint32]bestEntry)
+	for _, c := range s.characters {
+		var vipPts, vipTime, superVipTime uint32
+		if c.Stats != nil {
+			vipPts = c.Stats.VipPoints
+			vipTime = c.Stats.VipTime
+			superVipTime = c.Stats.SuperVipTime
+		}
+		if vipPts == 0 {
+			vipPts = c.VipPoints
+		}
+		if vipTime == 0 {
+			vipTime = c.VipTime
+		}
+		if superVipTime == 0 {
+			superVipTime = c.SuperVipTime
+		}
+		for _, t := range c.Tanks {
+			sc := int32(t.TankLevel)*1000 + int32(t.StthLevel)*100
+			cur, exists := bestByTank[t.TankID]
+			if !exists || sc > cur.score {
+				bestByTank[t.TankID] = bestEntry{
+					score: sc,
+					row: map[string]any{
+						"char_maintank":   t.TankID,
+						"char_maintank_l": t.TankLevel,
+						"external_id":     t.ExternalID,
+						"halo_id":         t.HaloID,
+						"char_name":       c.Name,
+						"char_uuid":       c.CharUuid,
+						"char_oid":        c.CharID,
+						"char_vippoints":  vipPts,
+						"char_viptime":    vipTime,
+						"char_superviptime": superVipTime,
+					},
+				}
+			}
+		}
+	}
+	out := make([]map[string]any, 0, len(bestByTank))
+	for _, e := range bestByTank {
+		out = append(out, e.row)
+	}
+	return out
+}
+
+// AddGiftRomanticCharm adds romantic points to the giver and charm points to the target (if any).
+func (s *Store) AddGiftRomanticCharm(giverID uint32, targetUUID string, amount int32) (giverUUID, giverName, targetName string, ok bool) {
+	if amount <= 0 {
+		return "", "", "", false
+	}
+	s.mu.Lock()
+	giver := s.characters[giverID]
+	if giver == nil {
+		s.mu.Unlock()
+		return "", "", "", false
+	}
+	giver.ensureStats().Romantic += amount
+	giverUUID = giver.CharUuid
+	giverName = giver.Name
+	var targetID uint32
+	if targetUUID != "" {
+		for _, ch := range s.characters {
+			if ch.CharUuid == targetUUID {
+				ch.ensureStats().Charm += amount
+				targetID = ch.CharID
+				targetName = ch.Name
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	go s.SaveCharacter(giverID)
+	if targetID != 0 && targetID != giverID {
+		go s.SaveCharacter(targetID)
+	}
+	return giverUUID, giverName, targetName, true
 }
 
 func generateUUID() string {

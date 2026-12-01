@@ -40,6 +40,7 @@ type ZhaoYunBehavior struct {
 	channelDestY  int16
 	rageStacks    int
 	rageDamage    float64 // cumulative HP loss since last charge acceleration
+	spawnBuffed   bool
 }
 
 func (zy *ZhaoYunBehavior) OnSpawn(ctx *ActorContext) {
@@ -50,6 +51,7 @@ func (zy *ZhaoYunBehavior) OnSpawn(ctx *ActorContext) {
 	zy.lockedUntil = 0
 	zy.rageStacks = 0
 	zy.rageDamage = 0
+	zy.spawnBuffed = false
 }
 
 func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
@@ -122,28 +124,61 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 				// Python: self.cooldowns[1] = now + self.skill_cooldown(1500)
 				{SlotNo: 1, SkillID: 342201, CooldownMS: 1500},
 			},
-			// Sweep AOE along dash path at end of dash
-			Delayed: []DelayedAction{
-				{
+			// Progressive sweep along dash path (every ~60ms) so Zhao Yun hits and drags enemies when reaching them
+			Delayed: func() []DelayedAction {
+				const stepMS = 60
+				steps := int(dashDuration / stepMS)
+				if steps < 1 {
+					steps = 1
+				}
+				hitSet := make(map[uint32]bool)
+				actions := make([]DelayedAction, 0, steps+1)
+				for s := 0; s < steps; s++ {
+					t0 := float64(s) / float64(steps)
+					t1 := float64(s+1) / float64(steps)
+					segSX := startX + int16(math.Round(float64(dashX-startX)*t0))
+					segSY := startY + int16(math.Round(float64(dashY-startY)*t0))
+					segDX := startX + int16(math.Round(float64(dashX-startX)*t1))
+					segDY := startY + int16(math.Round(float64(dashY-startY)*t1))
+					segDist := math.Hypot(float64(segDX-segSX), float64(segDY-segSY))
+					delay := s * stepMS
+					if delay < 20 {
+						delay = 20
+					}
+					actions = append(actions, DelayedAction{
+						DelayMS: delay,
+						Run: func() ActionResult {
+							return ActionResult{
+								AreaHits: []AreaHitEvent{
+									{
+										Shape:        "rect",
+										Template:     342202,
+										StartX:       segSX,
+										StartY:       segSY,
+										DestX:        segDX,
+										DestY:        segDY,
+										Radius:       segDist,
+										HalfWidth:    72,
+										School:       "physical",
+										DamageMult:   GetEffectAddVal(342202, 2.06),
+										Lifesteal:    ls,
+										OnHitBuffs:   []uint32{342205, 342206, 342208},
+										PushTargets:  true,
+										PushDestX:    dashX,
+										PushDestY:    dashY,
+										PushSpeed:    600,
+										PushMoveType: 1,
+										HitSet:       hitSet,
+									},
+								},
+							}
+						},
+					})
+				}
+				actions = append(actions, DelayedAction{
 					DelayMS: int(dashDuration),
 					Run: func() ActionResult {
 						return ActionResult{
-							AreaHits: []AreaHitEvent{
-								{
-									Shape:      "rect",
-									Template:   342202,
-									StartX:     startX,
-									StartY:     startY,
-									DestX:      dashX,
-									DestY:      dashY,
-									Radius:     float64(dist), // length of actual dash
-									HalfWidth:  72,            // sweep width
-									School:     "physical",
-									DamageMult: GetEffectAddVal(342202, 2.06),
-									Lifesteal:  ls,
-									OnHitBuffs: []uint32{342205, 342206, 342208},
-								},
-							},
 							Buffs: []BuffEvent{
 								{TargetID: actorID, TemplateID: 342207, InstID: 342207, Stacks: 1, DurationMS: 3000},
 								{Remove: true, TargetID: actorID, InstID: 342211},
@@ -151,8 +186,9 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 							},
 						}
 					},
-				},
-			},
+				})
+				return actions
+			}(),
 		}
 
 	case 2:
@@ -239,11 +275,12 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 									School:     "physical",
 									DamageMult: 0, // no extra damage on pull
 									OnHitBuffs: []uint32{342304},
+									PushTargets:  true,
+									PushDestX:    centerX,
+									PushDestY:    centerY,
+									PushSpeed:    0,
+									PushMoveType: 5,
 								},
-							},
-							// Pull move: force rooted enemies toward center
-							Moves: []MoveEvent{
-								{DestX: centerX, DestY: centerY, Speed: 0, MoveType: 5},
 							},
 						}
 					},
@@ -308,6 +345,8 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 							School:     "physical",
 							DamageMult: stabMult,
 							Lifesteal:  ls,
+							MarkBuff:      342208,
+							MarkBonusMult: 1.25,
 						},
 					}
 					// On last stab, remove channel buffs and cancel R skill visual (1583)
@@ -382,6 +421,13 @@ func (zy *ZhaoYunBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 		if threshold > 0 {
 			count := int(zy.rageDamage / threshold)
 			if count > 0 {
+				res.Skills = append(res.Skills, SkillEvent{
+					Template: 342101,
+					StartX:   ctx.PosX,
+					StartY:   ctx.PosY,
+					DestX:    ctx.PosX,
+					DestY:    ctx.PosY,
+				})
 				zy.rageDamage -= float64(count) * threshold
 				now := time.Now().UnixMilli()
 				reduction := int64(500 * count)
@@ -407,6 +453,12 @@ func (zy *ZhaoYunBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 // Python: update() → while next_charge <= now: count++, next_charge += 8000 or 0
 func (zy *ZhaoYunBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	var res ActionResult
+	if !zy.spawnBuffed {
+		zy.spawnBuffed = true
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID: ctx.ActorID, TemplateID: 342101, InstID: 342101, Stacks: 1, DurationMS: 0,
+		})
+	}
 	// Recharge E
 	for zy.eNextRecharge > 0 && nowMs >= zy.eNextRecharge {
 		zy.eCharges++

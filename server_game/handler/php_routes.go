@@ -135,6 +135,33 @@ func RegisterExtraPhpRoutes(mux *http.ServeMux, store *game.Store) {
 		})
 	})
 
+	mux.HandleFunc("/ctoppowertanklist.php", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(store.ListTopPowerTanks())
+	})
+
+	mux.HandleFunc("/ccharrankquery.php", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		rt, _ := strconv.Atoi(r.URL.Query().Get("rt"))
+		charU64, _ := strconv.ParseUint(r.URL.Query().Get("char"), 10, 32)
+		tiU64, _ := strconv.ParseUint(r.URL.Query().Get("ti"), 10, 32)
+		rank := 0
+		if charU64 > 0 {
+			all := store.ListRankRows(rt, uint32(tiU64))
+			for i, row := range all {
+				if row.CharOid == uint32(charU64) {
+					rank = i + 1
+					break
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"today_rank":    rank,
+			"yestoday_rank": 0,
+			"total_rank":    rank,
+		})
+	})
+
 	mux.HandleFunc("/cchallengerankquery.php", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		p, _ := strconv.Atoi(r.URL.Query().Get("p"))
@@ -154,9 +181,29 @@ func RegisterExtraPhpRoutes(mux *http.ServeMux, store *game.Store) {
 		if end > len(all) {
 			end = len(all)
 		}
+		datas := make([]map[string]any, 0, end-start)
+		for _, row := range all[start:end] {
+			datas = append(datas, map[string]any{
+				"rank":             row.CharRank,
+				"charOid":          row.CharOid,
+				"charUuid":         row.CharUuid,
+				"charName":         row.CharName,
+				"charLevel":        row.CharLevel,
+				"charAvatar":       row.CharAvatar,
+				"charVippoint":     row.CharVipPoint,
+				"charViptime":      row.CharVipTime,
+				"charSuperViptime": row.CharSuperVipTime,
+				"tankId":           row.CharMainTank,
+				"tankLevel":        row.CharMainTankLv,
+				"tankExtId":        row.CharMainTankExt,
+				"halo_id":          row.HaloID,
+				"char_honor":       row.CharHonor,
+				"charAtk":          row.CharPoint,
+			})
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"amount": len(all),
-			"datas":  all[start:end],
+			"datas":  datas,
 		})
 	})
 

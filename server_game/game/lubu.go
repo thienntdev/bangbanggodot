@@ -49,10 +49,12 @@ func (lb *LuBuBehavior) OnSpawn(ctx *ActorContext) {
 // + enhanced basic buff (349111/349113/349114) + slot swap to 349121.
 // Called on every E / Space / R cast (Python: lubu_actions.py line 170).
 func (lb *LuBuBehavior) empower(actorID uint32) (buffs []BuffEvent, swaps []SlotSwapEvent, delayed []DelayedAction, shields []ShieldEvent) {
+	until := time.Now().UnixMilli() + 5000
 	lb.empowered = true
-	lb.empowerUntil = time.Now().UnixMilli() + 5000
+	lb.empowerUntil = until
 	buffs = []BuffEvent{
 		{TargetID: actorID, TemplateID: 349111, InstID: 349111, Stacks: 1, DurationMS: 5000},
+		{TargetID: actorID, TemplateID: 349112, InstID: 349112, Stacks: 1, DurationMS: 1500}, // buff/buff_lvbu01 shield visual
 		{TargetID: actorID, TemplateID: 349113, InstID: 349113, Stacks: 1, DurationMS: 5000},
 		{TargetID: actorID, TemplateID: 349114, InstID: 349114, Stacks: 1, DurationMS: 1500}, // shield visual: 1.5s per in-game desc
 	}
@@ -66,8 +68,8 @@ func (lb *LuBuBehavior) empower(actorID uint32) (buffs []BuffEvent, swaps []Slot
 		{
 			DelayMS: 5000,
 			Run: func() ActionResult {
-				if !lb.empowered {
-					return ActionResult{} // already consumed by enhanced attack
+				if !lb.empowered || lb.empowerUntil != until {
+					return ActionResult{} // already consumed or refreshed by another skill
 				}
 				b, sw := lb.consumeEmpower(actorID)
 				return ActionResult{Buffs: b, SlotSwaps: sw}
@@ -279,9 +281,6 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		empBuffs, empSwaps, empDelayed, empShields := lb.empower(actorID)
 		return ActionResult{
 			ImmuneMS: 1000,
-			Moves: []MoveEvent{
-				{DestX: blinkX, DestY: blinkY, Speed: 0, MoveType: 5},
-			},
 			Skills: []SkillEvent{
 				{
 					Template: 349301,
@@ -293,7 +292,7 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				},
 			},
 			Objects: []ObjectEvent{
-				{Template: 349311, PosX: blinkX, PosY: blinkY, Camp: camp, OwnerID: actorID, LifeMS: 1000},
+				{Template: 349311, PosX: blinkX, PosY: blinkY, Camp: camp, OwnerID: actorID, LifeMS: 1000, DestroyOnExpire: true},
 			},
 			Buffs: append(empBuffs,
 				BuffEvent{TargetID: actorID, TemplateID: 349302, InstID: 349302, Stacks: 1, DurationMS: 1000},
@@ -307,15 +306,8 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				DelayMS: 1000,
 				Run: func() ActionResult {
 					return ActionResult{
-						Skills: []SkillEvent{
-							{
-								Template: 349301,
-								StartX:   blinkX,
-								StartY:   blinkY,
-								DestX:    blinkX,
-								DestY:    blinkY,
-								Ready:    0,
-							},
+						Moves: []MoveEvent{
+							{DestX: blinkX, DestY: blinkY, Speed: 0, MoveType: 5},
 						},
 						// Python: circle AOE 192 radius, power*3.88x
 						AreaHits: []AreaHitEvent{
