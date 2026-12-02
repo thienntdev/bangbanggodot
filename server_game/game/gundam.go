@@ -23,6 +23,14 @@ type GundamBehavior struct {
 	readySerial uint64
 	readyUntil  int64
 
+	hasCurPos   bool
+	curX        int16
+	curY        int16
+	eTargetID   uint32
+	eDestX      int16
+	eDestY      int16
+	eTargetDead bool
+
 	comboTarget uint32
 	comboCount  int
 	comboUntil  int64
@@ -34,6 +42,11 @@ func (g *GundamBehavior) OnSpawn(ctx *ActorContext) {
 	g.epoch++
 	g.readySerial = 0
 	g.readyUntil = 0
+	g.hasCurPos = true
+	g.curX = ctx.PosX
+	g.curY = ctx.PosY
+	g.eTargetID = 0
+	g.eTargetDead = false
 	g.comboTarget = 0
 	g.comboCount = 0
 	g.comboUntil = 0
@@ -102,7 +115,11 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}
 		}
 		startX, startY := ctx.PosX, ctx.PosY
-		missileDestX, missileDestY := destX, destY
+		g.hasCurPos = true
+		g.curX, g.curY = startX, startY
+		g.eTargetID = targetID
+		g.eDestX, g.eDestY = destX, destY
+		g.eTargetDead = false
 		missileMult := GetEffectAddVal(302701, 0.90)
 		var cd uint32 = 6000
 		count := 4
@@ -116,7 +133,12 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				DelayMS: i * interval,
 				Run: func() ActionResult {
 					g.mu.Lock()
-					valid := g.epoch == epoch
+					valid := g.epoch == epoch && !g.eTargetDead
+					sx, sy := startX, startY
+					if g.hasCurPos {
+						sx, sy = g.curX, g.curY
+					}
+					dx, dy := g.eDestX, g.eDestY
 					g.mu.Unlock()
 					if !valid {
 						return ActionResult{}
@@ -125,11 +147,11 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 						Fires: []FireEvent{
 							{
 								Template:   302701,
-								StartX:     startX,
-								StartY:     startY,
-								DestX:      missileDestX,
-								DestY:      missileDestY,
-								Speed:      900,
+								StartX:     sx,
+								StartY:     sy,
+								DestX:      dx,
+								DestY:      dy,
+								Speed:      857, // XML 302701: FlyRange 600 / LifeTime 700ms ≈ 857 px/s
 								DamageMult: missileMult,
 								School:     "energy",
 								Basic:      true,
@@ -364,6 +386,24 @@ func (g *GundamBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 func (g *GundamBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	if ctx != nil {
+		g.hasCurPos = true
+		g.curX = ctx.PosX
+		g.curY = ctx.PosY
+		if g.eTargetID != 0 {
+			for _, a := range ctx.Actors {
+				if a.ID == g.eTargetID {
+					if !a.Alive {
+						g.eTargetDead = true
+					} else {
+						g.eDestX, g.eDestY = a.X, a.Y
+					}
+					break
+				}
+			}
+		}
+	}
 
 	if g.readyUntil > 0 && nowMS < g.readyUntil && ctx.Controlled {
 		g.readySerial++

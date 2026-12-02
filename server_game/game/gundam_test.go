@@ -70,6 +70,14 @@ func TestGundamSkillESpaceAndEpochGuard(t *testing.T) {
 	if len(m1.Fires) != 1 || m1.Fires[0].Template != 302701 || !m1.Fires[0].Basic {
 		t.Fatalf("unexpected E missile fire: %+v", m1.Fires)
 	}
+	// Moving while E volley is active: next missile must fire from updated tank position
+	moveCtx := *ctx
+	moveCtx.PosX, moveCtx.PosY = 620, 540
+	gd.OnTick(&moveCtx, 1000)
+	m2 := e.Delayed[1].Run()
+	if len(m2.Fires) != 1 || m2.Fires[0].StartX != 620 || m2.Fires[0].StartY != 540 {
+		t.Fatalf("expected E missile 2 to fire from live tank pos (620,540), got %+v", m2.Fires)
+	}
 
 	sp := gd.OnUseSkill(ctx, 2, 0, 900, 500)
 	if len(sp.Delayed) != 1 || sp.Delayed[0].DelayMS != 500 {

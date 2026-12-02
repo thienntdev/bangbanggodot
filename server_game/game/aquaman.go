@@ -131,6 +131,10 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 	if aimX == ctx.PosX && aimY == ctx.PosY {
 		return ActionResult{} // Python: if slot in (0,1,10) and start==dest: return []
 	}
+	fireCD := uint32(1000)
+	if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
+		fireCD = uint32(ctx.Config.FireRateMS)
+	}
 	var res ActionResult
 	if a.shots == 2 {
 		// 3rd shot empowered: piercing + through walls, 1.5x physical, range 480
@@ -152,7 +156,8 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap1, InstID: aquaBuffBasicSwap1, Remove: true},
 			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap2, InstID: aquaBuffBasicSwap2, Remove: true},
 		}
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicNormal}}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicNormal, CooldownMS: fireCD}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicNormal, CooldownMS: fireCD}}
 		a.shots = 0
 		return res
 	}
@@ -175,7 +180,10 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 		res.Buffs = []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap1, InstID: aquaBuffBasicSwap1, Stacks: 1, DurationMS: 3600000},
 		}
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicEnhanced}}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicEnhanced, CooldownMS: fireCD}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicEnhanced, CooldownMS: fireCD}}
+	} else {
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicNormal, CooldownMS: fireCD}}
 	}
 	return res
 }
@@ -350,8 +358,8 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 			TargetID: ctx.ActorID,
 			MaxHPPct: 1.0,
 		}}
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpaceRel}}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: 15000}}
+		// Do NOT attach 15000ms Cooldowns when starting Space charge: Msg 1572 would overwrite Msg 1579 SlotSwap (385321) on client!
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpaceRel, CooldownMS: 750}}
 		res.Moves = []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
 		res.Skills = []SkillEvent{{
 			Template: aquaSkillSpace,
@@ -399,7 +407,15 @@ func (a *AquamanBehavior) releaseChargeLocked(ctx *ActorContext, now int64) Acti
 			Remove:     true,
 		})
 	}
-	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpace}}
+	remCD := uint32(15000)
+	if elapsed > 0 && elapsed < 14500 {
+		remCD = uint32(15000 - elapsed)
+	} else if elapsed >= 14500 {
+		remCD = 12000
+	}
+
+	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: remCD}}
+	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: remCD}}
 	res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: aquaSkillSpace}}
 	res.Skills = []SkillEvent{{
 		Template: aquaSkillSpace,
@@ -596,6 +612,7 @@ func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	a.dashing = false
 	a.dashEndMS = 0
 	wasCharging := a.charging
+	chargeStart := a.chargeStartMS
 	a.charging = false
 	a.chargeStartMS = 0
 	a.shieldActive = false
@@ -606,12 +623,20 @@ func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 
 	var res ActionResult
 	if wasCharging {
+		elapsed := time.Now().UnixMilli() - chargeStart
+		remCD := uint32(15000)
+		if elapsed > 0 && elapsed < 14500 {
+			remCD = uint32(15000 - elapsed)
+		} else if elapsed >= 14500 {
+			remCD = 12000
+		}
 		for _, bid := range aquamanChargeBuffs {
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
 			})
 		}
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: aquaSkillSpace})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: remCD})
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: remCD})
 		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: aquaSkillSpace})
 	}
 	if hadR {
@@ -662,6 +687,7 @@ func (a *AquamanBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 		rel := a.releaseChargeLocked(ctx, nowMS)
 		res.Buffs = append(res.Buffs, rel.Buffs...)
 		res.SlotSwaps = append(res.SlotSwaps, rel.SlotSwaps...)
+		res.Cooldowns = append(res.Cooldowns, rel.Cooldowns...)
 		res.SkillStops = append(res.SkillStops, rel.SkillStops...)
 		res.Skills = append(res.Skills, rel.Skills...)
 		res.AreaHits = append(res.AreaHits, rel.AreaHits...)
