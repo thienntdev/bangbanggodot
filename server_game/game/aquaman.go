@@ -339,12 +339,16 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 
 		var res ActionResult
 		for _, bid := range aquamanChargeBuffs {
+			dur := uint32(3000)
+			if bid == aquaBuffCharge5 {
+				dur = 750 // 385316 only locks Space for the first 750ms (XML PersistTime = 750)
+			}
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID:   ctx.ActorID,
 				TemplateID: bid,
 				InstID:     bid,
 				Stacks:     1,
-				DurationMS: 3000,
+				DurationMS: dur,
 			})
 		}
 		res.Buffs = append(res.Buffs, BuffEvent{
