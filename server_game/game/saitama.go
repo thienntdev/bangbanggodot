@@ -175,6 +175,9 @@ func (s *SaitamaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 	if s.charging && slotNo != 2 {
 		return ActionResult{} // Python: blocked('attack', now) while charging Space
 	}
+	if ctx.SlotOnCD && !(s.charging && slotNo == 2) {
+		return ActionResult{}
+	}
 	if !s.charging && s.busyUntilMS > now {
 		return ActionResult{} // Python: blocked('attack', now) during E/R windup or E dash
 	}
@@ -200,6 +203,10 @@ func (s *SaitamaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 }
 
 func (s *SaitamaBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
+	fireCD := uint32(900)
+	if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
+		fireCD = uint32(ctx.Config.FireRateMS)
+	}
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 336, true)
 	return ActionResult{
 		Fires: []FireEvent{{
@@ -213,6 +220,7 @@ func (s *SaitamaBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 			School:     "physical",
 			Basic:      true,
 		}},
+		Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: saiBasicNormal, CooldownMS: fireCD}},
 	}
 }
 
@@ -612,6 +620,7 @@ func (s *SaitamaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	now := time.Now().UnixMilli()
 	if ctx.Killed {
 		s.castCancelGen++
+		wasWindup := s.windupSlot
 		s.windupSlot = 0
 		s.busyUntilMS = 0
 		wasCharging := s.charging
@@ -623,6 +632,11 @@ func (s *SaitamaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		s.receivedHP = 0
 
 		var res ActionResult
+		if wasWindup == 1 {
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: saiSkillE})
+		} else if wasWindup == 10 {
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: saiSkillR})
+		}
 		if wasCharging {
 			elapsed := now - chargeStart
 			remCD := uint32(15000)
