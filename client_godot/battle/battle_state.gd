@@ -3374,7 +3374,7 @@ func now_ms() -> float:
 	return float(Time.get_ticks_msec()) + clock_offset if not is_nan(clock_offset) else server_ms
 
 static func _stamp(words: Variant) -> float:
-	return float(words.hipart) * 4294967300.0 + float(words.lowpart) if words is Dictionary else 0.0
+	return float(words.hipart) * 4294967296.0 + float(words.lowpart) if words is Dictionary else 0.0
 
 
 func cooldown(slot: int) -> float:

@@ -26,6 +26,7 @@ const (
 	MsgCloseSessionConfirm int16 = 909 // S→C: session force-close (AuthMessage.CloseSessionConfirm)
 
 	// === World ===
+	MsgNotifyPingGateSvr  int16 = 1003 // S→C: ping response with server time (SystemMessage.NotifyPingGateSvr)
 	MsgWorldEnterConfirm  int16 = 1005 // S→C: world enter OK
 	MsgWorldEnterRejected int16 = 1006 // S→C: world enter rejected
 

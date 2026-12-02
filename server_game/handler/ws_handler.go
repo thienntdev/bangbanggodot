@@ -841,13 +841,8 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		return c.Send(protocol.EncodeHeartBeat())
 
 	case protocol.MsgRequestPing:
-		now := uint32(time.Now().UnixMilli() & 0xFFFFFFFF)
-		var clientMs uint32
-		if len(body) >= 4 {
-			r := protocol.NewReader(body)
-			clientMs, _ = r.GetU32()
-		}
-		return c.Send(protocol.EncodePingResponse(clientMs, now))
+		nowTime := time.Now()
+		return c.Send(protocol.EncodeNotifyPingGateSvr(uint64(nowTime.UnixMilli()), uint32(nowTime.Unix())))
 
 	case protocol.MsgChatMessage: // 450
 		if c.session == nil || c.session.Character == nil {

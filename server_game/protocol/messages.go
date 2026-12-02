@@ -393,6 +393,15 @@ func EncodePingResponse(clientMs uint32, serverMs uint32) []byte {
 	return BuildFrame(MsgRequestPing, 0, w.Bytes())
 }
 
+// EncodeNotifyPingGateSvr builds message 1003 (SystemMessage.NotifyPingGateSvr)
+// so the client's observe_clock syncs clock_offset with server UnixMS.
+func EncodeNotifyPingGateSvr(recvTimeMS uint64, timeSec uint32) []byte {
+	w := NewWriter()
+	w.PutU64Words(uint32(recvTimeMS&0xFFFFFFFF), uint32(recvTimeMS>>32))
+	w.PutU32(timeSec)
+	return BuildFrame(MsgNotifyPingGateSvr, 0, w.Bytes())
+}
+
 // EncodeNotifySettingFlag builds message 1036.
 // Fields: m_setting(u32)
 func EncodeNotifySettingFlag(setting uint32) []byte {

@@ -841,6 +841,7 @@ func (c *WSConn) startBattle(room *game.Room) {
 		c.broadcast.SendTo(selfTank.ObjID, selfFrame)
 		c.broadcast.SendTo(selfTank.ObjID, otherFrame)
 		c.broadcast.SendTo(selfTank.ObjID, enterFrame)
+		c.broadcast.SendTo(selfTank.ObjID, protocol.EncodeNotifyPingGateSvr(uint64(time.Now().UnixMilli()), now))
 		c.broadcast.SendTo(selfTank.ObjID, statFrame)
 		log.Printf("[battle] sent 1550, 1551, 1586 to player %d (%s, camp=%d)", selfTank.ObjID, selfTank.Name, selfTank.Camp)
 	}
