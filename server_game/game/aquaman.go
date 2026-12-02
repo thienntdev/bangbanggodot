@@ -524,9 +524,10 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 			a.rNextCastMS = tNow + 500
 			cb.Buffs = []BuffEvent{
 				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Stacks: 1, DurationMS: 3000},
-				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Stacks: 1, DurationMS: 3000},
+				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Stacks: 1, DurationMS: 500},
 			}
-			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR2}}
+			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR2, CooldownMS: 500}}
+			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR2, CooldownMS: 500}}
 		case 1:
 			a.rPhase = 2
 			a.rWindowEndMS = tNow + 3000
@@ -534,9 +535,10 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 			cb.Buffs = []BuffEvent{
 				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
 				{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Stacks: 1, DurationMS: 3000},
-				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Stacks: 1, DurationMS: 3000},
+				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Stacks: 1, DurationMS: 500},
 			}
-			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR3}}
+			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR3, CooldownMS: 500}}
+			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR3, CooldownMS: 500}}
 		default:
 			a.rPhase = 0
 			a.rWindowEndMS = 0
@@ -660,6 +662,7 @@ func (a *AquamanBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 		rel := a.releaseChargeLocked(ctx, nowMS)
 		res.Buffs = append(res.Buffs, rel.Buffs...)
 		res.SlotSwaps = append(res.SlotSwaps, rel.SlotSwaps...)
+		res.SkillStops = append(res.SkillStops, rel.SkillStops...)
 		res.Skills = append(res.Skills, rel.Skills...)
 		res.AreaHits = append(res.AreaHits, rel.AreaHits...)
 	}

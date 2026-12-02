@@ -386,8 +386,8 @@ func (s *SaitamaBehavior) useSkillSpace(ctx *ActorContext, now int64, aimX, aimY
 		res.DamageReducePct = 0.5
 		res.DamageReduceMS = 3000
 		res.Moves = []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpaceRel}}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: 15000}}
+		// Do NOT attach Cooldowns when starting Space charge: Msg 1572 would overwrite Msg 1579 SlotSwap (377311) on client!
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpaceRel, CooldownMS: 0}}
 		res.Skills = []SkillEvent{{
 			Template: saiSkillSpace,
 			StartX:   ctx.PosX,
@@ -427,8 +427,16 @@ func (s *SaitamaBehavior) releaseSpaceLocked(ctx *ActorContext, now int64) Actio
 			TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
 		})
 	}
+	remCD := uint32(15000)
+	if elapsed > 0 && elapsed < 14500 {
+		remCD = uint32(15000 - elapsed)
+	} else if elapsed >= 14500 {
+		remCD = 12000
+	}
+
 	res.ClearDamageReduce = true
-	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpace}}
+	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: remCD}}
+	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: remCD}}
 	res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: saiSkillSpace}}
 	res.Skills = []SkillEvent{{
 		Template: saiSkillSpace,
@@ -607,6 +615,7 @@ func (s *SaitamaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		s.windupSlot = 0
 		s.busyUntilMS = 0
 		wasCharging := s.charging
+		chargeStart := s.chargeStartMS
 		s.charging = false
 		s.chargeStartMS = 0
 		s.serious = false
@@ -615,12 +624,20 @@ func (s *SaitamaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 
 		var res ActionResult
 		if wasCharging {
+			elapsed := now - chargeStart
+			remCD := uint32(15000)
+			if elapsed > 0 && elapsed < 14500 {
+				remCD = uint32(15000 - elapsed)
+			} else if elapsed >= 14500 {
+				remCD = 12000
+			}
 			for _, bid := range saitamaChargeBuffs {
 				res.Buffs = append(res.Buffs, BuffEvent{
 					TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
 				})
 			}
-			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpace}}
+			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: remCD}}
+			res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: remCD}}
 			res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: saiSkillSpace}}
 		}
 		return res
@@ -681,6 +698,7 @@ func (s *SaitamaBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 		rel := s.releaseSpaceLocked(ctx, nowMS)
 		res.Buffs = append(res.Buffs, rel.Buffs...)
 		res.SlotSwaps = append(res.SlotSwaps, rel.SlotSwaps...)
+		res.Cooldowns = append(res.Cooldowns, rel.Cooldowns...)
 		res.SkillStops = append(res.SkillStops, rel.SkillStops...)
 		res.Skills = append(res.Skills, rel.Skills...)
 		res.AreaHits = append(res.AreaHits, rel.AreaHits...)

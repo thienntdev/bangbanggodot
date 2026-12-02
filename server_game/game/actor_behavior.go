@@ -20,7 +20,9 @@ type FireEvent struct {
 	DestY          int16
 	Speed          int16
 	DamageMult     float64       // damage multiplier (0 = use 1.0); skill bullets can be 1.5x, 2.0x, etc.
+	RawOverride    float64       // optional fixed raw damage (e.g. Panda Space reflect = 0.5 * attacker.Attack)
 	School         string        // "physical" or "energy" (empty = infer from EffectTemplate.HarmType)
+	Reflected      bool          // true = reflected damage (cannot trigger another reflect)
 	Basic          bool          // true = basic attack (eligible for crit)
 	ForceCrit      bool          // true = guaranteed critical hit (e.g. Lu Bu enhanced basic after skill)
 	CritMultiplier float64       // custom crit multiplier (0 = use default 2.0)
@@ -56,7 +58,9 @@ type AreaHitEvent struct {
 	StructureDmgMult   float64  // if > 0, multiply damage against structures/turrets/bases by this factor (e.g. 0.5)
 	Basic              bool     // true = eligible for crit
 	ForceCrit          bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
-	Lifesteal          float64  // fraction of damage healed to caster (e.g. 0.25)
+	Lifesteal                float64  // fraction of damage healed to caster (e.g. 0.25)
+	NPCLifesteal             bool     // if true, AOE hits on destructible NPCs/turrets/bases also grant full Lifesteal (Wukong 310121)
+	NonTankLifestealHalf     bool     // if true, AOE hits on destructible NPCs grant 0.5 * Lifesteal (Panda Space)
 	HealMissingPct     float64  // fraction of caster's missing HP healed per hit (e.g. 0.15 = 15%)
 	HealPowerMult      float64  // heals caster by power * HealPowerMult per enemy that lost HP (e.g. 0.26 * EnergyAtk)
 	AllyHealMult       float64  // heals living allies (including caster) in shape by power * AllyHealMult (e.g. 1.95 * EnergyAtk)
@@ -73,8 +77,9 @@ type AreaHitEvent struct {
 	PushTargets        bool     // if true, non-CC-immune hit enemies are pushed/pulled to PushDest (or by PushDist along Start->Dest)
 	PushDestX          int16
 	PushDestY          int16
-	PushDist           int16    // if > 0, push each target PushDist px from its own pos along Start->Dest
-	PushMaxDist        int16    // if > 0, pull/push each target toward PushDest by at most PushMaxDist px
+	PushDist                 int16    // if > 0, push each target PushDist px from its own pos along Start->Dest
+	PushMaxDist              int16    // if > 0, pull/push each target toward PushDest by at most PushMaxDist px
+	PushStopDist             float64  // if > 0, stop pull/push at this distance from PushDest (e.g. Panda E 72px)
 	PushSpeed          int16
 	PushMoveType       uint8
 	WallSlamMissingPct float64                         // if > 0 and PushTargets is clipped by a wall, deals this fraction of target's missing HP
@@ -284,9 +289,13 @@ type ActorContext struct {
 	Config     *TankConfig
 	Walls      []WallRect
 	Bounds     ArenaBounds
-	HP            int32              // optional live HP (for %MaxHP passive triggers)
-	MaxHP         int32              // optional live MaxHP (for %MaxHP passive triggers)
-	ShieldBlocked bool               // true if OnBulletHit dealt 0 HP loss (100% absorbed by shield)
+	HP              int32              // optional live HP (for %MaxHP passive triggers)
+	MaxHP           int32              // optional live MaxHP (for %MaxHP passive triggers)
+	DamageSchool    string             // optional damage school in OnTakeDamage ("physical", "energy", "true")
+	DamageReflected bool               // true if incoming hit in OnTakeDamage was reflected
+	AttackerAttack  float64            // optional attacker physical Attack snapshot for OnTakeDamage reflect
+	NonTankTarget   bool               // true if OnBulletHit target is a non-tank NPC/creep
+	ShieldBlocked   bool               // true if OnBulletHit dealt 0 HP loss (100% absorbed by shield)
 	Rescued       bool               // true if lethal damage was just prevented by BuffEffectRescue (58)
 	Killed     bool               // true if this hit reduced target HP to 0 without rescue
 	Controlled bool               // true if actor currently has Stun (30), BanSkills (35), or BanActions (66)

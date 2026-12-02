@@ -76,11 +76,33 @@ func (q *QuanVuBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	now := time.Now().UnixMilli()
+	var res ActionResult
+	if q.eSecondUntilMS > 0 {
+		remCD := uint32(5000)
+		if q.eCoolEndMS > now {
+			remCD = uint32(q.eCoolEndMS - now)
+		}
+		if remCD < 500 {
+			remCD = 500
+		}
+		res.SlotSwaps = []SlotSwapEvent{{
+			SlotNo:     1,
+			SkillID:    qvSkillE1,
+			CooldownMS: remCD,
+		}}
+		res.Cooldowns = []CooldownEvent{{
+			SlotNo:     1,
+			SkillID:    qvSkillE1,
+			CooldownMS: remCD,
+		}}
+	}
+
 	q.lifeGen++
 	q.eSecondUntilMS = 0
 	q.eCoolEndMS = 0
 	q.spaceKillWinMS = 0
-	return ActionResult{}
+	return res
 }
 
 func quanVuFindActor(ctx *ActorContext, id uint32) (ActorPosSnapshot, bool) {
@@ -108,6 +130,9 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 	switch slotNo {
 	case 0:
+		if destX == ctx.PosX && destY == ctx.PosY {
+			return ActionResult{}
+		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 		return ActionResult{
 			BypassMPCost: true,
@@ -232,7 +257,7 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 		// E1 (331201): 480px dash (crosses walls per Python), stops if colliding with an enemy along the path.
 		// IMPORTANT: Do NOT attach Cooldowns to E1 because Msg 1572 would overwrite Msg 1579 SlotSwap on client!
-		if q.eCoolEndMS > now {
+		if q.eCoolEndMS > now || (destX == ctx.PosX && destY == ctx.PosY) {
 			return ActionResult{}
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)

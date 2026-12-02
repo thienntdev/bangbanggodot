@@ -42,7 +42,8 @@ type PandaBehavior struct {
 
 	mu sync.Mutex
 
-	castEpoch uint64
+	castEpoch  uint64
+	readySkill uint32
 
 	auraActive bool
 	auraEndMS  int64
@@ -55,6 +56,7 @@ func (p *PandaBehavior) OnSpawn(ctx *ActorContext) {
 	defer p.mu.Unlock()
 
 	p.castEpoch++
+	p.readySkill = 0
 	p.auraActive = false
 	p.auraEndMS = 0
 	p.auraNextMS = 0
@@ -65,21 +67,28 @@ func (p *PandaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if p.readySkill != 0 {
+		return ActionResult{}
+	}
+
 	switch slotNo {
 	case 0:
-		return p.useBasic(ctx)
+		return p.useBasic(ctx, targetX, targetY)
 	case 1:
 		return p.useSkillE(ctx)
 	case 2:
-		return p.useSkillSpace(ctx)
+		return p.useSkillSpace(ctx, skillID, targetX, targetY)
 	case 10:
-		return p.useSkillR(ctx)
+		return p.useSkillR(ctx, targetX, targetY)
 	}
 	return ActionResult{}
 }
 
-func (p *PandaBehavior) useBasic(ctx *ActorContext) ActionResult {
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 336, true)
+func (p *PandaBehavior) useBasic(ctx *ActorContext, targetX, targetY int16) ActionResult {
+	if targetX == ctx.PosX && targetY == ctx.PosY {
+		return ActionResult{}
+	}
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, targetX, targetY, 336, true)
 	return ActionResult{
 		BypassMPCost: true,
 		Fires: []FireEvent{{
@@ -100,10 +109,14 @@ func (p *PandaBehavior) useSkillE(ctx *ActorContext) ActionResult {
 	epoch := p.castEpoch
 	actorID := ctx.ActorID
 	posX, posY := ctx.PosX, ctx.PosY
+	p.readySkill = pandaSkillE
 
 	return ActionResult{
 		BypassMPCost: true,
 		Cooldowns:    []CooldownEvent{{SlotNo: 1, SkillID: pandaSkillE, CooldownMS: 8000}},
+		Buffs: []BuffEvent{{
+			TargetID: actorID, TemplateID: pandaBuffRRoll, InstID: pandaBuffRRoll, Remove: true,
+		}},
 		Skills: []SkillEvent{{
 			Template: pandaSkillE,
 			TargetID: actorID,
@@ -118,6 +131,9 @@ func (p *PandaBehavior) useSkillE(ctx *ActorContext) ActionResult {
 			Run: func() ActionResult {
 				p.mu.Lock()
 				cancelled := p.castEpoch != epoch
+				if p.readySkill == pandaSkillE {
+					p.readySkill = 0
+				}
 				p.mu.Unlock()
 				if cancelled {
 					return ActionResult{}
@@ -150,6 +166,7 @@ func (p *PandaBehavior) useSkillE(ctx *ActorContext) ActionResult {
 						PushTargets:  true,
 						PushDestX:    posX,
 						PushDestY:    posY,
+						PushStopDist: 72,
 						PushSpeed:    960,
 						PushMoveType: 5,
 					}},
@@ -159,19 +176,37 @@ func (p *PandaBehavior) useSkillE(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (p *PandaBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
+func (p *PandaBehavior) useSkillSpace(ctx *ActorContext, targetID uint32, targetX, targetY int16) ActionResult {
 	if p.auraActive {
 		return ActionResult{}
+	}
+	aimX, aimY := targetX, targetY
+	if targetID != 0 {
+		found := false
+		for _, a := range ctx.Actors {
+			if a.ID == targetID && a.Alive && a.Camp != ctx.Camp {
+				aimX, aimY = a.X, a.Y
+				found = true
+				break
+			}
+		}
+		if found && math.Hypot(float64(aimX-ctx.PosX), float64(aimY-ctx.PosY)) > 336 {
+			return ActionResult{}
+		}
 	}
 	epoch := p.castEpoch
 	actorID := ctx.ActorID
 	startX, startY := ctx.PosX, ctx.PosY
-	intendedX, intendedY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 336, false)
+	intendedX, intendedY := Aimed(startX, startY, aimX, aimY, 336, false)
 	destX, destY := ClearTankLanding(ctx.Walls, startX, startY, intendedX, intendedY, ctx.Bounds)
+	p.readySkill = pandaSkillSpace
 
 	return ActionResult{
 		BypassMPCost: true,
 		Cooldowns:    []CooldownEvent{{SlotNo: 2, SkillID: pandaSkillSpace, CooldownMS: 20000}},
+		Buffs: []BuffEvent{{
+			TargetID: actorID, TemplateID: pandaBuffRRoll, InstID: pandaBuffRRoll, Remove: true,
+		}},
 		Skills: []SkillEvent{{
 			Template: pandaSkillSpace,
 			StartX:   startX,
@@ -184,6 +219,9 @@ func (p *PandaBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 			DelayMS: 100,
 			Run: func() ActionResult {
 				p.mu.Lock()
+				if p.readySkill == pandaSkillSpace {
+					p.readySkill = 0
+				}
 				if p.castEpoch != epoch {
 					p.mu.Unlock()
 					return ActionResult{}
@@ -216,17 +254,18 @@ func (p *PandaBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 						{TargetID: actorID, TemplateID: pandaBuffAuraLock, InstID: pandaBuffAuraLock, Stacks: 1, DurationMS: 5000},
 					},
 					AreaHits: []AreaHitEvent{{
-						Shape:      "circle",
-						Template:   pandaSkillSpace,
-						StartX:     destX,
-						StartY:     destY,
-						DestX:      destX,
-						DestY:      destY,
-						Radius:     192,
-						School:     "physical",
-						DamageMult: 2.33,
-						Lifesteal:  1.0,
-						OnHitBuffs: []uint32{pandaBuffSpaceSlow},
+						Shape:                "circle",
+						Template:             pandaSkillSpace,
+						StartX:               destX,
+						StartY:               destY,
+						DestX:                destX,
+						DestY:                destY,
+						Radius:               192,
+						School:               "physical",
+						DamageMult:           2.33,
+						Lifesteal:            1.0,
+						NonTankLifestealHalf: true,
+						OnHitBuffs:           []uint32{pandaBuffSpaceSlow},
 					}},
 				}
 			},
@@ -234,8 +273,11 @@ func (p *PandaBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (p *PandaBehavior) useSkillR(ctx *ActorContext) ActionResult {
-	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 336, true)
+func (p *PandaBehavior) useSkillR(ctx *ActorContext, targetX, targetY int16) ActionResult {
+	if targetX == ctx.PosX && targetY == ctx.PosY {
+		return ActionResult{}
+	}
+	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, targetX, targetY, 336, true)
 	destX, destY := ClipTankMotion(ctx.Walls, ctx.PosX, ctx.PosY, intendedX, intendedY, ctx.Bounds)
 	dist := math.Hypot(float64(destX-ctx.PosX), float64(destY-ctx.PosY))
 	if dist < 1 {
@@ -244,6 +286,55 @@ func (p *PandaBehavior) useSkillR(ctx *ActorContext) ActionResult {
 	durMS := uint32(math.Round(dist * 1000.0 / 720.0))
 	if durMS < 50 {
 		durMS = 50
+	}
+
+	epoch := p.castEpoch
+	startX, startY := ctx.PosX, ctx.PosY
+	hitSet := make(map[uint32]bool)
+	steps := int(durMS) / 50
+	if steps < 1 {
+		steps = 1
+	}
+	var delayed []DelayedAction
+	prevX, prevY := startX, startY
+	for s := 1; s <= steps; s++ {
+		frac := float64(s) / float64(steps)
+		segX := int16(math.Round(float64(startX) + float64(destX-startX)*frac))
+		segY := int16(math.Round(float64(startY) + float64(destY-startY)*frac))
+		segLen := math.Hypot(float64(segX-prevX), float64(segY-prevY))
+		sx, sy, ex, ey := prevX, prevY, segX, segY
+		delayMS := int(math.Round(float64(durMS) * frac))
+		if delayMS < 20 {
+			delayMS = 20
+		}
+		delayed = append(delayed, DelayedAction{
+			DelayMS: delayMS,
+			Run: func() ActionResult {
+				p.mu.Lock()
+				cancelled := p.castEpoch != epoch
+				p.mu.Unlock()
+				if cancelled || segLen < 1 {
+					return ActionResult{}
+				}
+				return ActionResult{
+					AreaHits: []AreaHitEvent{{
+						Shape:      "rect",
+						Template:   pandaSkillR,
+						StartX:     sx,
+						StartY:     sy,
+						DestX:      ex,
+						DestY:      ey,
+						Radius:     segLen,
+						HalfWidth:  36,
+						School:     "physical",
+						DamageMult: 1.71,
+						OnHitBuffs: []uint32{pandaBuffRStun, pandaBuffRSlow},
+						HitSet:     hitSet,
+					}},
+				}
+			},
+		})
+		prevX, prevY = segX, segY
 	}
 
 	return ActionResult{
@@ -258,27 +349,15 @@ func (p *PandaBehavior) useSkillR(ctx *ActorContext) ActionResult {
 		}},
 		Skills: []SkillEvent{{
 			Template: pandaSkillR,
-			StartX:   ctx.PosX,
-			StartY:   ctx.PosY,
+			StartX:   startX,
+			StartY:   startY,
 			DestX:    destX,
 			DestY:    destY,
 		}},
 		Buffs: []BuffEvent{{
 			TargetID: ctx.ActorID, TemplateID: pandaBuffRRoll, InstID: pandaBuffRRoll, Stacks: 1, DurationMS: durMS,
 		}},
-		AreaHits: []AreaHitEvent{{
-			Shape:      "rect",
-			Template:   pandaSkillR,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      destX,
-			DestY:      destY,
-			Radius:     dist,
-			HalfWidth:  36,
-			School:     "physical",
-			DamageMult: 1.71,
-			OnHitBuffs: []uint32{pandaBuffRStun, pandaBuffRSlow},
-		}},
+		Delayed: delayed,
 	}
 }
 
@@ -286,8 +365,15 @@ func (p *PandaBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 	if template != pandaBasicNormal {
 		return ActionResult{}
 	}
+	if ctx != nil && ctx.NonTankTarget {
+		return ActionResult{
+			HealSelfMaxPct:     0.005,
+			HealSelfMissingPct: 0.025,
+		}
+	}
 	return ActionResult{
-		HealSelfMaxPct: 0.01,
+		HealSelfMaxPct:     0.01,
+		HealSelfMissingPct: 0.05,
 	}
 }
 
@@ -296,24 +382,41 @@ func (p *PandaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damag
 	defer p.mu.Unlock()
 
 	if ctx.Killed {
+		wasAura := p.auraActive
 		p.castEpoch++
 		p.auraActive = false
-		return ActionResult{}
+		var res ActionResult
+		if p.readySkill != 0 {
+			res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: p.readySkill}}
+			p.readySkill = 0
+		}
+		if wasAura {
+			res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: pandaSkillSpace, CooldownMS: 20000}}
+		}
+		return res
 	}
 
-	if p.auraActive && damage > 0 && attackerID != 0 && attackerID != ctx.ActorID {
+	if p.auraActive && damage > 0 && attackerID != 0 && attackerID != ctx.ActorID &&
+		ctx.DamageSchool == "energy" && !ctx.DamageReflected {
+		raw := ctx.AttackerAttack * 0.5
+		dmgMult := 0.5
+		if raw > 0 {
+			dmgMult = 1.0
+		}
 		return ActionResult{
 			Fires: []FireEvent{{
-				Template:   pandaSkillReflect,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      ctx.TargetX,
-				DestY:      ctx.TargetY,
-				Speed:      840,
-				DamageMult: 0.5,
-				School:     "physical",
-				TargetID:   attackerID,
-				Lifesteal:  1.0,
+				Template:    pandaSkillReflect,
+				StartX:      ctx.PosX,
+				StartY:      ctx.PosY,
+				DestX:       ctx.TargetX,
+				DestY:       ctx.TargetY,
+				Speed:       840,
+				DamageMult:  dmgMult,
+				RawOverride: raw,
+				School:      "physical",
+				Reflected:   true,
+				TargetID:    attackerID,
+				Lifesteal:   1.0,
 			}},
 		}
 	}
@@ -329,17 +432,18 @@ func (p *PandaBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 		p.auraTicks++
 		p.auraNextMS += 250
 		res.AreaHits = []AreaHitEvent{{
-			Shape:      "circle",
-			Template:   pandaSkillSpace,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      ctx.PosX,
-			DestY:      ctx.PosY,
-			Radius:     192,
-			School:     "physical",
-			DamageMult: 0.25,
-			Lifesteal:  1.0,
-			OnHitBuffs: []uint32{pandaBuffAuraSlow},
+			Shape:                "circle",
+			Template:             pandaSkillSpace,
+			StartX:               ctx.PosX,
+			StartY:               ctx.PosY,
+			DestX:                ctx.PosX,
+			DestY:                ctx.PosY,
+			Radius:               192,
+			School:               "physical",
+			DamageMult:           0.25,
+			Lifesteal:            1.0,
+			NonTankLifestealHalf: true,
+			OnHitBuffs:           []uint32{pandaBuffAuraSlow},
 		}}
 		if p.auraTicks >= 20 || nowMS >= p.auraEndMS {
 			p.auraActive = false

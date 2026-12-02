@@ -50,15 +50,21 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
      - `OnTick`, `OnKill`, `OnTakeDamage`, `OnBulletHit` trong `handler_battle.go`: có trường nào trong `ActionResult` bị điều kiện lọc bỏ sót không? Có bị cộng **2 lần** (`MPGain`, `Heal*`, `Shields`) không?
      - **Thứ tự ghi đè Cooldown / SlotSwap:** Nếu 1 `ActionResult` trả `Cooldowns`/`SlotSwaps` đồng thời với `AreaHits` kích hoạt `OnKill`/`OnAreaHit`, kiểm tra xem cooldown gốc có bị áp đè sau `OnKill`/`OnAreaHit` không.
      - `OnAreaHit`: hiệu ứng thưởng (combo, hồi MP, giảm CD) có kiểm tra **`hitCount > 0`** thay vì chạy cả khi chém trượt không?
-     - `PreserveCooldown` trên `SlotSwapEvent`, `HasCount`/`Count`/`NextChargeMS` trên `CooldownEvent`/`SlotSwapEvent`, `BypassMPCost`, `BypassCooldown`, `DamageReducePct` / `ClearDamageReduce`.
+     - `PreserveCooldown` trên `SlotSwapEvent`, `HasCount`/`Count`/`NextChargeMS` trên `CooldownEvent`/`SlotSwapEvent`, `BypassMPCost`, `BypassCooldown`, `DamageReducePct` / `ClearDamageReduce`, và ngoại lệ cast trong lúc bị CC (`iUseInStun=1` ở `handler_battle.go#L74`).
+     - **Kiểm tra sát thương giả & Non-tank:** Các `AreaHitEvent` chỉ gắn buff/debuff bắt buộc dùng `NoDamage: true` (tránh `DamageMult: 0.01` gây sát thương giả); kiểm tra phân biệt đơn vị không phải tank (`NonTankTarget` / `NonTankLifestealHalf`) và công trình (`SkipStructures` / `StructureDmgMult`).
 3. **Di chuyển, Va chạm & Địa hình:**
-   - Đạn bay: `FlyRange`, `Speed`, `Piercing`, `ThroughWalls`, `BulletWalls` vs `MoveWalls`.
+   - Đạn bay: `FlyRange`, `Speed`, `Piercing`, `ThroughWalls`, `BulletWalls` vs `MoveWalls`, đạn bay xuyên địch tới đích mới nổ (`IgnoreActors: true` + `SegmentHitsWall` + `CheckProjectileBlockedLocked`).
    - Dịch chuyển: `ClipTankMotion` (dừng mép tường) vs `ClearTankLanding` (nhảy vượt tường mỏng), va chạm địch dọc đường lướt.
    - Đẩy/kéo (`PushTargets`): cắt theo `ClipTankMotion`, `WallSlamMissingPct`, `WallSlamBuff`, đồng bộ `bs.BotNav`.
 4. **Vòng đời Buff, Trạng thái, `OnTakeDamage` & Dọn dẹp:**
    - `OnSpawnResult` (`SpawnResultBehavior`): kiểm tra buff/khiên/charge khởi tạo lúc **vào trận VÀ lúc hồi sinh (`Respawns`)**.
-   - `OnTakeDamage`: kiểm tra **không đặt nhầm `isSkill` thành `isKill`**; phải phân biệt `Killed bool` (chết thật) với `Rescued bool` (`BuffEffectRescue (58)`) và `isSkill bool` (đòn kỹ năng).
-   - `ApplyBuff`: `Stacks: 0` (tăng +1 stack) vs `Stacks >= 1` (ghi đè stack); `CasterID` để dịch skin buff từ tick/AOE đúng người tung; các `EffectType` đặc thù (`40/41/60`, `44`, `49`, `58`, `74`, `76`...).
+   - `OnTakeDamage`: kiểm tra **không đặt nhầm `isSkill` thành `isKill`**; phải phân biệt `Killed bool` (chết thật) với `Rescued bool` (`BuffEffectRescue (58)`) và `isSkill bool` (đòn kỹ năng). Với chiêu phản đòn, phải kiểm tra `DamageSchool` (`"energy"` vs `"physical"`), `!DamageReflected`, và đúng nguồn công kích (`AttackerAttack` vs chỉ số bản thân).
+   - **Bẫy chết / ngắt giữa chừng (Lifecycle Edge-Cases — BẮT BUỘC CHECK):**
+     - **Chết khi đang giữ `SlotSwap` / combo lần 2 (VD: E2 Quan Vũ, Hủy Space Iron Man):** `OnTakeDamage` (`ctx.Killed`) **bắt buộc** trả `SlotSwapEvent` về chiêu gốc kèm phần `Cooldowns` (`remCD`) còn lại để client không bị kẹt icon chiêu 2 và server không mất cooldown.
+     - **Chết khi đang bật Aura/Channel có CD sau khi tắt (VD: Groot R, Panda Space):** Chỉ đặt `Cooldowns` khi aura/channel **thực sự đang bật** lúc chết (không đặt nhầm CD khi chết lúc chưa bật, và không bỏ sót CD khi chết lúc đang bật).
+     - **Chết hoặc bị CC khi đang gồng (`readySkill`):** Chặn cast chiêu khác trong lúc `readySkill != 0`, tăng `castEpoch` hủy `DelayedAction`, và gửi `SkillStopEvent (1583)`.
+     - **Chết khi khiên nội tại vỡ trên đòn chí mạng (VD: Iron Man):** Kiểm tra hiệu ứng nổ vỡ khiên có chạy trước khi `return` theo `ctx.Killed` không.
+   - `ApplyBuff`: `Stacks: 0` (tăng +1 stack, **bắt buộc dùng cho buff cộng dồn nhiều lớp**) vs `Stacks >= 1` (ghi đè stack về 1); `CasterID` để dịch skin buff từ tick/AOE đúng người tung; các `EffectType` đặc thù (`40/41/60`, `44`, `49`, `58`, `74`, `76`...).
    - `DelayedAction`: mọi tầng lồng nhau có check `generation`/`epoch` khi chết hoặc bị ngắt chưa?
    - Hết giờ / CC / Chết: gỡ buff tạm, trả `SlotSwap`, xóa `SceneItem` (`DestroyOnExpire: true` -> `1564`), gửi `SkillStops` (`1583`), hỗ trợ xoay hướng `Msg 514` (nếu có).
 5. **Giao thức mạng, ObjectKind & Client Visual (`client_godot/` + `e/index.json`):**
@@ -68,7 +74,7 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
 6. **Assets, Âm thanh, Skin & Bot AI:**
    - **Kiểm kê Assets chi tiết theo từng chiêu:** Quét toàn bộ asset liên quan trong `server/public/godot/a/` (`e/bullet/`, `e/blow/`, `e/use/`, `e/buff/`, `e/item/`, `e/remove/`, `e/face/`, `l/t/`, `l/it/`, `s/f/`) và `a/e/index.json` (`skills`, `exhibits`, `buffs`, `items`, `show`, `shake`), ghi rõ cho từng chiêu: **asset nào được dùng, phát lúc nào (bắt đầu/tụ lực/bay/trúng/đáp/hết hạn), hiển thị trên ai (bản thân hay kẻ địch), và trạng thái đã dùng trong Go**.
    - Kiểm tra `skin_catalog.go` (`skinItemToExternal`, `skinEffectMaps`, `TranslateSkinNPC`, `TranslateSkinObject`), `a/index.json` (`externals`), `rejoinBattle`, bot/turret fires, và `garagex.json`.
-   - Kiểm tra `bot_tank_kits.go` xem Bot AI dùng đúng bộ chiêu chưa.
+   - Kiểm tra `bot_tank_kits.go` và `bot_tank_profiles.go` xem Bot AI dùng đúng bộ chiêu và **đúng BuffID của tank đó** chưa (tránh lỗi copy nhầm BuffID của tank khác).
 
 ---
 

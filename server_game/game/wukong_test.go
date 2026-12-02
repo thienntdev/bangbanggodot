@@ -62,8 +62,21 @@ func TestWukongEDashCancelCounterAndEmpower(t *testing.T) {
 		t.Fatalf("expected 310211 removed and empowered delayed sweep, got %+v", sw)
 	}
 	hit := sw.Delayed[0].Run()
-	if len(hit.AreaHits) != 1 || hit.AreaHits[0].Template != 310121 || hit.AreaHits[0].Radius != 192 || hit.AreaHits[0].Lifesteal != 0.40 || !hit.AreaHits[0].ForceCrit {
+	if len(hit.AreaHits) != 1 || hit.AreaHits[0].Template != 310121 || hit.AreaHits[0].Radius != 192 || hit.AreaHits[0].Lifesteal != 0.40 || !hit.AreaHits[0].NPCLifesteal || !hit.AreaHits[0].ForceCrit {
 		t.Fatalf("unexpected empowered sweep AOE: %+v", hit.AreaHits)
+	}
+
+	// Verify 40% lifesteal applies to turrets (Type 4), base (Type 3), and creeps (Type 1)
+	bs := NewBattleState(60000)
+	bs.AddMember(1036, 3100, 1, 10000036, 500, 500)
+	bs.States[1036].HP = 1000
+	bs.NPCs = map[uint32]*MapNPC{
+		301: {ID: 301, Camp: 2, X: 550, Y: 500, Width: 72, Height: 72, HP: 5000, MaxHP: 5000, Type: 4, Alive: true},
+	}
+	bs.ApplyAreaHit(1036, 1, hit.AreaHits[0], map[uint32]*MemberPos{1036: {X: 500, Y: 500}}, time.Now().UnixMilli())
+	dmg := 5000 - bs.NPCs[301].HP
+	if dmg <= 0 || bs.States[1036].HP <= 1000 {
+		t.Fatalf("expected 40%% lifesteal heal on turret hit (dmg=%d, hp=%d)", dmg, bs.States[1036].HP)
 	}
 }
 

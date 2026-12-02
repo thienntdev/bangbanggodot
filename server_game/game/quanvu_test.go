@@ -112,4 +112,17 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 	if len(tickRes.SlotSwaps) != 1 || tickRes.SlotSwaps[0].SkillID != qvSkillE1 || tickRes.SlotSwaps[0].CooldownMS < 4000 || tickRes.SlotSwaps[0].CooldownMS > 6000 {
 		t.Fatalf("expected E2 timeout to restore E1 with ~5s remaining CD, got %+v", tickRes.SlotSwaps)
 	}
+
+	// Dying while holding E2 must reset Slot 1 back to E1 with remaining cooldown
+	b.OnSpawn(ctx)
+	_ = b.OnUseSkill(ctx, 1, 0, 800, 500)
+	deadCtx := newQuanVuTestCtx()
+	deadCtx.Killed = true
+	deadRes := b.OnTakeDamage(deadCtx, 206, 5000, true)
+	if len(deadRes.SlotSwaps) != 1 || deadRes.SlotSwaps[0].SkillID != qvSkillE1 || deadRes.SlotSwaps[0].CooldownMS < 7000 {
+		t.Fatalf("expected dying during E2 to swap Slot 1 back to E1 with remaining CD, got %+v", deadRes.SlotSwaps)
+	}
+	if len(deadRes.Cooldowns) != 1 || deadRes.Cooldowns[0].SkillID != qvSkillE1 || deadRes.Cooldowns[0].CooldownMS < 7000 {
+		t.Fatalf("expected dying during E2 to emit E1 Cooldown, got %+v", deadRes.Cooldowns)
+	}
 }

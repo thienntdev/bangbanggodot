@@ -87,6 +87,7 @@ type BulletFlight struct {
 	DamageMult     float64 // damage multiplier for this bullet (0 means 1.0)
 	Basic          bool    // true = basic attack (eligible for crit)
 	ForceCrit      bool    // true = guaranteed critical hit
+	Reflected      bool    // true = reflected damage (cannot trigger another reflect)
 	CritMultiplier float64 // custom crit multiplier (0 = use default 2.0)
 	Piercing       bool    // true = bullet passes through enemies (hits all along path)
 	ThroughWalls   bool    // true = bullet ignores static map walls
@@ -279,16 +280,16 @@ type BattleState struct {
 	DashImpacts      []DashImpact
 	PendingWallSlams []PendingWallSlam
 	MovementMarks    map[uint32]*MovementMarkState
-	Scores       [3]int32           // Scores[1]=camp1 kills/score, Scores[2]=camp2 kills/score
-	NPCs         map[uint32]*MapNPC // destructible map objects
-	Flags        []*MapFlag         // capture points for occupy maps (ModeType == 2)
-	Walls        []WallRect         // solid wall blocks â€” bullets collide with these
-	MoveWalls    []WallRect         // solid + water walls â€” tanks cannot move through these
-	AirDrops     []AirDropPoint     // air-drop spawn positions (chunk tag 5)
-	AirDropDueAt int64              // unix ms for next periodic air drop
-	Drops        map[uint32]*MapDrop
-	NextDropID   uint32
-	NextBulletID uint32
+	Scores           [3]int32           // Scores[1]=camp1 kills/score, Scores[2]=camp2 kills/score
+	NPCs             map[uint32]*MapNPC // destructible map objects
+	Flags            []*MapFlag         // capture points for occupy maps (ModeType == 2)
+	Walls            []WallRect         // solid wall blocks â€” bullets collide with these
+	MoveWalls        []WallRect         // solid + water walls â€” tanks cannot move through these
+	AirDrops         []AirDropPoint     // air-drop spawn positions (chunk tag 5)
+	AirDropDueAt     int64              // unix ms for next periodic air drop
+	Drops            map[uint32]*MapDrop
+	NextDropID       uint32
+	NextBulletID     uint32
 
 	MapBounds ArenaBounds // playable area bounds for tank clamping
 
@@ -1059,6 +1060,7 @@ type BulletHitEvent struct {
 	TargetX       int16
 	TargetY       int16
 	ShieldBlocked bool
+	NonTankTarget bool
 }
 
 // DashImpactHitEvent invokes a DashImpact's callback outside bs.mu.
@@ -1076,7 +1078,9 @@ type TakeDamageEvent struct {
 	TargetID   uint32
 	AttackerID uint32
 	Damage     int32
+	School     string
 	IsSkill    bool
+	Reflected  bool
 	Rescued    bool
 	Killed     bool
 }
@@ -1863,7 +1867,9 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 					TargetID:   memberID,
 					AttackerID: bullet.OwnerID,
 					Damage:     damage,
+					School:     bullet.School,
 					IsSkill:    !bullet.Basic,
+					Reflected:  bullet.Reflected,
 				})
 				hpBefore := state.HP
 
@@ -2032,6 +2038,16 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 					if npcHPBefore > 0 {
 						bs.rewardNPCDeathLocked(bullet.OwnerID, npc, &result)
 					}
+				}
+				if bullet.Template == 301100 && npcHPBefore > npc.HP {
+					result.BulletHits = append(result.BulletHits, BulletHitEvent{
+						AttackerID:    bullet.OwnerID,
+						TargetID:      npc.ID,
+						Template:      bullet.Template,
+						TargetX:       npc.X,
+						TargetY:       npc.Y,
+						NonTankTarget: true,
+					})
 				}
 				npcHPLoss := npcHPBefore - npc.HP
 				if bullet.Lifesteal > 0 && npcHPLoss > 0 && npc.Type != 1 && npc.Type != 6 {

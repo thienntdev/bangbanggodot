@@ -180,8 +180,8 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				DefBonusFlat:   defBonusFlat,
 				ArmorReduction: armorReduction,
 				IncomingBonus:  incomingBonus,
-				Reductions:    reductions,
-				Critical:      isCrit,
+				Reductions:     reductions,
+				Critical:       isCrit,
 			})
 			damage = int32(dmgF)
 			if damage < 1 {
@@ -226,6 +226,15 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					destX, destY = Aimed(pos.X, pos.Y, endX, endY, ev.PushDist, true)
 				} else if ev.PushMaxDist > 0 {
 					destX, destY = Aimed(pos.X, pos.Y, ev.PushDestX, ev.PushDestY, ev.PushMaxDist, false)
+				} else if ev.PushStopDist > 0 {
+					d := math.Hypot(float64(pos.X-ev.PushDestX), float64(pos.Y-ev.PushDestY))
+					if d > ev.PushStopDist && d > 0 {
+						ratio := ev.PushStopDist / d
+						destX = int16(math.Round(float64(ev.PushDestX) + float64(pos.X-ev.PushDestX)*ratio))
+						destY = int16(math.Round(float64(ev.PushDestY) + float64(pos.Y-ev.PushDestY)*ratio))
+					} else {
+						destX, destY = pos.X, pos.Y
+					}
 				}
 				px, py := ClipTankMotion(bs.MoveWalls, pos.X, pos.Y, destX, destY, bs.MapBounds)
 				if ev.WallSlamMissingPct > 0 && (px != destX || py != destY) {
@@ -302,6 +311,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				TargetID:   memberID,
 				AttackerID: ownerID,
 				Damage:     damage,
+				School:     ev.School,
 				IsSkill:    !ev.Basic,
 			})
 			hpBefore := state.HP
@@ -339,6 +349,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				TargetID:   memberID,
 				AttackerID: ownerID,
 				Damage:     damage,
+				School:     ev.School,
 				IsSkill:    !ev.Basic,
 			})
 
@@ -476,6 +487,13 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			npc.Alive = false
 			if npcHPBefore > 0 {
 				bs.rewardNPCDeathLocked(ownerID, npc, &result)
+			}
+		}
+		if ev.Lifesteal > 0 && npcHPBefore > npc.HP {
+			if ev.NPCLifesteal {
+				totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal
+			} else if ev.NonTankLifestealHalf {
+				totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal * 0.5
 			}
 		}
 		result.HpChanges = append(result.HpChanges, HpChangeEvent{

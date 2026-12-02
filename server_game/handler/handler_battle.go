@@ -71,7 +71,9 @@ func (c *WSConn) executeActorSkill(room *game.Room, charID, tankID uint32, slotN
 	if room == nil || charID == 0 {
 		return false
 	}
-	canCast := room.Battle == nil || room.Battle.CanCastSlot(charID, slotNo, nowMS) || (tankID == 10000063 && (slotNo == 3 || slotNo == 10))
+	canCast := room.Battle == nil || room.Battle.CanCastSlot(charID, slotNo, nowMS) ||
+		(tankID == 10000063 && (slotNo == 3 || slotNo == 10)) ||
+		(tankID == 10000003 && slotNo == 1) // Panda E iUseInStun=1
 	if room.Battle != nil && (room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() || !canCast) {
 		return false
 	}
@@ -244,6 +246,11 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 					power = 100
 				}
 			}
+			dmgMult := ev.DamageMult
+			if ev.RawOverride > 0 {
+				power = ev.RawOverride
+				dmgMult = 1.0
+			}
 			isBasic := slotNo == 0 || ev.Basic
 			_, basicLS, skillLS := room.Battle.GetBuildCombatMods(charID)
 			ls := skillLS
@@ -266,9 +273,10 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 				Power:          power,
 				School:         school,
 				Pierce:         pierce,
-				DamageMult:     ev.DamageMult,
+				DamageMult:     dmgMult,
 				Basic:          isBasic,
 				ForceCrit:      ev.ForceCrit,
+				Reflected:      ev.Reflected,
 				CritMultiplier: ev.CritMultiplier,
 				Piercing:       ev.Piercing,
 				ThroughWalls:   ev.ThroughWalls,
@@ -1457,22 +1465,32 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 		tx, ty := c.roomMgr.GetMemberPos(room.ID, td.TargetID)
 		ax, ay := c.roomMgr.GetMemberPos(room.ID, td.AttackerID)
 		beh := c.roomMgr.GetMemberBehavior(room.ID, td.TargetID, tankID)
+		var attackerAtk float64
+		if td.AttackerID != 0 {
+			atkTank := c.roomMgr.GetMemberTank(room.ID, td.AttackerID)
+			if atkCfg := game.GetTankConfig(atkTank); atkCfg != nil {
+				attackerAtk = atkCfg.Combat.Attack
+			}
+		}
 		ctx := &game.ActorContext{
-			RoomID:  room.ID,
-			ActorID: td.TargetID,
-			TankID:  tankID,
-			Camp:    c.roomMgr.GetMemberCamp(room.ID, td.TargetID),
-			PosX:    tx,
-			PosY:    ty,
-			TargetX: ax,
-			TargetY: ay,
-			Config:  game.GetTankConfig(tankID),
-			Walls:   bs.MoveWalls,
-			Bounds:  bs.MapBounds,
-			MaxHP:   bs.GetMemberMaxHP(td.TargetID),
-			Rescued: td.Rescued,
-			Killed:  td.Killed,
-			Actors:  hookActors,
+			RoomID:          room.ID,
+			ActorID:         td.TargetID,
+			TankID:          tankID,
+			Camp:            c.roomMgr.GetMemberCamp(room.ID, td.TargetID),
+			PosX:            tx,
+			PosY:            ty,
+			TargetX:         ax,
+			TargetY:         ay,
+			Config:          game.GetTankConfig(tankID),
+			Walls:           bs.MoveWalls,
+			Bounds:          bs.MapBounds,
+			MaxHP:           bs.GetMemberMaxHP(td.TargetID),
+			DamageSchool:    td.School,
+			DamageReflected: td.Reflected,
+			AttackerAttack:  attackerAtk,
+			Rescued:         td.Rescued,
+			Killed:          td.Killed,
+			Actors:          hookActors,
 		}
 		bs.BehaviorMu.Lock()
 		res := beh.OnTakeDamage(ctx, td.AttackerID, td.Damage, td.IsSkill)
@@ -1497,6 +1515,7 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			Config:        game.GetTankConfig(tankID),
 			Walls:         bs.MoveWalls,
 			Bounds:        bs.MapBounds,
+			NonTankTarget: bh.NonTankTarget,
 			ShieldBlocked: bh.ShieldBlocked,
 			Actors:        hookActors,
 		}
