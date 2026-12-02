@@ -106,18 +106,19 @@ func (c *WSConn) executeActorSkill(room *game.Room, charID, tankID uint32, slotN
 		aimX, aimY = c.roomMgr.GetMemberPos(room.ID, targetID)
 	}
 	ctx := &game.ActorContext{
-		RoomID:  room.ID,
-		ActorID: charID,
-		TankID:  tankID,
-		Camp:    c.roomMgr.GetMemberCamp(room.ID, charID),
-		PosX:    startX,
-		PosY:    startY,
-		TargetX: aimX,
-		TargetY: aimY,
-		Config:  cfg,
-		Walls:   walls,
-		Bounds:  bounds,
-		Actors:  actors,
+		RoomID:   room.ID,
+		ActorID:  charID,
+		TankID:   tankID,
+		Camp:     c.roomMgr.GetMemberCamp(room.ID, charID),
+		PosX:     startX,
+		PosY:     startY,
+		TargetX:  aimX,
+		TargetY:  aimY,
+		Config:   cfg,
+		Walls:    walls,
+		Bounds:   bounds,
+		SlotOnCD: slotOnCD,
+		Actors:   actors,
 	}
 	if room.Battle != nil {
 		room.Battle.BehaviorMu.Lock()

@@ -127,6 +127,9 @@ func (a *AquamanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 }
 
 func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	if aimX == ctx.PosX && aimY == ctx.PosY {
 		return ActionResult{} // Python: if slot in (0,1,10) and start==dest: return []
 	}
@@ -187,11 +190,31 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 	return res
 }
 
+func (a *AquamanBehavior) armPassiveLocked(actorID uint32, res *ActionResult) {
+	a.shots = 2
+	res.Buffs = append(res.Buffs, BuffEvent{
+		TargetID:   actorID,
+		TemplateID: aquaBuffBasicSwap1,
+		InstID:     aquaBuffBasicSwap1,
+		Stacks:     1,
+		DurationMS: 3600000,
+	})
+	res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+		SlotNo:           0,
+		SkillID:          aquaBasicEnhanced,
+		PreserveCooldown: true,
+	})
+}
+
 func (a *AquamanBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	if aimX == ctx.PosX && aimY == ctx.PosY {
 		return ActionResult{} // Python: if slot in (0,1,10) and start==dest: return []
 	}
 	var res ActionResult
+	a.armPassiveLocked(ctx.ActorID, &res)
 	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 480, true)
 	landX, landY := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, intendedX, intendedY, ctx.Bounds)
 
@@ -330,6 +353,9 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionR
 
 func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResult {
 	if !a.charging {
+		if ctx.SlotOnCD {
+			return ActionResult{}
+		}
 		a.charging = true
 		a.chargeStartMS = now
 		a.shieldActive = true
@@ -337,6 +363,7 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 		a.shieldDecayCnt = 0
 
 		var res ActionResult
+		a.armPassiveLocked(ctx.ActorID, &res)
 		for _, bid := range aquamanChargeBuffs {
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID:   ctx.ActorID,
@@ -444,6 +471,9 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 	if a.rPhase > 0 && now > a.rWindowEndMS {
 		a.rPhase = 0
 	}
+	if a.rPhase == 0 && ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	if aimX == ctx.PosX && aimY == ctx.PosY {
 		return ActionResult{} // Python: if slot in (0,1,10) and start==dest: return []
 	}
@@ -453,6 +483,7 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 
 	phase := a.rPhase
 	var res ActionResult
+	a.armPassiveLocked(ctx.ActorID, &res)
 	if phase > 0 {
 		res.BypassCooldown = true
 		res.BypassMPCost = true

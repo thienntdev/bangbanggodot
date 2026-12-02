@@ -299,6 +299,7 @@ type ActorContext struct {
 	Rescued       bool               // true if lethal damage was just prevented by BuffEffectRescue (58)
 	Killed     bool               // true if this hit reduced target HP to 0 without rescue
 	Controlled bool               // true if actor currently has Stun (30), BanSkills (35), or BanActions (66)
+	SlotOnCD   bool               // true if the requested slot is currently on cooldown in BattleState
 	Actors     []ActorPosSnapshot // optional snapshot of arena actors for turret/aura queries
 }
 
