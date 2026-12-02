@@ -73,6 +73,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 	}
 
 	var totalLifesteal float64
+	var hpLossHits int
 
 	// 1. Check enemy players
 	for memberID, state := range bs.States {
@@ -95,7 +96,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if ev.HitSet != nil {
 			ev.HitSet[memberID] = true
 		}
-		hitPlayers = append(hitPlayers, memberID)
+		if !ev.RequireHPLossForCallback {
+			hitPlayers = append(hitPlayers, memberID)
+		}
 
 		var targetArmor float64
 		armorParam := AttrPhysArmor
@@ -185,9 +188,27 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				damage = 1
 			}
 			damage, immune = applyDefenseModifiers(state, damage, now, ev.School)
+			if !immune && absorbSkillDamageToHeal(state, memberID, damage, !ev.Basic, now, &result) {
+				immune = true
+			}
 		}
 		if immune {
 			continue
+		}
+		if ev.StripEnemyDefenses && state.ActiveBuffs != nil {
+			for id, b := range state.ActiveBuffs {
+				if b.ExpiresAt > 0 && now >= b.ExpiresAt {
+					continue
+				}
+				isDefBuff := b.EffectType == BuffEffectDmgReduce || b.EffectType == 44 ||
+					(b.EffectType == BuffEffectAttrMod &&
+						(((b.TypeParam == AttrAllArmor || b.TypeParam == AttrPhysArmor || b.TypeParam == AttrEnergyArmor) && b.EffectValA > 0) ||
+							((b.TypeParam == AttrDmgTaken || b.TypeParam == AttrSkillDmgTaken) && b.EffectValA < 0)))
+				if isDefBuff {
+					delete(state.ActiveBuffs, id)
+					result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: memberID, InstID: b.InstID})
+				}
+			}
 		}
 		if ev.PushTargets {
 			ccImmune := false
@@ -344,6 +365,12 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				state.HP = 0
 			}
 			hpLoss := hpBefore - state.HP
+			if hpLoss > 0 {
+				hpLossHits++
+				if ev.RequireHPLossForCallback {
+					hitPlayers = append(hitPlayers, memberID)
+				}
+			}
 			bs.recordAssistDamageLocked(memberID, ownerID, hpLoss, now)
 			if hasAttacker {
 				attacker.DamageOut += shieldAbsorbed + hpLoss
@@ -550,6 +577,74 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 						Delta:    actualHeal,
 						Crit:     false,
 						CasterID: ownerID,
+					})
+				}
+			}
+		}
+	}
+
+	// 5. Apply HealPowerMult: heal caster by power * HealPowerMult per enemy that lost HP
+	if ev.HealPowerMult > 0 && hasAttacker && attacker.Alive && hpLossHits > 0 {
+		woundMult := 1.0
+		for _, r := range WoundReductionsLocked(attacker, now) {
+			woundMult *= (1.0 - r)
+		}
+		healPerHit := power * ev.HealPowerMult * woundMult
+		totalHeal := int32(math.Round(healPerHit * float64(hpLossHits)))
+		if totalHeal > 0 {
+			hpBefore := attacker.HP
+			attacker.HP += totalHeal
+			if attacker.HP > attacker.MaxHP {
+				attacker.HP = attacker.MaxHP
+			}
+			if actualHeal := attacker.HP - hpBefore; actualHeal > 0 {
+				result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: ownerID, HP: attacker.HP})
+				result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: ownerID, Delta: actualHeal, CasterID: ownerID})
+			}
+		}
+	}
+
+	// 6. Apply AllyHealMult & AllyBuffs to living allies (including caster) inside shape
+	if ev.AllyHealMult > 0 || len(ev.AllyBuffs) > 0 {
+		for memberID, state := range bs.States {
+			if !state.Alive || state.Camp != ownerCamp {
+				continue
+			}
+			pos := positions[memberID]
+			if pos == nil || !inShape(float64(pos.X), float64(pos.Y), HitboxRadius) {
+				continue
+			}
+			if ev.AllyHealMult > 0 {
+				woundMult := 1.0
+				for _, r := range WoundReductionsLocked(state, now) {
+					woundMult *= (1.0 - r)
+				}
+				heal := int32(math.Round(power * ev.AllyHealMult * woundMult))
+				if heal > 0 {
+					hpBefore := state.HP
+					state.HP += heal
+					if state.HP > state.MaxHP {
+						state.HP = state.MaxHP
+					}
+					if actualHeal := state.HP - hpBefore; actualHeal > 0 {
+						result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: memberID, HP: state.HP})
+						result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: memberID, Delta: actualHeal, CasterID: ownerID})
+					}
+				}
+			}
+			for _, bid := range ev.AllyBuffs {
+				if ok, instID, stacks := bs.applyBuffLocked(BuffEvent{TargetID: memberID, TemplateID: bid, InstID: bid, Stacks: 1}, ownerID, now); ok {
+					var dur uint32
+					if tpl, hasTpl := GetBuffTemplate(bid); hasTpl && tpl.PersistTime > 0 {
+						dur = uint32(tpl.PersistTime)
+					}
+					result.Buffs = append(result.Buffs, BuffEvent{
+						TargetID:   memberID,
+						CasterID:   ownerID,
+						TemplateID: bid,
+						InstID:     instID,
+						Stacks:     stacks,
+						DurationMS: dur,
 					})
 				}
 			}

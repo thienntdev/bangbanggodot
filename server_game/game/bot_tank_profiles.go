@@ -213,7 +213,7 @@ func BotDesiredRange(bs *BattleState, bot *MemberState, cfg *TankConfig, nowMS i
 		}
 		return 200
 	case 10000002: // Groot drain
-		if botHasBuff(bot, 302401, nowMS) {
+		if botHasBuff(bot, 416401, nowMS) {
 			return 155
 		}
 		return 300

@@ -273,6 +273,7 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 				Piercing:       ev.Piercing,
 				ThroughWalls:   ev.ThroughWalls,
 				SkipStructures: ev.SkipStructures,
+				IgnoreActors:   ev.IgnoreActors,
 				HitsWall:       hitStatic,
 				TargetID:       ev.TargetID,
 				Lifesteal:      ls,

@@ -177,6 +177,14 @@ type AttrChangeEvent struct {
 	Value      int32
 }
 
+// isTempDefenseBuffLocked returns true for temporary defense / damage-reduction buffs stripped/blocked by Groot Space.
+func isTempDefenseBuffLocked(tpl BuffTemplateData) bool {
+	return tpl.EffectType == BuffEffectDmgReduce || tpl.EffectType == 44 ||
+		(tpl.EffectType == BuffEffectAttrMod &&
+			(((tpl.TypeParam == AttrAllArmor || tpl.TypeParam == AttrPhysArmor || tpl.TypeParam == AttrEnergyArmor) && tpl.EffectValA > 0) ||
+				((tpl.TypeParam == AttrDmgTaken || tpl.TypeParam == AttrSkillDmgTaken) && tpl.EffectValA < 0)))
+}
+
 // isHardCC returns true for control effects blocked by Unstoppable (EffectType 54).
 func isHardCC(effectType int32) bool {
 	switch effectType {
@@ -224,6 +232,15 @@ func (bs *BattleState) applyBuffLocked(ev BuffEvent, casterID uint32, nowMS int6
 	dur := int64(ev.DurationMS)
 	if hasTpl && dur <= 0 && tpl.PersistTime > 0 {
 		dur = int64(tpl.PersistTime)
+	}
+
+	// Groot Space (416323 / skin 606323) prevents enemies inside the field from gaining temporary defense / damage-reduction buffs.
+	if hasTpl && isTempDefenseBuffLocked(tpl) {
+		for _, b := range s.ActiveBuffs {
+			if (b.TemplateID == 416323 || b.TemplateID == 606323) && (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) {
+				return false, 0, 0
+			}
+		}
 	}
 
 	// Check Unstoppable (EffectType 54) against harmful hard CC from enemies.

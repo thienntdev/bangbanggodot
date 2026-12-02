@@ -91,6 +91,7 @@ type BulletFlight struct {
 	Piercing       bool    // true = bullet passes through enemies (hits all along path)
 	ThroughWalls   bool    // true = bullet ignores static map walls
 	SkipStructures bool    // true = bullet does not damage structures/turrets/bases
+	IgnoreActors   bool    // true = bullet passes through tanks/NPCs until destination or wall
 	HitsWall       bool    // true = clipped endpoint is a wall (explode on expiry)
 	TargetID       uint32  // non-zero = homing missile tracking this target
 	Lifesteal      float64 // per-skill lifesteal fraction (0 = none; from crystal or skill param)
@@ -244,6 +245,20 @@ type PendingWallSlam struct {
 }
 
 // BattleState holds all runtime battle data for a room.
+type MovementStep struct {
+	AtMS int64
+	Dist float64
+}
+
+type MovementMarkState struct {
+	OwnerID uint32
+	LastX   int16
+	LastY   int16
+	Steps   []MovementStep
+	Stage   int
+	Done    bool
+}
+
 type BattleState struct {
 	mu         sync.Mutex
 	BehaviorMu sync.Mutex // serializes per-tank ActorBehavior calls across WS & DelayedAction goroutines
@@ -263,6 +278,7 @@ type BattleState struct {
 	AbsorbWaves      []AbsorbWave
 	DashImpacts      []DashImpact
 	PendingWallSlams []PendingWallSlam
+	MovementMarks    map[uint32]*MovementMarkState
 	Scores       [3]int32           // Scores[1]=camp1 kills/score, Scores[2]=camp2 kills/score
 	NPCs         map[uint32]*MapNPC // destructible map objects
 	Flags        []*MapFlag         // capture points for occupy maps (ModeType == 2)
@@ -874,6 +890,31 @@ func applyDefenseModifiers(state *MemberState, damage int32, now int64, school s
 		}
 	}
 	return damage, false
+}
+
+// absorbSkillDamageToHeal checks EffectType 76 (e.g. Groot Space 416313) and converts incoming skill damage into HP.
+func absorbSkillDamageToHeal(state *MemberState, memberID uint32, damage int32, isSkill bool, now int64, result *TickResult) bool {
+	if !isSkill || damage <= 0 || state == nil || !state.Alive || state.ActiveBuffs == nil {
+		return false
+	}
+	for _, b := range state.ActiveBuffs {
+		if b.ExpiresAt > 0 && now >= b.ExpiresAt {
+			continue
+		}
+		if b.EffectType == 76 {
+			hpBefore := state.HP
+			state.HP += damage
+			if state.HP > state.MaxHP {
+				state.HP = state.MaxHP
+			}
+			if actual := state.HP - hpBefore; actual > 0 {
+				result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: memberID, HP: state.HP})
+				result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: memberID, Delta: actual, CasterID: memberID})
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // IsWoundedLocked reports whether state currently has a poison/burn/wound debuff (-30% heal).
@@ -1717,6 +1758,13 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 				continue
 			}
 			if hit, frac := SegmentCircleContact(pxPrev, pyPrev, bx, by, float64(pos.X), float64(pos.Y), HitboxRadius); hit {
+				if bullet.IgnoreActors {
+					if blocked, _ := CheckProjectileBlockedLocked(state, bullet.Basic, now); blocked && frac < firstPlayerFrac {
+						firstPlayerFrac = frac
+						hitPlayers = []playerHitInfo{{ID: memberID, Frac: frac}}
+					}
+					continue
+				}
 				if bullet.Piercing {
 					hitPlayers = append(hitPlayers, playerHitInfo{ID: memberID, Frac: frac})
 				} else if frac < firstPlayerFrac {
@@ -1734,7 +1782,7 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 		// 3. Find earliest NPC hit along segment
 		var npcHit *MapNPCHitResult
 		npcFrac := 2.0
-		if bs.NPCs != nil {
+		if !bullet.IgnoreActors && bs.NPCs != nil {
 			npcHit, npcFrac = CheckBulletNPCCollisionSegment(bs.NPCs, pxPrev, pyPrev, bx, by, bullet.Camp)
 		}
 
@@ -1801,6 +1849,9 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 				damage, isCrit := bs.calculateDamageEx(bullet, memberID, now)
 				var immune bool
 				damage, immune = applyDefenseModifiers(state, damage, now, bullet.School)
+				if !immune && absorbSkillDamageToHeal(state, memberID, damage, !bullet.Basic, now, &result) {
+					immune = true
+				}
 				if immune {
 					if !bullet.Piercing {
 						result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
@@ -2189,9 +2240,152 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 	// --- Buff expiration tick ---
 	if !bs.Finished {
 		bs.tickBuffs(now, &result)
+		bs.tickMovementMarks(positions, now, &result)
 	}
 
 	return result
+}
+
+// tickMovementMarks tracks enemies marked with EffectType 200 / TypeParam 43 (Groot Space 416324).
+// After 360px movement within 2000ms, deals 25% current HP true damage + applies silence (416351) and 100% slow (416352).
+func (bs *BattleState) tickMovementMarks(positions map[uint32]*MemberPos, now int64, result *TickResult) {
+	for memberID, state := range bs.States {
+		var markBuff ActiveBuff
+		hasMark := false
+		if state.Alive && state.ActiveBuffs != nil {
+			for _, b := range state.ActiveBuffs {
+				if (b.TemplateID == 416324 || b.TemplateID == 606324) && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
+					markBuff = b
+					hasMark = true
+					break
+				}
+			}
+		}
+		if !hasMark {
+			if bs.MovementMarks != nil {
+				delete(bs.MovementMarks, memberID)
+			}
+			continue
+		}
+		pos := positions[memberID]
+		if pos == nil {
+			continue
+		}
+		if bs.MovementMarks == nil {
+			bs.MovementMarks = make(map[uint32]*MovementMarkState)
+		}
+		mark := bs.MovementMarks[memberID]
+		if mark == nil {
+			bs.MovementMarks[memberID] = &MovementMarkState{
+				OwnerID: markBuff.CasterID,
+				LastX:   pos.X,
+				LastY:   pos.Y,
+			}
+			continue
+		}
+		if mark.Done {
+			continue
+		}
+		stepDist := math.Hypot(float64(pos.X-mark.LastX), float64(pos.Y-mark.LastY))
+		mark.LastX, mark.LastY = pos.X, pos.Y
+		if stepDist > 0 {
+			mark.Steps = append(mark.Steps, MovementStep{AtMS: now, Dist: stepDist})
+		}
+		var kept []MovementStep
+		var totalDist float64
+		for _, s := range mark.Steps {
+			if s.AtMS > now-2000 {
+				kept = append(kept, s)
+				totalDist += s.Dist
+			}
+		}
+		mark.Steps = kept
+
+		stage := int(totalDist / 90.0)
+		if stage > 3 {
+			stage = 3
+		}
+		if stage != mark.Stage {
+			for _, tplID := range []uint32{416341, 416342, 416343} {
+				if _, exists := state.ActiveBuffs[tplID]; exists {
+					delete(state.ActiveBuffs, tplID)
+					result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: memberID, InstID: tplID})
+				}
+			}
+			if stage > 0 {
+				bid := uint32(416340 + stage)
+				if ok, instID, stacks := bs.applyBuffLocked(BuffEvent{TargetID: memberID, TemplateID: bid, InstID: bid, Stacks: 1, DurationMS: 2000}, mark.OwnerID, now); ok {
+					result.Buffs = append(result.Buffs, BuffEvent{TargetID: memberID, CasterID: mark.OwnerID, TemplateID: bid, InstID: instID, Stacks: stacks, DurationMS: 2000})
+				}
+			}
+			mark.Stage = stage
+		}
+		if totalDist >= 360.0 {
+			mark.Done = true
+			for _, bid := range []uint32{416351, 416352} {
+				if ok, instID, stacks := bs.applyBuffLocked(BuffEvent{TargetID: memberID, TemplateID: bid, InstID: bid, Stacks: 1, DurationMS: 2000}, mark.OwnerID, now); ok {
+					result.Buffs = append(result.Buffs, BuffEvent{TargetID: memberID, CasterID: mark.OwnerID, TemplateID: bid, InstID: instID, Stacks: stacks, DurationMS: 2000})
+				}
+			}
+			raw := float64(state.HP) * 0.25
+			dmg := int32(math.Round(raw))
+			if dmg < 1 && state.HP > 0 {
+				dmg = 1
+			}
+			dmg, immune := applyDefenseModifiers(state, dmg, now, "true")
+			if !immune && dmg > 0 {
+				result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+					TargetID:   memberID,
+					AttackerID: mark.OwnerID,
+					Damage:     dmg,
+					IsSkill:    true,
+				})
+				hpBefore := state.HP
+				shieldAbsorbed := int32(0)
+				if state.Shield > 0 {
+					if state.Shield >= dmg {
+						state.Shield -= dmg
+						shieldAbsorbed = dmg
+						dmg = 0
+					} else {
+						shieldAbsorbed = state.Shield
+						dmg -= state.Shield
+						state.Shield = 0
+					}
+					result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{ObjID: memberID, Shield: state.Shield})
+				}
+				state.HP -= dmg
+				if state.HP < 0 {
+					state.HP = 0
+				}
+				hpLoss := hpBefore - state.HP
+				bs.recordAssistDamageLocked(memberID, mark.OwnerID, hpLoss, now)
+				if atk, ok := bs.States[mark.OwnerID]; ok {
+					atk.DamageOut += shieldAbsorbed + hpLoss
+				}
+				state.DamageIn += shieldAbsorbed + hpLoss
+				result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: memberID, HP: state.HP})
+				if delta := state.HP - hpBefore; delta != 0 || shieldAbsorbed > 0 {
+					if shieldAbsorbed > 0 && delta == 0 {
+						delta = -shieldAbsorbed
+					}
+					result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: memberID, Delta: delta, CasterID: mark.OwnerID})
+				}
+				if state.HP <= 0 {
+					if checkDeathRescueLocked(state, memberID, now, result) {
+						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+							result.TakeDamages[n-1].Rescued = true
+						}
+					} else {
+						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+							result.TakeDamages[n-1].Killed = true
+						}
+						bs.handlePlayerKillDeathLocked(memberID, mark.OwnerID, 416301, pos.X, pos.Y, now, false, result)
+					}
+				}
+			}
+		}
+	}
 }
 
 // calculateDamageEx computes damage from a bullet hit on a target, returning (damage, isCrit).

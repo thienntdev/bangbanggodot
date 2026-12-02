@@ -27,6 +27,7 @@ type FireEvent struct {
 	Piercing       bool          // true = bullet passes through enemies (hits all, not just first)
 	ThroughWalls   bool          // true = bullet ignores static map walls
 	SkipStructures bool          // true = bullet does not damage structures/turrets/bases
+	IgnoreActors   bool          // true = bullet passes through tanks/NPCs until destination or wall (e.g. Groot E)
 	TargetID       uint32        // non-zero = homing missile tracking this target ID
 	Lifesteal      float64       // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
 	LowHPThreshold float64       // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
@@ -57,7 +58,12 @@ type AreaHitEvent struct {
 	ForceCrit          bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
 	Lifesteal          float64  // fraction of damage healed to caster (e.g. 0.25)
 	HealMissingPct     float64  // fraction of caster's missing HP healed per hit (e.g. 0.15 = 15%)
-	OnHitBuffs         []uint32 // buff template IDs applied to each hit enemy
+	HealPowerMult      float64  // heals caster by power * HealPowerMult per enemy that lost HP (e.g. 0.26 * EnergyAtk)
+	AllyHealMult       float64  // heals living allies (including caster) in shape by power * AllyHealMult (e.g. 1.95 * EnergyAtk)
+	AllyBuffs                []uint32 // buff template IDs applied to living allies (including caster) in shape
+	StripEnemyDefenses       bool     // removes temporary defense / damage-reduction buffs from hit enemies
+	RequireHPLossForCallback bool     // if true, hitPlayers/OnAreaHit only counts targets that actually lost HP
+	OnHitBuffs               []uint32 // buff template IDs applied to each hit enemy
 	MarkBuff           uint32   // if target has this active buff, multiply raw damage by MarkBonusMult
 	MarkBonusMult      float64
 	LowHPThreshold     float64  // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
@@ -278,6 +284,7 @@ type ActorContext struct {
 	Config     *TankConfig
 	Walls      []WallRect
 	Bounds     ArenaBounds
+	HP            int32              // optional live HP (for %MaxHP passive triggers)
 	MaxHP         int32              // optional live MaxHP (for %MaxHP passive triggers)
 	ShieldBlocked bool               // true if OnBulletHit dealt 0 HP loss (100% absorbed by shield)
 	Rescued       bool               // true if lethal damage was just prevented by BuffEffectRescue (58)

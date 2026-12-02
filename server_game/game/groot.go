@@ -27,9 +27,9 @@ const (
 
 	// Buff IDs
 	grootBuffPassive      = 416101 // passive trigger
-	grootBuffRegrowth     = 416102 // 2% MaxHP heal per 1s for 3s
+	grootBuffRegrowth     = 416102 // 2% MaxHP heal per 1s for 5s
 	grootBuffPassiveFX    = 416104 // passive proc FX (800ms)
-	grootBuffPassiveDef   = 416105 // +25% armor/energy def (3s)
+	grootBuffPassiveDef   = 416105 // +25% move speed (5s)
 	grootBuffESilence     = 416202 // silence (1s)
 	grootBuffESlow        = 416203 // -50% move speed (1.5s)
 	grootBuffFieldAllyDef = 416313 // ally shield/defense (1.5s)
@@ -102,19 +102,19 @@ func (g *GrootBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint
 	now := time.Now().UnixMilli()
 	switch slotNo {
 	case 0:
-		return g.useBasic(ctx)
+		return g.useBasic(ctx, targetX, targetY)
 	case 1:
-		return g.useSkillE(ctx)
+		return g.useSkillE(ctx, targetX, targetY)
 	case 2:
-		return g.useSkillSpace(ctx)
+		return g.useSkillSpace(ctx, targetX, targetY)
 	case 10:
 		return g.useSkillR(ctx, now)
 	}
 	return ActionResult{}
 }
 
-func (g *GrootBehavior) useBasic(ctx *ActorContext) ActionResult {
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 336, true)
+func (g *GrootBehavior) useBasic(ctx *ActorContext, targetX, targetY int16) ActionResult {
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, targetX, targetY, 336, true)
 	return ActionResult{
 		BypassMPCost: true,
 		Fires: []FireEvent{{
@@ -157,8 +157,20 @@ func (g *GrootBehavior) explodeELocked(ctx *ActorContext, x, y int16) ActionResu
 	}
 }
 
-func (g *GrootBehavior) useSkillE(ctx *ActorContext) ActionResult {
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, false)
+func (g *GrootBehavior) useSkillE(ctx *ActorContext, targetX, targetY int16) ActionResult {
+	if targetX == ctx.PosX && targetY == ctx.PosY {
+		return ActionResult{}
+	}
+	if math.Hypot(float64(targetX-ctx.PosX), float64(targetY-ctx.PosY)) > 480 {
+		return ActionResult{}
+	}
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, targetX, targetY, 480, false)
+	if len(ctx.Walls) > 0 {
+		if hit, frac := SegmentHitsWall(ctx.Walls, float64(ctx.PosX), float64(ctx.PosY), float64(destX), float64(destY)); hit && frac > 0 && frac < 1 {
+			destX = int16(math.Round(float64(ctx.PosX) + float64(destX-ctx.PosX)*frac))
+			destY = int16(math.Round(float64(ctx.PosY) + float64(destY-ctx.PosY)*frac))
+		}
+	}
 	dist := math.Hypot(float64(destX-ctx.PosX), float64(destY-ctx.PosY))
 	durMS := int(math.Round(dist * 1000.0 / 800.0))
 	if durMS < 50 {
@@ -173,14 +185,15 @@ func (g *GrootBehavior) useSkillE(ctx *ActorContext) ActionResult {
 		BypassMPCost: true,
 		Cooldowns:    []CooldownEvent{{SlotNo: 1, SkillID: grootSkillE, CooldownMS: 6000}},
 		Fires: []FireEvent{{
-			Template:   grootSkillE,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      destX,
-			DestY:      destY,
-			Speed:      800,
-			DamageMult: 0.01, // explosion carries the 1.89x energy payload
-			School:     "energy",
+			Template:     grootSkillE,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        destX,
+			DestY:        destY,
+			Speed:        800,
+			DamageMult:   0.01, // visual projectile; explosion carries 1.89x energy payload
+			School:       "energy",
+			IgnoreActors: true,
 		}},
 		Delayed: []DelayedAction{{
 			DelayMS: durMS,
@@ -197,8 +210,11 @@ func (g *GrootBehavior) useSkillE(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (g *GrootBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 360, false)
+func (g *GrootBehavior) useSkillSpace(ctx *ActorContext, targetX, targetY int16) ActionResult {
+	if math.Hypot(float64(targetX-ctx.PosX), float64(targetY-ctx.PosY)) > 360 {
+		return ActionResult{}
+	}
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, targetX, targetY, 360, false)
 	epoch := g.castEpoch
 	actorID := ctx.ActorID
 	camp := ctx.Camp
@@ -242,21 +258,20 @@ func (g *GrootBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 				LifeMS:          4000,
 				DestroyOnExpire: true,
 			}}
-			open.HealSelfMaxPct = 0.10 // ~1.95 * EnergyAtk (448 HP)
-			open.Buffs = []BuffEvent{{
-				TargetID: actorID, TemplateID: grootBuffFieldAllyDef, InstID: grootBuffFieldAllyDef, Stacks: 1, DurationMS: 1500,
-			}}
 			open.AreaHits = []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   grootSkillField,
-				StartX:     destX,
-				StartY:     destY,
-				DestX:      destX,
-				DestY:      destY,
-				Radius:     264,
-				School:     "energy",
-				DamageMult: 2.47,
-				OnHitBuffs: []uint32{grootBuffFieldHitFX},
+				Shape:              "circle",
+				Template:           grootSkillField,
+				StartX:             destX,
+				StartY:             destY,
+				DestX:              destX,
+				DestY:              destY,
+				Radius:             264,
+				School:             "energy",
+				DamageMult:         2.47,
+				OnHitBuffs:         []uint32{grootBuffFieldHitFX},
+				StripEnemyDefenses: true,
+				AllyHealMult:       1.95,
+				AllyBuffs:          []uint32{grootBuffFieldAllyDef},
 			}}
 
 			for offset := 500; offset <= 4000; offset += 500 {
@@ -270,22 +285,19 @@ func (g *GrootBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 							return ActionResult{}
 						}
 						return ActionResult{
-							Buffs: []BuffEvent{
-								{TargetID: actorID, TemplateID: grootBuffFieldSpd, InstID: grootBuffFieldSpd, Stacks: 1, DurationMS: 550},
-								{TargetID: actorID, TemplateID: grootBuffFieldAtkSpd, InstID: grootBuffFieldAtkSpd, Stacks: 1, DurationMS: 550},
-								{TargetID: actorID, TemplateID: grootBuffFieldCDR, InstID: grootBuffFieldCDR, Stacks: 1, DurationMS: 550},
-							},
 							AreaHits: []AreaHitEvent{{
-								Shape:      "circle",
-								Template:   grootSkillField,
-								StartX:     destX,
-								StartY:     destY,
-								DestX:      destX,
-								DestY:      destY,
-								Radius:     264,
-								School:     "energy",
-								DamageMult: 0.01,
-								OnHitBuffs: []uint32{grootBuffFieldDebuff, grootBuffFieldMark},
+								Shape:              "circle",
+								Template:           grootSkillField,
+								StartX:             destX,
+								StartY:             destY,
+								DestX:              destX,
+								DestY:              destY,
+								Radius:             264,
+								School:             "energy",
+								NoDamage:           true,
+								OnHitBuffs:         []uint32{grootBuffFieldDebuff, grootBuffFieldMark},
+								StripEnemyDefenses: true,
+								AllyBuffs:          []uint32{grootBuffFieldSpd, grootBuffFieldAtkSpd, grootBuffFieldCDR},
 							}},
 						}
 					},
@@ -326,48 +338,31 @@ func (g *GrootBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 	}
 }
 
-func (g *GrootBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
-	if template != grootSkillE {
-		return ActionResult{}
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.eExploded[g.eCastGen] {
-		return ActionResult{}
-	}
-	g.eExploded[g.eCastGen] = true
-	return g.explodeELocked(ctx, ctx.TargetX, ctx.TargetY)
-}
-
-func (g *GrootBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if ctx.Killed {
-		g.castEpoch++
-		g.drainActive = false
-		g.regrowthTicks = 0
-		return ActionResult{
-			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: grootSkillR, CooldownMS: 8000}},
+func (g *GrootBehavior) syncHPLocked(ctx *ActorContext) int32 {
+	maxHP := grootMaxHP()
+	if ctx != nil {
+		if ctx.MaxHP > 0 {
+			maxHP = ctx.MaxHP
+		}
+		if ctx.HP > 0 {
+			g.estHP = ctx.HP
+		}
+		for _, a := range ctx.Actors {
+			if a.ID == ctx.ActorID && a.MaxHP > 0 {
+				maxHP = a.MaxHP
+				if a.HP > 0 {
+					g.estHP = a.HP
+				}
+				break
+			}
 		}
 	}
+	return maxHP
+}
 
-	if damage <= 0 {
-		return ActionResult{}
-	}
-	g.estHP -= damage
-	if g.estHP < 0 {
-		g.estHP = 0
-	}
-
-	now := time.Now().UnixMilli()
-	maxHP := grootMaxHP()
-	if float64(g.estHP) >= float64(maxHP)*0.80 || now < g.passiveReadyAt {
-		return ActionResult{}
-	}
-
-	g.passiveReadyAt = now + 10000
-	g.regrowthTicks = 3
+func (g *GrootBehavior) triggerPassiveLocked(ctx *ActorContext, now int64, maxHP int32) ActionResult {
+	g.passiveReadyAt = now + 8000
+	g.regrowthTicks = 5
 	g.regrowthNextMS = now + 1000
 	healImmediate := int32(math.Round(float64(maxHP) * 0.05))
 	g.estHP += healImmediate
@@ -387,11 +382,44 @@ func (g *GrootBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damag
 			DestY:    ctx.PosY,
 		}},
 		Buffs: []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: grootBuffRegrowth, InstID: grootBuffRegrowth, Stacks: 1, DurationMS: 3000},
+			{TargetID: ctx.ActorID, TemplateID: grootBuffRegrowth, InstID: grootBuffRegrowth, Stacks: 1, DurationMS: 5000},
 			{TargetID: ctx.ActorID, TemplateID: grootBuffPassiveFX, InstID: grootBuffPassiveFX, Stacks: 1, DurationMS: 800},
-			{TargetID: ctx.ActorID, TemplateID: grootBuffPassiveDef, InstID: grootBuffPassiveDef, Stacks: 1, DurationMS: 3000},
+			{TargetID: ctx.ActorID, TemplateID: grootBuffPassiveDef, InstID: grootBuffPassiveDef, Stacks: 1, DurationMS: 5000},
 		},
 	}
+}
+
+func (g *GrootBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if ctx.Killed {
+		wasDrain := g.drainActive
+		g.castEpoch++
+		g.drainActive = false
+		g.regrowthTicks = 0
+		if wasDrain {
+			return ActionResult{
+				Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: grootSkillR, CooldownMS: 8000}},
+			}
+		}
+		return ActionResult{}
+	}
+
+	if damage <= 0 {
+		return ActionResult{}
+	}
+	g.estHP -= damage
+	if g.estHP < 0 {
+		g.estHP = 0
+	}
+
+	now := time.Now().UnixMilli()
+	maxHP := g.syncHPLocked(ctx)
+	if g.estHP >= maxHP || now < g.passiveReadyAt {
+		return ActionResult{}
+	}
+	return g.triggerPassiveLocked(ctx, now, maxHP)
 }
 
 func (g *GrootBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
@@ -399,17 +427,24 @@ func (g *GrootBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	defer g.mu.Unlock()
 
 	var res ActionResult
+	maxHP := g.syncHPLocked(ctx)
 
-	// 1. Passive regrowth ticks (2% MaxHP every 1s x 3)
+	// 1. Passive regrowth ticks (2% MaxHP every 1s x 5) & auto-proc every 8s when not full HP
 	if g.regrowthTicks > 0 && nowMS >= g.regrowthNextMS {
 		g.regrowthTicks--
 		g.regrowthNextMS += 1000
 		res.HealSelfMaxPct += 0.02
-		maxHP := grootMaxHP()
 		g.estHP += int32(math.Round(float64(maxHP) * 0.02))
 		if g.estHP > maxHP {
 			g.estHP = maxHP
 		}
+	}
+	if g.estHP > 0 && g.estHP < maxHP && g.passiveReadyAt > 0 && nowMS >= g.passiveReadyAt {
+		pRes := g.triggerPassiveLocked(ctx, nowMS, maxHP)
+		res.CleanseCC = res.CleanseCC || pRes.CleanseCC
+		res.HealSelfMaxPct += pRes.HealSelfMaxPct
+		res.Skills = append(res.Skills, pRes.Skills...)
+		res.Buffs = append(res.Buffs, pRes.Buffs...)
 	}
 
 	// 2. R drain ticks (every 500ms up to 10 ticks over 5000ms)
@@ -427,25 +462,26 @@ func (g *GrootBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 			DestY:    ctx.PosY,
 		})
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:      "circle",
-			Template:   grootSkillRDrain,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      ctx.PosX,
-			DestY:      ctx.PosY,
-			Radius:     192,
-			School:     "energy",
-			DamageMult: 0.42,
-			OnHitBuffs: []uint32{grootBuffStealDef, grootBuffStealAtk},
+			Shape:                    "circle",
+			Template:                 grootSkillRDrain,
+			StartX:                   ctx.PosX,
+			StartY:                   ctx.PosY,
+			DestX:                    ctx.PosX,
+			DestY:                    ctx.PosY,
+			Radius:                   192,
+			School:                   "energy",
+			DamageMult:               0.42,
+			HealPowerMult:            0.26,
+			RequireHPLossForCallback: true,
+			OnHitBuffs:               []uint32{grootBuffStealDef, grootBuffStealAtk},
 			OnAreaHit: func(hitCount int) ActionResult {
 				if hitCount <= 0 {
 					return ActionResult{}
 				}
 				return ActionResult{
-					HealSelfMaxPct: 0.013 * float64(hitCount), // ~0.26 * EnergyAtk (60 HP) per hit
 					Buffs: []BuffEvent{
-						{TargetID: actorID, TemplateID: grootBuffBorrowDef, InstID: grootBuffBorrowDef, Stacks: 1, DurationMS: 2000},
-						{TargetID: actorID, TemplateID: grootBuffBorrowAtk, InstID: grootBuffBorrowAtk, Stacks: 1, DurationMS: 2000},
+						{TargetID: actorID, TemplateID: grootBuffBorrowDef, InstID: grootBuffBorrowDef, Stacks: 0, DurationMS: 2000},
+						{TargetID: actorID, TemplateID: grootBuffBorrowAtk, InstID: grootBuffBorrowAtk, Stacks: 0, DurationMS: 2000},
 					},
 				}
 			},

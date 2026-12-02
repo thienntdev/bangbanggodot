@@ -534,7 +534,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 
 	// --- AI02 ---
 	case 10000002: // Groot
-		if c.dist <= 192 && !botHasBuff(c.bot, 302401, c.nowMS) {
+		if c.dist <= 192 && !botHasBuff(c.bot, 416401, c.nowMS) {
 			if a, ok := c.trySelf(10, false); ok {
 				return a, true
 			}
