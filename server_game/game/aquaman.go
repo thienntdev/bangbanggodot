@@ -53,7 +53,6 @@ var aquamanChargeBuffs = []uint32{
 	aquaBuffCharge2,
 	aquaBuffCharge3,
 	aquaBuffCharge4,
-	aquaBuffCharge5,
 }
 
 // AquamanBehavior implements Aquaman (10000110) combat logic matching BangBang_Offline/server/aquaman_actions.py.
@@ -339,16 +338,12 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 
 		var res ActionResult
 		for _, bid := range aquamanChargeBuffs {
-			dur := uint32(3000)
-			if bid == aquaBuffCharge5 {
-				dur = 750 // 385316 only locks Space for the first 750ms (XML PersistTime = 750)
-			}
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID:   ctx.ActorID,
 				TemplateID: bid,
 				InstID:     bid,
 				Stacks:     1,
-				DurationMS: dur,
+				DurationMS: 3000,
 			})
 		}
 		res.Buffs = append(res.Buffs, BuffEvent{
@@ -544,7 +539,6 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 			a.rNextCastMS = tNow + 500
 			cb.Buffs = []BuffEvent{
 				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Stacks: 1, DurationMS: 3000},
-				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Stacks: 1, DurationMS: 500},
 			}
 			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR2, CooldownMS: 500}}
 			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR2, CooldownMS: 500}}
@@ -555,7 +549,6 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 			cb.Buffs = []BuffEvent{
 				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
 				{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Stacks: 1, DurationMS: 3000},
-				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Stacks: 1, DurationMS: 500},
 			}
 			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR3, CooldownMS: 500}}
 			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR3, CooldownMS: 500}}
