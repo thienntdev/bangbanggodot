@@ -272,9 +272,12 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 				CritMultiplier: ev.CritMultiplier,
 				Piercing:       ev.Piercing,
 				ThroughWalls:   ev.ThroughWalls,
+				SkipStructures: ev.SkipStructures,
 				HitsWall:       hitStatic,
 				TargetID:       ev.TargetID,
 				Lifesteal:      ls,
+				LowHPThreshold: ev.LowHPThreshold,
+				LowHPBonusMult: ev.LowHPBonusMult,
 				Budget:         ev.Budget,
 			})
 		}
@@ -394,7 +397,30 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 			}
 		}
 		for _, cp := range res.CooldownPcts {
-			if cd, ok := room.Battle.ScaleSlotCooldown(charID, cp.SlotNo, cp.SkillID, cp.Factor, nowMS); ok {
+			var (
+				cd game.CooldownEvent
+				ok bool
+			)
+			if cp.TotalReducePct > 0 {
+				var baseCD uint32
+				if st, hasST := game.GetSkillTemplate(cp.SkillID); hasST && st.CoolTime > 0 {
+					baseCD = st.CoolTime
+				}
+				if baseCD > 0 {
+					cdrPct, _, _ := room.Battle.GetBuildCombatMods(charID)
+					effTotal := float64(baseCD) * (1.0 - cdrPct)
+					if effTotal < 500 {
+						effTotal = 500
+					}
+					reduceMS := uint32(math.Round(effTotal * cp.TotalReducePct))
+					cd, ok = room.Battle.ReduceSlotCooldown(charID, cp.SlotNo, cp.SkillID, reduceMS, nowMS)
+				}
+			} else if cp.ReduceMS > 0 {
+				cd, ok = room.Battle.ReduceSlotCooldown(charID, cp.SlotNo, cp.SkillID, cp.ReduceMS, nowMS)
+			} else {
+				cd, ok = room.Battle.ScaleSlotCooldown(charID, cp.SlotNo, cp.SkillID, cp.Factor, nowMS)
+			}
+			if ok {
 				cdFrame := protocol.EncodeNotifySkillCooldown(charID, game.TranslateSkinSkill(extID, cd.SkillID), cd.SlotNo, uint64(nowMS+int64(cd.CooldownMS)))
 				c.broadcast.SendToAll(room.Members, 0, cdFrame)
 			}
@@ -437,6 +463,11 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 			}
 		}
 	}
+	// Process SkillStops (msg 1583) BEFORE res.Skills so canceling previous looping clip never cuts the new skill visual.
+	for _, ss := range res.SkillStops {
+		visSkill := game.TranslateSkinSkill(extID, ss.SkillID)
+		c.broadcast.SendToAll(room.Members, 0, protocol.EncodeNotifySkillStop(ss.CasterID, visSkill))
+	}
 	for _, sk := range res.Skills {
 		visSkill := game.TranslateSkinSkill(extID, sk.Template)
 		skillFrame := protocol.EncodeSyncSceneSkill(charID, sk.TargetID, visSkill, sk.StartX, sk.StartY, sk.DestX, sk.DestY, sk.Ready)
@@ -453,6 +484,40 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 		}
 		moveFrame := protocol.EncodeSyncSceneMove(mvTarget, mv.DestX, mv.DestY, mv.Speed, 0, mv.MoveType)
 		c.broadcast.SendToAll(room.Members, 0, moveFrame)
+	}
+	for _, w := range res.AbsorbWaves {
+		if room.Battle != nil && w.DurationMS > 0 {
+			room.Battle.AddAbsorbWave(game.AbsorbWave{
+				OwnerID:     charID,
+				Camp:        w.Camp,
+				StartX:      float64(w.StartX),
+				StartY:      float64(w.StartY),
+				DestX:       float64(w.DestX),
+				DestY:       float64(w.DestY),
+				StartAt:     nowMS,
+				EndAt:       nowMS + w.DurationMS,
+				Radius:      w.Radius,
+				RequireBuff: w.RequireBuff,
+			})
+		}
+	}
+	for _, d := range res.DashImpacts {
+		if room.Battle != nil && d.DurationMS > 0 {
+			room.Battle.AddDashImpact(game.DashImpact{
+				OwnerID:     charID,
+				Camp:        d.Camp,
+				StartX:      float64(d.StartX),
+				StartY:      float64(d.StartY),
+				DestX:       float64(d.DestX),
+				DestY:       float64(d.DestY),
+				StartAt:     nowMS,
+				LastAt:      nowMS,
+				EndAt:       nowMS + d.DurationMS,
+				Radius:      d.Radius,
+				RequireBuff: d.RequireBuff,
+				OnImpact:    d.OnImpact,
+			})
+		}
 	}
 	for _, bf := range res.Buffs {
 		if bf.Remove {
@@ -508,11 +573,6 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 				c.broadcast.SendToAll(r.Members, 0, expFrame)
 			})
 		}
-	}
-	// Process SkillStops (msg 1583: cancel held skill visual effects)
-	for _, ss := range res.SkillStops {
-		visSkill := game.TranslateSkinSkill(extID, ss.SkillID)
-		c.broadcast.SendToAll(room.Members, 0, protocol.EncodeNotifySkillStop(ss.CasterID, visSkill))
 	}
 	// Process MPGain from ActionResult (e.g. Lu Bu passive regen, hit MP recovery)
 	if res.MPGain > 0 && room.Battle != nil {
@@ -1092,10 +1152,11 @@ func (c *WSConn) processTick(room *game.Room) {
 			Camp:    c.roomMgr.GetMemberCamp(room.ID, mid),
 			PosX:    mx,
 			PosY:    my,
-			Config:  game.GetTankConfig(tankID),
-			Walls:   bs.MoveWalls,
-			Bounds:  bs.MapBounds,
-			Actors:  tickActors,
+			Config:     game.GetTankConfig(tankID),
+			Walls:      bs.MoveWalls,
+			Bounds:     bs.MapBounds,
+			Controlled: bs.HasHardControl(mid, nowMS),
+			Actors:     tickActors,
 		}
 		if _, ex, ey, ok := ctx.NearestEnemy(mx, my, 0); ok {
 			ctx.TargetX = ex
@@ -1407,6 +1468,7 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			Config:  game.GetTankConfig(tankID),
 			Walls:   bs.MoveWalls,
 			Bounds:  bs.MapBounds,
+			MaxHP:   bs.GetMemberMaxHP(td.TargetID),
 			Rescued: td.Rescued,
 			Killed:  td.Killed,
 			Actors:  hookActors,
@@ -1431,16 +1493,29 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			PosY:    ay,
 			TargetX: bh.TargetX,
 			TargetY: bh.TargetY,
-			Config:  game.GetTankConfig(tankID),
-			Walls:   bs.MoveWalls,
-			Bounds:  bs.MapBounds,
-			Actors:  hookActors,
+			Config:        game.GetTankConfig(tankID),
+			Walls:         bs.MoveWalls,
+			Bounds:        bs.MapBounds,
+			ShieldBlocked: bh.ShieldBlocked,
+			Actors:        hookActors,
 		}
 		bs.BehaviorMu.Lock()
 		res := beh.OnBulletHit(ctx, bh.Template, bh.TargetID)
 		bs.BehaviorMu.Unlock()
 		if res.HasEffects() {
 			c.dispatchActionResult(room, bh.AttackerID, tankID, 0, res)
+		}
+	}
+	for _, di := range result.DashImpactHits {
+		if di.Run == nil {
+			continue
+		}
+		tankID := c.roomMgr.GetMemberTank(room.ID, di.OwnerID)
+		bs.BehaviorMu.Lock()
+		res := di.Run(di.ImpactX, di.ImpactY, di.StopX, di.StopY)
+		bs.BehaviorMu.Unlock()
+		if res.HasEffects() {
+			c.dispatchActionResult(room, di.OwnerID, tankID, 0, res)
 		}
 	}
 

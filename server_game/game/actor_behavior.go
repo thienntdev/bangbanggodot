@@ -26,8 +26,11 @@ type FireEvent struct {
 	CritMultiplier float64       // custom crit multiplier (0 = use default 2.0)
 	Piercing       bool          // true = bullet passes through enemies (hits all, not just first)
 	ThroughWalls   bool          // true = bullet ignores static map walls
+	SkipStructures bool          // true = bullet does not damage structures/turrets/bases
 	TargetID       uint32        // non-zero = homing missile tracking this target ID
 	Lifesteal      float64       // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
+	LowHPThreshold float64       // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
+	LowHPBonusMult float64
 	Budget         *VolleyBudget // optional shared per-target raw damage cap across a volley
 }
 
@@ -44,9 +47,12 @@ type AreaHitEvent struct {
 	AngleDeg           float64 // cone full angle in degrees (e.g. 180)
 	School             string  // "physical" or "energy"
 	TargetID           uint32  // non-zero = hit only this specific target ID (e.g. Deadpool E2)
+	ExcludeTargetID    uint32  // non-zero = skip this target ID (e.g. splash around primary bullet target)
 	TargetMissingPct   float64 // if > 0, raw damage = target missing HP * TargetMissingPct
 	DamageMult         float64
 	NoDamage           bool     // true = utility/CC/mark only; deals 0 damage instead of defaulting to 1.0
+	SkipStructures     bool     // true = do not damage structures/turrets/bases (e.g. Aquaman Space 385301)
+	StructureDmgMult   float64  // if > 0, multiply damage against structures/turrets/bases by this factor (e.g. 0.5)
 	Basic              bool     // true = eligible for crit
 	ForceCrit          bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
 	Lifesteal          float64  // fraction of damage healed to caster (e.g. 0.25)
@@ -57,13 +63,17 @@ type AreaHitEvent struct {
 	LowHPThreshold     float64  // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
 	LowHPBonusMult     float64
 	ExecuteMaxHPPct    float64  // if > 0 and target.HP <= target.MaxHP*ExecuteMaxHPPct, bypass shield/armor & execute target
-	PushTargets        bool     // if true, non-CC-immune hit enemies are pushed/pulled to PushDest
+	ExecuteTargetID    uint32   // optional: if non-zero, only this targetID can be executed by ExecuteMaxHPPct
+	PushTargets        bool     // if true, non-CC-immune hit enemies are pushed/pulled to PushDest (or by PushDist along Start->Dest)
 	PushDestX          int16
 	PushDestY          int16
+	PushDist           int16    // if > 0, push each target PushDist px from its own pos along Start->Dest
+	PushMaxDist        int16    // if > 0, pull/push each target toward PushDest by at most PushMaxDist px
 	PushSpeed          int16
 	PushMoveType       uint8
 	WallSlamMissingPct float64                         // if > 0 and PushTargets is clipped by a wall, deals this fraction of target's missing HP
 	WallSlamBuff       uint32                          // optional buff applied when target slams into a wall (e.g. stun)
+	WallSlamDelayed    bool                            // if true, wall slam damage+buff trigger after target slides to wall (Python saitama_wall)
 	OnAreaHit          func(hitCount int) ActionResult // optional callback invoked with number of hit players
 	ConditionalBuffs   []BuffEvent                     // buffs applied per hit target (supports RequireBuff)
 	HitSet             map[uint32]bool                 // optional shared per-cast hit deduplication across segments
@@ -144,17 +154,45 @@ type ShieldEvent struct {
 	MaxHPPct float64
 }
 
-// CooldownPctEvent scales a slot's remaining cooldown by Factor (e.g. 0.75 = -25% remaining CD).
+// CooldownPctEvent scales a slot's remaining cooldown by Factor (e.g. 0.75 = -25% remaining CD),
+// subtracts flat ReduceMS milliseconds when ReduceMS > 0, or subtracts TotalReducePct of the effective total cooldown.
 type CooldownPctEvent struct {
-	SlotNo  uint8
-	SkillID uint32
-	Factor  float64
+	SlotNo         uint8
+	SkillID        uint32
+	Factor         float64
+	ReduceMS       uint32
+	TotalReducePct float64
 }
 
 // SkillStopEvent cancels a held skill visual effect on the client (msg 1583).
 type SkillStopEvent struct {
 	CasterID uint32
 	SkillID  uint32
+}
+
+// AbsorbWaveEvent registers a moving projectile-absorbing wave on BattleState (e.g. Aquaman E 385201).
+type AbsorbWaveEvent struct {
+	Camp        uint8
+	StartX      int16
+	StartY      int16
+	DestX       int16
+	DestY       int16
+	Radius      float64
+	DurationMS  int64
+	RequireBuff uint32 // optional buff ID that must remain active on caster (e.g. 385202)
+}
+
+// DashImpactEvent registers a real-time dash collision check on BattleState (e.g. Saitama E 377201).
+type DashImpactEvent struct {
+	Camp        uint8
+	StartX      int16
+	StartY      int16
+	DestX       int16
+	DestY       int16
+	Radius      float64
+	DurationMS  int64
+	RequireBuff uint32
+	OnImpact    func(impactX, impactY, stopX, stopY int16) ActionResult
 }
 
 // DelayedAction schedules a follow-up ActionResult after DelayMS milliseconds (e.g., windup -> hit).
@@ -187,6 +225,8 @@ type ActionResult struct {
 	HealSelfMissingPct float64            // heals caster by fraction of missing HP (e.g. 0.05 = 5%)
 	CleanseCC          bool               // removes harmful CC debuffs from caster
 	SkillStops         []SkillStopEvent   // cancel held skill visual effects (msg 1583)
+	AbsorbWaves        []AbsorbWaveEvent  // moving projectile-absorbing waves (e.g. Aquaman E)
+	DashImpacts        []DashImpactEvent  // real-time dash collision checks (e.g. Saitama E)
 }
 
 // HasEffects returns true if the ActionResult contains any combat, visual, state, or delayed effect.
@@ -200,6 +240,8 @@ func (r ActionResult) HasEffects() bool {
 		len(r.SlotSwaps) > 0 ||
 		len(r.Objects) > 0 ||
 		len(r.Delayed) > 0 ||
+		len(r.AbsorbWaves) > 0 ||
+		len(r.DashImpacts) > 0 ||
 		r.ImmuneMS > 0 ||
 		r.DamageReduceMS > 0 ||
 		r.ClearDamageReduce ||
@@ -233,12 +275,15 @@ type ActorContext struct {
 	PosY    int16
 	TargetX int16
 	TargetY int16
-	Config  *TankConfig
-	Walls   []WallRect
-	Bounds  ArenaBounds
-	Rescued bool               // true if lethal damage was just prevented by BuffEffectRescue (58)
-	Killed  bool               // true if this hit reduced target HP to 0 without rescue
-	Actors  []ActorPosSnapshot // optional snapshot of arena actors for turret/aura queries
+	Config     *TankConfig
+	Walls      []WallRect
+	Bounds     ArenaBounds
+	MaxHP         int32              // optional live MaxHP (for %MaxHP passive triggers)
+	ShieldBlocked bool               // true if OnBulletHit dealt 0 HP loss (100% absorbed by shield)
+	Rescued       bool               // true if lethal damage was just prevented by BuffEffectRescue (58)
+	Killed     bool               // true if this hit reduced target HP to 0 without rescue
+	Controlled bool               // true if actor currently has Stun (30), BanSkills (35), or BanActions (66)
+	Actors     []ActorPosSnapshot // optional snapshot of arena actors for turret/aura queries
 }
 
 // NearestEnemy returns the closest living enemy actor within maxRange (<=0 means unlimited) from (fromX, fromY).
@@ -291,6 +336,12 @@ type ActorBehavior interface {
 	OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult
 	OnKill(ctx *ActorContext, victimID uint32) ActionResult
 	OnTick(ctx *ActorContext, nowMs int64) ActionResult
+}
+
+// AimUpdatable is an optional interface for behaviors whose active channel
+// can be re-aimed mid-cast (e.g., Zhao Yun R 342401).
+type AimUpdatable interface {
+	UpdateChannelAim(destX, destY int16) bool
 }
 
 // BehaviorFactory creates a fresh per-match instance of an ActorBehavior.

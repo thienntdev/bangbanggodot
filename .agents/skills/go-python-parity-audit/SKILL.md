@@ -11,11 +11,16 @@ description: >-
 Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **Python (`BangBang_Offline/server/`)** và **Go (`server_game/`)** (bao gồm cả dữ liệu hiển thị/gói tin với **Client `client_godot/`** và **`server/public/godot/a/`**).
 
 > [!IMPORTANT]
-> **Nguyên tắc Audit Chuẩn ("Logic giống Python — Chỉ số giống XML") & Trung Thực:**
-> - **Nguồn chuẩn đối chiếu:** **Logic/cơ chế** đối chiếu theo **Python (`*_actions.py`)**; **chỉ số/hệ số/thời lượng/phạm vi** đối chiếu theo **XML (`BangBang_Offline/data/xmlpack/*.xml` / `bangbang.sqlite3`)**. Khi Python, XML và mô tả chiêu (`szDesc`/`szDesc2`/`szBuffDesc`) khác nhau, phải tách rõ 3 cột (**Python** | **XML & Mô tả** | **Go**) để xử lý chính xác.
-> - **Chỉ kết luận dựa trên code & file manifest thực tế đã đọc**, tuyệt đối không suy đoán từ tên biến hay unit test rời.
-> - **Mọi `BuffID`, `SkillID`, `ObjectID` dạng số** khi ghi chú hoặc lập bảng đối chiếu phải mở ngoặc đơn `(...)` giải thích ý nghĩa ngay đằng sau (ví dụ: `331212 (Xuất huyết E2 Quan Vũ)`).
-> - Nếu Go đang dùng cơ chế xấp xỉ (như cửa sổ thời gian thay cho kiểm tra trực tiếp, thiếu xoay tia `514`, hay chỉ test ở tầng `game` chưa qua `handler`), **bắt buộc đánh dấu là `Lệch / Xấp xỉ`** thay vì `Khớp`.
+> **Nguyên tắc & Luật Bắt Buộc Khi Audit:**
+> 0. **Phạm vi Project (`BangBang_Offline` chỉ để tham khảo):** Server Python (`BangBang_Offline/`) **không thuộc runtime project của người dùng**, chỉ dùng làm tài liệu tham khảo logic/XML. **Tuyệt đối không sửa `BangBang_Offline/`** và không sửa `client_godot/` chỉ để tương thích riêng cho server Python; mọi bản sửa chỉ áp dụng cho project chính (`server_game/`, `client_godot/`, `tank_notes/`).
+> 1. **Logic giống Python — Chỉ số giống XML:** Luôn đối chiếu đủ **3 nguồn** (**Python `*_actions.py`** | **XML `SkillTemplate`/`EffectTemplate`/`BuffTemplate` + mô tả `garage.json`** | **Go `server_game`**). Phải đọc kỹ **từng dòng** Python (`cast`, `_event`, `on_damage`, `damage`, `interrupt`, `on_control`, `blocked`, `handle`, `_cooldown`) — không bỏ sót nhánh nào.
+> 2. **Ghi FULL TEXT mô tả chiêu:** Khi lập bảng hoặc báo cáo cho người dùng, **bắt buộc trích dẫn đầy đủ nguyên văn** mô tả từ `server/public/godot/a/l/garage.json` (`skills[id]`) và `SkillTemplate_table.xml` (`szDesc`), tuyệt đối không tóm tắt hay cắt bớt.
+> 3. **Soi kỹ cả Visual, Timing & Lifecycle:** Ngoài sát thương/phạm vi/CD, phải kiểm tra **thứ tự & thời điểm phát `SkillEvent` vs `SkillStops (1583)`**, cặp `Ready: 1 -> 0 -> 1583`, `HasCount/Count/NextChargeMS`, `mu sync.Mutex`, `epoch` guard trong `DelayedAction`, và xử lý ngắt (`interrupt` / CC / chết).
+> 4. **Mọi `BuffID`, `SkillID`, `ObjectID` dạng số** khi ghi chú hoặc lập bảng phải mở ngoặc đơn `(...)` giải thích ý nghĩa ngay đằng sau (ví dụ: `331212 (Xuất huyết E2 Quan Vũ)`).
+> 5. **Trung thực & Parity Score:** Nếu Go đang xấp xỉ (cửa sổ thời gian, thiếu xoay tia `514`, thiếu `1583` giữa các nhịp, hay chưa test tầng `handler`), **bắt buộc đánh dấu `Lệch / Xấp xỉ`** và chấm **Parity Score (`%`)** rõ ràng.
+> 6. **Tự sửa khi Mô tả + Python đồng nhất; chỉ Review phần mâu thuẫn:** Nếu **tài liệu mô tả chiêu (`garage.json` / `SkillTemplate_table.xml`) và code Python (`*_actions.py`) giống nhau**, thì **tự động sửa luôn phần giống đó trong Go (`server_game`)** (và đồng bộ `tank_notes/`) ngay khi audit mà không cần chờ hỏi. **Chỉ dừng để người dùng review chốt phương án** cho các phần mà giữa XML/mô tả và Python **mâu thuẫn / lệch nhau nhiều** (hoặc cả hai đều chưa cài).
+> 7. **Ưu tiên tài liệu mô tả chiêu cho các ràng buộc/lưu ý đặc biệt:** Các quy định phụ, giới hạn hoặc điều kiện đặc biệt ghi trong mô tả chiêu (`garage.json` / `szDesc` — thường nằm ở phần lưu ý/chữ đỏ như *không gây sát thương lên công trình*, *giảm X% sát thương lên công trình*, *không kích hoạt tán xạ/liên xạ*, *bị khống chế sẽ ngắt*, *không xuyên tường*...) thì **ưu tiên làm theo tài liệu mô tả chiêu** ngay cả khi Python thiếu hoặc bỏ sót.
+> 8. **Không được để logic Go khác cả Python lẫn XML / Tài liệu chiêu:** Tuyệt đối không tự ý chế logic riêng hoặc giữ bản xấp xỉ sai lệch khi có thể làm chuẩn theo Python và XML/`garage.json`; mọi sai khác so với Python hoặc tài liệu chiêu đều phải được sửa chuẩn (hoặc báo rõ để người dùng chốt nếu hai nguồn mâu thuẫn).
 
 ---
 
@@ -35,7 +40,7 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
 
 1. **Dữ liệu, Hệ sát thương, Mô tả chiêu & Chỉ số cấu hình:**
    - **Hệ sát thương:** Xác định đúng `physical` (`Attack` / `Pierce` / `Armor`) hay `energy` (`EnergyAtk` / `EnergyPen` / `EnergyDef`) hay `true` (chuẩn) cho đòn đánh thường và từng chiêu.
-   - **Kiểm tra Mô tả Chiêu & Buff (`szDesc`, `szDesc2`, `szBuffDesc`):** Đối chiếu trực tiếp mô tả tiếng Việt/gốc trong `SkillTemplate_table.xml`, `BuffTemplate_table.xml` và `BangBang_Offline/data/bangbang.sqlite3` (`client_SkillTemplate_table`, `client_BuffTemplate_table`) cùng với `*_actions.py`. Khi `*_actions.py` + `szDesc` khác với `EffectTemplate` cũ còn sót lại (ví dụ các skill đã rework/rebalance như Space Triệu Vân `342301`), phải **ghi rõ sự khác biệt giữa 3 nguồn (Python / Mô tả skill / EffectTemplate)** để không port nhầm dữ liệu cũ.
+   - **Kiểm tra Mô tả Chiêu & Buff (`szDesc`, `szDesc2`, `szBuffDesc`, `garage.json`):** Đối chiếu trực tiếp mô tả tiếng Việt/gốc trong `SkillTemplate_table.xml`, `BuffTemplate_table.xml`, `server/public/godot/a/l/garage.json` (`skills[id]` mà client hiển thị) và `BangBang_Offline/data/bangbang.sqlite3` cùng với `*_actions.py`. Khi `*_actions.py` + `szDesc` khác với `EffectTemplate` / `garage.json` (ví dụ Space Triệu Vân `342301`), phải **ghi rõ sự khác biệt giữa các nguồn và trích dẫn FULL TEXT mô tả chiêu** (tuyệt đối không tóm tắt hay cắt bớt).
    - **Chỉ số cấu hình:** Đối chiếu XML gốc (`TankTemplate` / `TankUpTemplate` / `SkillTemplate` / `BuffTemplate`) với `tank_stats.go`, `tank_skills.go`, `skill_effect_data.go`, `buff_data.go` (HP, Công VL/NL, Giáp VL/NL, Xuyên VL/NL, Tốc chạy, Tốc bắn, Tầm bắn, MP, `CoolTime`, `MpCost`, `FlyRange`, `AddVal`, `EffectType`, `TypeParam`, `PersistTime`).
    - **Từng chiêu + Bị động chính + Bị động ẩn theo chiêu:** Công thức sát thương, ngưỡng HP (`LowHPThreshold` / `LowHPBonusMult`), kết liễu xuyên khiên (`ExecuteMaxHPPct` + kiểm tra miễn dịch kết liễu / `death_floor`), budget mỗi mục tiêu (`VolleyBudget`), hit deduplication (`HitSet`), hồi máu (`HealSelfMaxPct` / `HealSelfMissingPct`), khiên (`Refresh` vs `Stack`), chí mạng.
 2. **Điều kiện thi triển, Tài nguyên & Thứ tự Thực thi ở `handler_battle.go`:**
@@ -60,28 +65,39 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
    - Wire format S→C / C→S (`1550`, `1556`, `1558`, `1559`, `1560`, `1564`, `1572`, `1579`, `1583`, `1585`, `1595`, `514`, `1510`) và JSON HTTP (`*.php`).
    - `ObjectEvent.ObjectKind`: kiểm tra `4` (`SceneItem`) vs `5` (`AINpc`) khớp `ResolveObjectKind` / `e/index.json` / `l/ainpc.json` (không bị đảo bit `(4<<26)` vs `(5<<26)`).
    - **Kiểm tra Manifest Client:** Mọi `SkillID` trong `SkillEvent` / `FireEvent` / `ObjectEvent` có thực sự tồn tại trong `server/public/godot/a/e/index.json` không? Đã gửi đủ cặp `Ready: 1` → `Ready: 0` → `1583` chưa?
-6. **Skin & Bot AI:**
+6. **Assets, Âm thanh, Skin & Bot AI:**
+   - **Kiểm kê Assets chi tiết theo từng chiêu:** Quét toàn bộ asset liên quan trong `server/public/godot/a/` (`e/bullet/`, `e/blow/`, `e/use/`, `e/buff/`, `e/item/`, `e/remove/`, `e/face/`, `l/t/`, `l/it/`, `s/f/`) và `a/e/index.json` (`skills`, `exhibits`, `buffs`, `items`, `show`, `shake`), ghi rõ cho từng chiêu: **asset nào được dùng, phát lúc nào (bắt đầu/tụ lực/bay/trúng/đáp/hết hạn), hiển thị trên ai (bản thân hay kẻ địch), và trạng thái đã dùng trong Go**.
    - Kiểm tra `skin_catalog.go` (`skinItemToExternal`, `skinEffectMaps`, `TranslateSkinNPC`, `TranslateSkinObject`), `a/index.json` (`externals`), `rejoinBattle`, bot/turret fires, và `garagex.json`.
    - Kiểm tra `bot_tank_kits.go` xem Bot AI dùng đúng bộ chiêu chưa.
 
 ---
 
-### Bước 3: Lập bảng chênh lệch (Gap Report)
+### Bước 3: Lập bảng chênh lệch (Gap Report), Thông tin chung, Assets & Parity Score
 
-Trình bày rõ ràng theo bảng:
+Khi xuất báo cáo hoặc ghi vào `tank_notes/<tank_id>_<slug>/` (`python_logic.md` / `go_implementation.md`), phải có đủ:
+1. **Thông tin chung & Chỉ số cấu hình:** `TankID`, Tên/Vai trò, Hệ sát thương (`physical`/`energy`), Hệ tài nguyên/MP, Bảng chỉ số gốc, Bảng mã `SkillID`/`BuffID`/`SceneItemID` (có giải thích trong ngoặc đơn), và Danh sách Skin.
+2. **Bảng đối chiếu 3 nguồn** (cột **XML & Mô tả** và phần báo cáo cho người dùng **bắt buộc ghi FULL TEXT mô tả chiêu** từ `garage.json` / `SkillTemplate_table.xml`, không rút gọn):
 
-| Hạng mục | Logic Python (`BangBang_Offline`) | Logic Go (`server_game`) | Mức độ lệch | Hướng xử lý |
-| :--- | :--- | :--- | :--- | :--- |
-| ... | ... | ... | Khớp / Xấp xỉ / Thiếu / Sai | ... |
+| Hạng mục | Logic Python (`BangBang_Offline`) | XML & Mô tả (`szDesc` / `garage.json` — FULL TEXT) | Logic Go (`server_game`) | Mức độ lệch | Hướng xử lý |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| ... | ... | ... | ... | Khớp / Xấp xỉ / Thiếu / Sai | ... |
 
-*(Nếu là audit một Tank, đồng bộ kết quả vào `tank_notes/<tank_id>_<slug>/go_implementation.md` theo skill `tank-porting-notes`.)*
+3. **Bảng kiểm kê Assets theo từng chiêu:** Liệt kê chi tiết từng chiêu (`Nội tại`, `Đánh thường`, `E`, `Space`, `R`): `Asset thực tế` | `Thời điểm phát` | `Hiển thị trên ai (bản thân / địch / điểm đáp)` | `Trạng thái trong Go`, kèm bảng Skin & Âm thanh (`s/f/*.mp3`).
+4. **Đánh giá tỷ lệ chuẩn logic (Parity Score):** Chấm điểm `%` theo từng hạng mục (chỉ số, đánh thường, nội tại, từng chiêu `E`/`Space`/`R`, giao thức/skin/assets) và tính **tổng % chuẩn logic** để lượng hóa mức độ khớp.
 
 ---
 
-### Bước 4: Triển khai sửa lỗi (nếu được yêu cầu)
+### Bước 4: Quy tắc Review trước khi Dev & Triển khai sửa lỗi
 
-- Sửa đúng phần chênh lệch ở `server_game` (ưu tiên tái sử dụng helper sẵn có như `ClipTankMotion`, `ClearTankLanding`, `ApplyBuff`, `HealMaxHPPct`, `HealMissingHPPct`, `Cleanse`, `NearestEnemy`, `ResolveObjectKind`).
-- Khi lỗi nằm ở tầng chung (`handler_battle.go`, `battle_aoe.go`, `battle_tick.go`, `buff_system.go`, `skin_catalog.go`), kiểm tra tác động lên các tank khác đang dùng chung cơ chế.
+- **Quy tắc Tự sửa vs Review trước khi Dev:**
+  - Nếu **tài liệu mô tả chiêu (`garage.json` / `szDesc`) + code Python (`*_actions.py`) giống nhau** ở hạng mục nào thì **tự sửa luôn hạng mục đó trong Go** (không cần dừng hỏi).
+  - Các **ràng buộc/lưu ý đặc biệt trong mô tả chiêu** (`garage.json` / `szDesc`, ví dụ: *không gây sát thương hoặc giảm X% sát thương lên công trình*, *không kích hoạt tán xạ/liên xạ*, *bị khống chế sẽ ngắt*...) thì **ưu tiên theo tài liệu mô tả chiêu** và tự sửa luôn trong Go.
+  - Các **ràng buộc/lưu ý đặc biệt trong mô tả chiêu** (`garage.json` / `szDesc`, ví dụ: *không gây sát thương hoặc giảm X% sát thương lên công trình*, *không kích hoạt tán xạ/liên xạ*, *bị khống chế sẽ ngắt*...) thì **ưu tiên theo tài liệu mô tả chiêu** và tự sửa luôn trong Go.
+  - Chỉ dừng tổng hợp bảng chênh lệch + Parity Score để người dùng review chốt phương án đối với những phần mà **XML/mô tả và Python mâu thuẫn / lệch nhau** (hoặc cùng thiếu).
+- **Khi triển khai sửa lỗi (tự sửa phần đồng nhất hoặc sau khi người dùng chốt phần mâu thuẫn):**
+  - Sửa đúng phần chênh lệch ở `server_game` (ưu tiên tái sử dụng helper sẵn có như `ClipTankMotion`, `ClearTankLanding`, `ApplyBuff`, `HealMaxHPPct`, `HealMissingHPPct`, `Cleanse`, `NearestEnemy`, `ResolveObjectKind`).
+  - Khi lỗi nằm ở tầng chung (`handler_battle.go`, `battle_aoe.go`, `battle_tick.go`, `buff_system.go`, `skin_catalog.go`), kiểm tra tác động lên các tank khác đang dùng chung cơ chế.
+  - Đồng bộ kết quả và Parity Score vào `tank_notes/<tank_id>_<slug>/go_implementation.md` (và `tank_notes/README.md`).
 
 ---
 

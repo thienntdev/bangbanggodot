@@ -61,6 +61,30 @@ func TestIronManPassiveShieldBreakAndReturn(t *testing.T) {
 	}
 }
 
+func TestIronManPassiveShieldBreakOnLethalHit(t *testing.T) {
+	ctx := newIronManTestCtx()
+	beh := NewTankBehavior(10000001).(*IronManBehavior)
+	beh.OnSpawn(ctx)
+	beh.OnUseSkill(ctx, 0, ironBasicNormal, 800, 500)
+
+	ctx.Killed = true
+	brk := beh.OnTakeDamage(ctx, 2002, 5000, false)
+	if len(brk.AreaHits) != 1 || brk.AreaHits[0].Radius != 300 || brk.AreaHits[0].DamageMult != 2.36 || brk.AreaHits[0].School != "physical" {
+		t.Fatalf("expected lethal shield break to trigger 300px 2.36x physical AOE, got %+v", brk.AreaHits)
+	}
+	for _, b := range brk.Buffs {
+		if b.TemplateID == ironBuffShieldWait {
+			t.Fatalf("expected dead Iron Man not to receive shield wait buff 363103, got %+v", brk.Buffs)
+		}
+	}
+	beh.mu.Lock()
+	retMS := beh.shieldReturnMS
+	beh.mu.Unlock()
+	if retMS != 0 {
+		t.Fatalf("expected shieldReturnMS == 0 when killed, got %d", retMS)
+	}
+}
+
 func TestIronManEAirstrikeAndRCombo(t *testing.T) {
 	ctx := newIronManTestCtx()
 	beh := NewTankBehavior(10000001).(*IronManBehavior)
@@ -79,17 +103,22 @@ func TestIronManEAirstrikeAndRCombo(t *testing.T) {
 		t.Fatalf("expected 6 airstrike ticks over 3000ms, got %d", len(area.Delayed))
 	}
 	hit0 := area.Delayed[0].Run()
-	if len(hit0.AreaHits) != 1 || hit0.AreaHits[0].Radius != 144 || hit0.AreaHits[0].DamageMult != 0.75 {
+	if len(hit0.AreaHits) != 1 || hit0.AreaHits[0].Radius != 144 || hit0.AreaHits[0].DamageMult != 0.75 || hit0.AreaHits[0].StructureDmgMult != 0.5 {
 		t.Fatalf("unexpected E tick hit: %+v", hit0.AreaHits)
 	}
 	if len(hit0.AreaHits[0].ConditionalBuffs) != 1 || hit0.AreaHits[0].ConditionalBuffs[0].RequireBuff != ironBuffRMark {
 		t.Fatalf("expected E conditional stun requiring R mark 363402")
 	}
 
-	// R skill -> 2.67x physical bullet + conditional stun requiring E mark 363206
+	// Out-of-range E (>600px) should be ignored
+	if oob := beh.OnUseSkill(ctx, 1, ironSkillE, 1500, 500); oob.HasEffects() {
+		t.Fatalf("expected E > 600px to be ignored, got %+v", oob)
+	}
+
+	// R skill -> 2.67x physical bullet (SkipStructures) + conditional stun requiring E mark 363206
 	rRes := beh.OnUseSkill(ctx, 10, ironSkillR, 800, 500)
 	rFire := rRes.Delayed[0].Run()
-	if len(rFire.Fires) != 1 || rFire.Fires[0].DamageMult != 2.67 || rFire.Fires[0].School != "physical" {
+	if len(rFire.Fires) != 1 || rFire.Fires[0].DamageMult != 2.67 || rFire.Fires[0].School != "physical" || !rFire.Fires[0].SkipStructures {
 		t.Fatalf("unexpected R fire: %+v", rFire.Fires)
 	}
 	rHit := beh.OnBulletHit(ctx, ironSkillR, 2002)
@@ -112,12 +141,20 @@ func TestIronManSpaceBeamChannelAndCancel(t *testing.T) {
 		t.Fatalf("expected Space to start channel and refresh shield, got %+v", ch)
 	}
 
-	// Tick at +200ms -> rect beam 600px, HalfWidth 24, 1.25x, 0.25 lifesteal
+	// Other skills blocked while channeling; UpdateChannelAim updates beam direction
+	if blk := beh.OnUseSkill(ctx, 0, ironBasicNormal, 800, 500); blk.HasEffects() {
+		t.Fatalf("expected basic attack blocked while channeling Space, got %+v", blk)
+	}
+	if !beh.UpdateChannelAim(500, 800) {
+		t.Fatalf("expected UpdateChannelAim to return true while channeling")
+	}
+
+	// Tick at +200ms -> rect beam 600px, HalfWidth 24, 1.25x, 0.25 lifesteal, SkipStructures=true, aimed down (500,800)
 	beh.mu.Lock()
 	t200 := beh.chanNextTick
 	beh.mu.Unlock()
 	beamTick := beh.OnTick(ctx, t200)
-	if len(beamTick.AreaHits) != 1 || beamTick.AreaHits[0].Shape != "rect" || beamTick.AreaHits[0].DamageMult != 1.25 || beamTick.AreaHits[0].Lifesteal != 0.25 {
+	if len(beamTick.AreaHits) != 1 || beamTick.AreaHits[0].Shape != "rect" || beamTick.AreaHits[0].DamageMult != 1.25 || beamTick.AreaHits[0].Lifesteal != 0.25 || !beamTick.AreaHits[0].SkipStructures || beamTick.AreaHits[0].DestY <= 500 {
 		t.Fatalf("unexpected Space beam tick: %+v", beamTick.AreaHits)
 	}
 

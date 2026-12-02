@@ -2,6 +2,7 @@ package game
 
 import (
 	"math"
+	"sync"
 	"time"
 )
 
@@ -31,45 +32,94 @@ func init() {
 //     Charge-based: 2 charges, 8s per charge. Global CD: 1500ms
 type ZhaoYunBehavior struct {
 	DefaultBehavior
+	mu            sync.Mutex
+	epoch         uint64
 	eCharges      int   // 0-2 charges for E
 	rCharges      int   // 0-2 charges for R
 	eNextRecharge int64 // when next E charge restores
 	rNextRecharge int64 // when next R charge restores
 	lockedUntil   int64
+	channelActive bool
+	channelUntil  int64
 	channelDestX  int16 // R channel aim (can be re-aimed by human player)
 	channelDestY  int16
 	rageStacks    int
+	rageExpireAt  int64
 	rageDamage    float64 // cumulative HP loss since last charge acceleration
 	spawnBuffed   bool
 }
 
 func (zy *ZhaoYunBehavior) OnSpawn(ctx *ActorContext) {
+	zy.mu.Lock()
+	defer zy.mu.Unlock()
+	zy.epoch++
 	zy.eCharges = 2
 	zy.rCharges = 2
 	zy.eNextRecharge = 0
 	zy.rNextRecharge = 0
 	zy.lockedUntil = 0
+	zy.channelActive = false
+	zy.channelUntil = 0
 	zy.rageStacks = 0
+	zy.rageExpireAt = 0
 	zy.rageDamage = 0
 	zy.spawnBuffed = false
 }
 
+func (zy *ZhaoYunBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	zy.mu.Lock()
+	zy.spawnBuffed = true
+	zy.mu.Unlock()
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: 342101, InstID: 342101, Stacks: 1, DurationMS: 0},
+		},
+	}
+}
+
+func (zy *ZhaoYunBehavior) activeRageStacksLocked(now int64) int {
+	if zy.rageStacks > 0 && now >= zy.rageExpireAt {
+		zy.rageStacks = 0
+	}
+	return zy.rageStacks
+}
+
+// UpdateChannelAim updates Zhao Yun's R channel aim mid-cast if currently channeling.
+func (zy *ZhaoYunBehavior) UpdateChannelAim(destX, destY int16) bool {
+	zy.mu.Lock()
+	defer zy.mu.Unlock()
+	if !zy.channelActive || time.Now().UnixMilli() >= zy.channelUntil {
+		return false
+	}
+	zy.channelDestX = destX
+	zy.channelDestY = destY
+	return true
+}
+
 func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	zy.mu.Lock()
+	defer zy.mu.Unlock()
+
 	now := time.Now().UnixMilli()
 	if now < zy.lockedUntil {
+		if zy.channelActive && now < zy.channelUntil && (destX != ctx.PosX || destY != ctx.PosY) {
+			zy.channelDestX = destX
+			zy.channelDestY = destY
+		}
 		return ActionResult{} // locked during E dash or R channel
 	}
+	epoch := zy.epoch
+	stacks := zy.activeRageStacksLocked(now)
+
 	switch slotNo {
 	case 0:
 		// Basic attack: 342100 melee projectile, physical, 336 range
 		// Python: self.shoot(342100, start, dest, now, power, school='physical', basic=True)
-		// Built-in lifesteal (25% + 15%/rage_stack) handled via damage override in Python;
-		// we approximate by adding Lifesteal to the basic fire event.
 		res := zy.DefaultBehavior.OnUseSkill(ctx, 0, targetID, destX, destY)
-		// Add lifesteal to basic attack fires (25% + 15%/rage_stack)
-		ls := 0.25 + 0.15*float64(zy.rageStacks)
+		ls := 0.25 + 0.15*float64(stacks)
 		for i := range res.Fires {
 			res.Fires[i].School = "physical"
+			res.Fires[i].Basic = true
 			res.Fires[i].Lifesteal = ls
 		}
 		return res
@@ -102,7 +152,7 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		}
 		zy.lockedUntil = now + dashDuration
 		// Lifesteal for skill damage (50% + 15%/stack)
-		ls := 0.50 + 0.15*float64(zy.rageStacks)
+		ls := 0.50 + 0.15*float64(stacks)
 		return ActionResult{
 			Skills: []SkillEvent{
 				{
@@ -122,7 +172,7 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			},
 			Cooldowns: []CooldownEvent{
 				// Python: self.cooldowns[1] = now + self.skill_cooldown(1500)
-				{SlotNo: 1, SkillID: 342201, CooldownMS: 1500},
+				{SlotNo: 1, SkillID: 342201, CooldownMS: 1500, HasCount: true, Count: int8(zy.eCharges), NextChargeMS: uint64(zy.eNextRecharge)},
 			},
 			// Progressive sweep along dash path (every ~60ms) so Zhao Yun hits and drags enemies when reaching them
 			Delayed: func() []DelayedAction {
@@ -148,6 +198,12 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 					actions = append(actions, DelayedAction{
 						DelayMS: delay,
 						Run: func() ActionResult {
+							zy.mu.Lock()
+							valid := zy.epoch == epoch
+							zy.mu.Unlock()
+							if !valid {
+								return ActionResult{}
+							}
 							return ActionResult{
 								AreaHits: []AreaHitEvent{
 									{
@@ -169,6 +225,18 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 										PushSpeed:    600,
 										PushMoveType: 1,
 										HitSet:       hitSet,
+										OnAreaHit: func(hitCount int) ActionResult {
+											if hitCount <= 0 {
+												return ActionResult{}
+											}
+											buffs := make([]BuffEvent, 0, hitCount)
+											for i := 0; i < hitCount; i++ {
+												buffs = append(buffs, BuffEvent{
+													TargetID: actorID, TemplateID: 342207, InstID: 342207, Stacks: 0, DurationMS: 3000,
+												})
+											}
+											return ActionResult{Buffs: buffs}
+										},
 									},
 								},
 							}
@@ -178,9 +246,14 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 				actions = append(actions, DelayedAction{
 					DelayMS: int(dashDuration),
 					Run: func() ActionResult {
+						zy.mu.Lock()
+						valid := zy.epoch == epoch
+						zy.mu.Unlock()
+						if !valid {
+							return ActionResult{}
+						}
 						return ActionResult{
 							Buffs: []BuffEvent{
-								{TargetID: actorID, TemplateID: 342207, InstID: 342207, Stacks: 1, DurationMS: 3000},
 								{Remove: true, TargetID: actorID, InstID: 342211},
 								{Remove: true, TargetID: actorID, InstID: 50353},
 							},
@@ -192,15 +265,16 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		}
 
 	case 2:
-		// Space (342301): 100ms windup → 480x192 strip AOE
-		// Python: aimed(start, dest, 480, fixed=True)
-		//         zhao_field at +100ms: in_strip(target, start, dest, 480, 192) → root 342304
-		//         zhao_pull at +1100ms: pull rooted enemies to center of strip
+		// Space (342301 — Thương Xuất Như Long, theo garage.json + EffectTemplate 342301..342313):
+		//   +0ms: tụ lực 100ms (Ready: 1, đứng yên)
+		//   +100ms (Ready: 0): Triệu Vân lướt xuyên tường 480px (speed 960), gây 2.57x ST Vật Lý + làm chậm 50% trên rect 480x192
+		//   +1100ms: kéo địch trong rect 480x192 về đường thẳng/tâm, gây 2.93x ST Vật Lý + định thân 342304 (1s)
 		startX, startY := ctx.PosX, ctx.PosY
 		fieldDestX, fieldDestY := Aimed(startX, startY, destX, destY, 480, true)
-		// Center of strip for pull (Python: point_at(start, dest, 0.5))
+		dashX, dashY := ClearTankLanding(ctx.Walls, startX, startY, fieldDestX, fieldDestY, ctx.Bounds)
 		centerX := (startX + fieldDestX) / 2
 		centerY := (startY + fieldDestY) / 2
+		ls := 0.50 + 0.15*float64(stacks)
 		zy.lockedUntil = now + 100
 		return ActionResult{
 			Moves: []MoveEvent{
@@ -221,10 +295,19 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			},
 			Delayed: []DelayedAction{
 				{
-					// +100ms: field appears, root enemies
+					// +100ms: Triệu Vân lướt xuyên tường tới vị trí Thần Long xuất hiện + 2.57x ST Vật Lý + slow 50%
 					DelayMS: 100,
 					Run: func() ActionResult {
+						zy.mu.Lock()
+						valid := zy.epoch == epoch
+						zy.mu.Unlock()
+						if !valid {
+							return ActionResult{}
+						}
 						return ActionResult{
+							Moves: []MoveEvent{
+								{DestX: dashX, DestY: dashY, Speed: 960, MoveType: 3},
+							},
 							Skills: []SkillEvent{
 								{
 									Template: 342301,
@@ -235,7 +318,6 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 									Ready:    0,
 								},
 							},
-							// Python: in_strip(target, start, dest, 480, 192) → root
 							AreaHits: []AreaHitEvent{
 								{
 									Shape:      "rect",
@@ -245,36 +327,41 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 									DestX:      fieldDestX,
 									DestY:      fieldDestY,
 									Radius:     480,
-									HalfWidth:  96, // 192 / 2
+									HalfWidth:  96,
 									School:     "physical",
 									DamageMult: GetEffectAddVal(342303, 2.57),
-									OnHitBuffs: []uint32{342304}, // root
+									Lifesteal:  ls,
+									OnHitBuffs: []uint32{342205},
 								},
 							},
 						}
 					},
 				},
 				{
-					// +1100ms (100 + 1000): pull rooted enemies to center
-					// Python: zhao_pull → move each rooted target to center
-					// We approximate by applying a secondary root at the center point
-					// (the actual Python does target.position = move_destination(pos, center))
+					// +1100ms: kéo địch về đường thẳng/tâm + 2.93x ST Vật Lý + định thân 342304 (1s)
 					DelayMS: 1100,
 					Run: func() ActionResult {
+						zy.mu.Lock()
+						valid := zy.epoch == epoch
+						zy.mu.Unlock()
+						if !valid {
+							return ActionResult{}
+						}
 						return ActionResult{
 							AreaHits: []AreaHitEvent{
 								{
-									Shape:      "rect",
-									Template:   342304,
-									StartX:     startX,
-									StartY:     startY,
-									DestX:      fieldDestX,
-									DestY:      fieldDestY,
-									Radius:     480,
-									HalfWidth:  96,
-									School:     "physical",
-									DamageMult: 0, // no extra damage on pull
-									OnHitBuffs: []uint32{342304},
+									Shape:        "rect",
+									Template:     342311,
+									StartX:       startX,
+									StartY:       startY,
+									DestX:        fieldDestX,
+									DestY:        fieldDestY,
+									Radius:       480,
+									HalfWidth:    96,
+									School:       "physical",
+									DamageMult:   GetEffectAddVal(342311, 2.93),
+									Lifesteal:    ls,
+									OnHitBuffs:   []uint32{342304},
 									PushTargets:  true,
 									PushDestX:    centerX,
 									PushDestY:    centerY,
@@ -306,10 +393,12 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		// Marked target bonus: 1.25x on 342208
 		stabMultMarked := stabMult * 1.25
 		zy.lockedUntil = now + 1000
+		zy.channelActive = true
+		zy.channelUntil = now + 1000
 		zy.channelDestX = destX
 		zy.channelDestY = destY
 		// Lifesteal for skill damage (50% + 15%/stack)
-		ls := 0.50 + 0.15*float64(zy.rageStacks)
+		ls := 0.50 + 0.15*float64(stacks)
 		// Build 5 delayed stab events over 1s (200ms intervals)
 		delayed := make([]DelayedAction, 0, 5)
 		for i := 1; i <= 5; i++ {
@@ -317,8 +406,21 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			delayed = append(delayed, DelayedAction{
 				DelayMS: stabIndex * 200,
 				Run: func() ActionResult {
-					var res ActionResult
+					zy.mu.Lock()
+					if zy.epoch != epoch {
+						zy.mu.Unlock()
+						return ActionResult{}
+					}
 					sDestX, sDestY := zy.channelDestX, zy.channelDestY
+					if stabIndex == 5 {
+						zy.channelActive = false
+					}
+					zy.mu.Unlock()
+
+					var res ActionResult
+					if stabIndex > 1 {
+						res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: actorID, SkillID: 342401})
+					}
 					res.Skills = []SkillEvent{
 						{
 							Template: 342401,
@@ -328,36 +430,49 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 							DestY:    sDestY,
 						},
 					}
-					// Two AOE events: one for marked targets (1.25x bonus), one for unmarked
-					// Since we can't check per-target buffs in AreaHitEvent, we use the base mult
-					// and approximate the mark bonus by using a slightly higher average multiplier
-					_ = stabMultMarked // mark bonus handled by average multiplier
+					_ = stabMultMarked
 					res.AreaHits = []AreaHitEvent{
 						{
-							Shape:      "cone",
-							Template:   342401,
-							StartX:     startX,
-							StartY:     startY,
-							DestX:      sDestX,
-							DestY:      sDestY,
-							Radius:     240,
-							AngleDeg:   90,
-							School:     "physical",
-							DamageMult: stabMult,
-							Lifesteal:  ls,
+							Shape:         "cone",
+							Template:      342401,
+							StartX:        startX,
+							StartY:        startY,
+							DestX:         sDestX,
+							DestY:         sDestY,
+							Radius:        240,
+							AngleDeg:      90,
+							School:        "physical",
+							DamageMult:    stabMult,
+							Lifesteal:     ls,
 							MarkBuff:      342208,
 							MarkBonusMult: 1.25,
 						},
 					}
-					// On last stab, remove channel buffs and cancel R skill visual (1583)
+					// On last stab, remove channel buffs and schedule 200ms visual end (1583)
+					// Python: self._queue(now+200, 'zhao_visual_end', cast)
 					if stabIndex == 5 {
 						res.Buffs = []BuffEvent{
 							{Remove: true, TargetID: actorID, InstID: 342402},
 							{Remove: true, TargetID: actorID, InstID: 342403},
 							{Remove: true, TargetID: actorID, InstID: 50353},
 						}
-						res.SkillStops = []SkillStopEvent{
-							{CasterID: actorID, SkillID: 342401},
+						res.Delayed = []DelayedAction{
+							{
+								DelayMS: 200,
+								Run: func() ActionResult {
+									zy.mu.Lock()
+									stale := zy.epoch != epoch
+									zy.mu.Unlock()
+									if stale {
+										return ActionResult{}
+									}
+									return ActionResult{
+										SkillStops: []SkillStopEvent{
+											{CasterID: actorID, SkillID: 342401},
+										},
+									}
+								},
+							},
 						}
 					}
 					return res
@@ -368,22 +483,13 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			Moves: []MoveEvent{
 				{DestX: startX, DestY: startY, Speed: 0, MoveType: 5},
 			},
-			Skills: []SkillEvent{
-				{
-					Template: 342401,
-					StartX:   startX,
-					StartY:   startY,
-					DestX:    destX,
-					DestY:    destY,
-				},
-			},
 			Buffs: []BuffEvent{
 				{TargetID: actorID, TemplateID: 50353, InstID: 50353, Stacks: 1, DurationMS: 1000},
 				{TargetID: actorID, TemplateID: 342402, InstID: 342402, Stacks: 1, DurationMS: 1000},
 				{TargetID: actorID, TemplateID: 342403, InstID: 342403, Stacks: 1, DurationMS: 1000},
 			},
 			Cooldowns: []CooldownEvent{
-				{SlotNo: 10, SkillID: 342401, CooldownMS: 1500},
+				{SlotNo: 10, SkillID: 342401, CooldownMS: 1500, HasCount: true, Count: int8(zy.rCharges), NextChargeMS: uint64(zy.rNextRecharge)},
 			},
 			Delayed: delayed,
 		}
@@ -397,24 +503,26 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 // Python: on_damage → rage stacks (342102 ATK, 342103 lifesteal) up to 10
 //         + cumulative rage_damage → every 5% max HP → accelerate E/R charge recharge by 500ms
 func (zy *ZhaoYunBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	zy.mu.Lock()
+	defer zy.mu.Unlock()
+
 	if damage <= 0 {
 		return ActionResult{}
 	}
-	// Python: count = min(10, stacks + 1)
-	zy.rageStacks++
-	if zy.rageStacks > 10 {
-		zy.rageStacks = 10
+	now := time.Now().UnixMilli()
+	stacks := zy.activeRageStacksLocked(now) + 1
+	if stacks > 10 {
+		stacks = 10
 	}
+	zy.rageStacks = stacks
+	zy.rageExpireAt = now + 3000
+
 	res := ActionResult{
 		Buffs: []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: 342102, InstID: 342102, Stacks: uint8(zy.rageStacks), DurationMS: 8000},
-			{TargetID: ctx.ActorID, TemplateID: 342103, InstID: 342103, Stacks: uint8(zy.rageStacks), DurationMS: 8000},
+			{TargetID: ctx.ActorID, TemplateID: 342102, InstID: 342102, Stacks: uint8(zy.rageStacks), DurationMS: 3000},
+			{TargetID: ctx.ActorID, TemplateID: 342103, InstID: 342103, Stacks: uint8(zy.rageStacks), DurationMS: 3000},
 		},
 	}
-	// Rage damage accumulation → charge acceleration
-	// Python: rage_damage += hp_loss
-	//         count = int(rage_damage // (max_hp * 0.05))
-	//         for each slot: next_charge -= 500 * count
 	if ctx.Config != nil && ctx.Config.HP > 0 {
 		zy.rageDamage += float64(damage)
 		threshold := float64(ctx.Config.HP) * 0.05
@@ -429,19 +537,24 @@ func (zy *ZhaoYunBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 					DestY:    ctx.PosY,
 				})
 				zy.rageDamage -= float64(count) * threshold
-				now := time.Now().UnixMilli()
 				reduction := int64(500 * count)
 				if zy.eNextRecharge > 0 {
 					zy.eNextRecharge -= reduction
 					if zy.eNextRecharge < now {
 						zy.eNextRecharge = now
 					}
+					res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+						SlotNo: 1, SkillID: 342201, CooldownMS: 0, HasCount: true, Count: int8(zy.eCharges), NextChargeMS: uint64(zy.eNextRecharge),
+					})
 				}
 				if zy.rNextRecharge > 0 {
 					zy.rNextRecharge -= reduction
 					if zy.rNextRecharge < now {
 						zy.rNextRecharge = now
 					}
+					res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+						SlotNo: 10, SkillID: 342401, CooldownMS: 0, HasCount: true, Count: int8(zy.rCharges), NextChargeMS: uint64(zy.rNextRecharge),
+					})
 				}
 			}
 		}
@@ -452,6 +565,9 @@ func (zy *ZhaoYunBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 // OnTick recharges E and R charges over time.
 // Python: update() → while next_charge <= now: count++, next_charge += 8000 or 0
 func (zy *ZhaoYunBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
+	zy.mu.Lock()
+	defer zy.mu.Unlock()
+
 	var res ActionResult
 	if !zy.spawnBuffed {
 		zy.spawnBuffed = true
@@ -460,7 +576,9 @@ func (zy *ZhaoYunBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 	}
 	// Recharge E
+	eChanged := false
 	for zy.eNextRecharge > 0 && nowMs >= zy.eNextRecharge {
+		eChanged = true
 		zy.eCharges++
 		if zy.eCharges >= 2 {
 			zy.eCharges = 2
@@ -469,8 +587,15 @@ func (zy *ZhaoYunBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			zy.eNextRecharge += 8000
 		}
 	}
+	if eChanged {
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+			SlotNo: 1, SkillID: 342201, CooldownMS: 0, HasCount: true, Count: int8(zy.eCharges), NextChargeMS: uint64(zy.eNextRecharge),
+		})
+	}
 	// Recharge R
+	rChanged := false
 	for zy.rNextRecharge > 0 && nowMs >= zy.rNextRecharge {
+		rChanged = true
 		zy.rCharges++
 		if zy.rCharges >= 2 {
 			zy.rCharges = 2
@@ -478,6 +603,11 @@ func (zy *ZhaoYunBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		} else {
 			zy.rNextRecharge += 8000
 		}
+	}
+	if rChanged {
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+			SlotNo: 10, SkillID: 342401, CooldownMS: 0, HasCount: true, Count: int8(zy.rCharges), NextChargeMS: uint64(zy.rNextRecharge),
+		})
 	}
 	return res
 }

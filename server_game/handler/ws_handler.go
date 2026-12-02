@@ -2921,6 +2921,13 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				}
 			}
 			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
+			if beh := c.roomMgr.GetMemberBehavior(room.ID, charID, tankID); beh != nil {
+				if aimer, ok := beh.(game.AimUpdatable); ok {
+					if aimer.UpdateChannelAim(int16(req.StartX), int16(req.StartY)) {
+						return nil
+					}
+				}
+			}
 			moveSpeed := game.GetTankConfig(tankID).MoveSpeed
 			c.roomMgr.SetMemberPos(room.ID, charID, int16(req.StartX), int16(req.StartY))
 			syncFrame := protocol.EncodeSyncSceneMove(charID, int16(req.StartX), int16(req.StartY), moveSpeed, req.Direction, 0)

@@ -18,7 +18,7 @@ Thư mục lưu trữ đặc tả chi tiết logic từ Python (`BangBang_Offlin
 | `10000002` | Groot | `GrootActions` | ✓ / ✓ | [`groot.go`](../server_game/game/groot.go) | [python](./10000002_groot/python_logic.md) · [go](./10000002_groot/go_implementation.md) | ✅ **Đã chuyển + Note** |
 | `10000003` | Panda | `PandaActions` | ✓ / ✓ | [`panda.go`](../server_game/game/panda.go) | [python](./10000003_panda/python_logic.md) · [go](./10000003_panda/go_implementation.md) | ✅ **Đã chuyển + Note** |
 | `10000008` | Spider Man | `SpiderActions` | ✓ / ✓ | [`spiderman.go`](../server_game/game/spiderman.go) | [python](./10000008_spiderman/python_logic.md) · [go](./10000008_spiderman/go_implementation.md) | ✅ **Đã chuyển + Note** |
-| `10000019` | Gundam | `GundamActions` | ✓ / ✓ | [`gundam.go`](../server_game/game/gundam.go) | — | ✅ **Đã chuyển Go** *(chưa tách note)* |
+| `10000019` | Gundam | `GundamActions` | ✓ / ✓ | [`gundam.go`](../server_game/game/gundam.go) | [go](10000019_gundam/go_implementation.md) | ✅ Đã Audit + Test |
 | `10000029` | Chopper | `ChopperActions` | ✓ / ✓ | [`chopper.go`](../server_game/game/chopper.go) | [python](./10000029_chopper/python_logic.md) · [go](./10000029_chopper/go_implementation.md) | ✅ **Đã chuyển + Note** |
 | `10000030` | Dark Knight | `DarkKnightActions` | ✓ / ✓ | [`darkknight.go`](../server_game/game/darkknight.go) | [python](./10000030_darkknight/python_logic.md) · [go](./10000030_darkknight/go_implementation.md) | ✅ **Đã chuyển + Note** |
 | `10000031` | Captain | `CaptainActions` | ✓ / ✓ | [`captain.go`](../server_game/game/captain.go) | [python](./10000031_captain/python_logic.md) · [go](./10000031_captain/go_implementation.md) | ✅ **Đã chuyển + Note** |
@@ -57,7 +57,7 @@ Thư mục lưu trữ đặc tả chi tiết logic từ Python (`BangBang_Offlin
 | `10000064` | Ichigo | `IchigoActions` | ✓ / ✓ | `IchigoBehavior` (`ichigo.go`) | [python_logic](10000064_ichigo/python_logic.md) · [go_implementation](10000064_ichigo/go_implementation.md) | ✅ Đã chuyển |
 | `10000065` | Tiên Cá | `MermaidActions` | ✓ / ✓ | `MermaidBehavior` (`mermaid.go`) | [python_logic](10000065_mermaid/python_logic.md) · [go_implementation](10000065_mermaid/go_implementation.md) | ✅ Đã chuyển |
 | `10000066` | Edwina Knight | `EdwinaActions` | ✓ / ✓ | `EdwinaBehavior` (`edwina.go`) | [python_logic](10000066_edwina/python_logic.md) · [go_implementation](10000066_edwina/go_implementation.md) | ✅ Đã chuyển |
-| `10000067` | Triệu Vân | `ZhaoYunActions` | ✓ / ✓ | [`zhaoyun.go`](../server_game/game/zhaoyun.go) | — | ✅ **Đã chuyển Go** *(chưa tách note)* |
+| `10000067` | Triệu Vân | `ZhaoYunActions` | ✓ / ✓ | [`zhaoyun.go`](../server_game/game/zhaoyun.go) | [go](10000067_zhaoyun/go_implementation.md) | ✅ Đã Audit + Test (100%) |
 | `10000068` | *(chưa rõ tên)* | *(không có)* | ✓ / ✓ | *(DefaultBehavior)* | — | ⚠️ Chỉ có data XML/Go *(chưa có Python Actions)* |
 | `10000069` | Bò Cạp Độc | `ScorpionActions` | ✓ / ✓ | `ScorpionBehavior` (`scorpion.go`) | [python_logic](10000069_scorpion/python_logic.md) · [go_implementation](10000069_scorpion/go_implementation.md) | ✅ Đã chuyển |
 | `10000070` | Deadpool | `DeadpoolActions` | ✓ / ✓ | `DeadpoolBehavior` (`deadpool.go`) | [python_logic](10000070_deadpool/python_logic.md) · [go_implementation](10000070_deadpool/go_implementation.md) | ✅ Đã chuyển |
@@ -65,7 +65,7 @@ Thư mục lưu trữ đặc tả chi tiết logic từ Python (`BangBang_Offlin
 | `10000072` | Apocalypse | `ApocalypseActions` | ✓ / ✓ | `ApocalypseBehavior` (`apocalypse.go`) | [python_logic](10000072_apocalypse/python_logic.md) · [go_implementation](10000072_apocalypse/go_implementation.md) | ✅ Đã chuyển |
 | `10000073` | Baymax | `BaymaxActions` | ✓ / ✓ | `BaymaxBehavior` (`baymax.go`) | [python_logic](10000073_baymax/python_logic.md) · [go_implementation](10000073_baymax/go_implementation.md) | ✅ Đã chuyển |
 | `10000074` | Điêu Thuyền | `DiaoChanActions` | ✓ / ✓ | `DiaoChanBehavior` (`diaochan.go`) | [python_logic](10000074_diaochan/python_logic.md) · [go_implementation](10000074_diaochan/go_implementation.md) | ✅ Đã chuyển |
-| `10000075` | Lữ Bố | `LuBuActions` | ✓ / ✓ | [`lubu.go`](../server_game/game/lubu.go) | — | ✅ **Đã chuyển Go** *(chưa tách note)* |
+| `10000075` | Lữ Bố | `LuBuActions` | ✓ / ✓ | [`lubu.go`](../server_game/game/lubu.go) | [python_logic](10000075_lubu/python_logic.md) · [go_implementation](10000075_lubu/go_implementation.md) | ✅ **Đã chuẩn hóa Lữ Bố (98.5%)** *(E/Space theo Python, Nội tại/R theo Text)* |
 | `10000076` | Kaneki - Ghoul | `KanekiActions` | ✓ / ✓ | `KanekiBehavior` (`kaneki.go`) | [python_logic](10000076_kaneki/python_logic.md) · [go_implementation](10000076_kaneki/go_implementation.md) | ✅ Đã chuyển |
 | `10000077` | Zoro | `ZoroActions` | ✓ / ✓ | `ZoroBehavior` (`zoro.go`) | [python_logic](10000077_zoro/python_logic.md) · [go_implementation](10000077_zoro/go_implementation.md) | ✅ Đã chuyển |
 | `10000078` | Mikasa | `MikasaActions` | ✓ / ✓ | `MikasaBehavior` (`mikasa.go`) | [python_logic](10000078_mikasa/python_logic.md) · [go_implementation](10000078_mikasa/go_implementation.md) | ✅ Đã chuyển |

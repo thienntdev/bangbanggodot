@@ -67,7 +67,9 @@ type AquamanBehavior struct {
 
 	lastMPRegenMS int64
 
-	dashGen uint64 // incremented on spawn/death to cancel pending E landing/whirlpool
+	dashGen   uint64 // incremented on spawn/death/CC to cancel pending E landing/whirlpool
+	dashing   bool
+	dashEndMS int64
 
 	charging       bool
 	chargeStartMS  int64
@@ -88,6 +90,8 @@ func (a *AquamanBehavior) OnSpawn(ctx *ActorContext) {
 	a.shots = 0
 	a.lastMPRegenMS = now
 	a.dashGen++
+	a.dashing = false
+	a.dashEndMS = 0
 	a.charging = false
 	a.chargeStartMS = 0
 	a.shieldActive = false
@@ -106,36 +110,43 @@ func (a *AquamanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 	if a.lastMPRegenMS == 0 {
 		a.lastMPRegenMS = now
 	}
+	if a.charging && slotNo != 2 {
+		return ActionResult{} // Python: blocked('attack', now) while charging Space
+	}
 
 	switch slotNo {
 	case 0:
-		return a.useBasic(ctx)
+		return a.useBasic(ctx, targetX, targetY)
 	case 1:
-		return a.useSkillE(ctx)
+		return a.useSkillE(ctx, targetX, targetY)
 	case 2:
 		return a.useSkillSpace(ctx, now)
 	case 10:
-		return a.useSkillR(ctx, now)
+		return a.useSkillR(ctx, now, targetX, targetY)
 	}
 	return ActionResult{}
 }
 
-func (a *AquamanBehavior) useBasic(ctx *ActorContext) ActionResult {
+func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
+	if aimX == ctx.PosX && aimY == ctx.PosY {
+		return ActionResult{} // Python: if slot in (0,1,10) and start==dest: return []
+	}
 	var res ActionResult
 	if a.shots == 2 {
-		// 3rd shot empowered: piercing (passes through walls & enemies), 1.5x physical, range 480
-		destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, true)
+		// 3rd shot empowered: piercing + through walls, 1.5x physical, range 480
+		destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 480, true)
 		res.Fires = []FireEvent{{
-			Template:   aquaBasicEnhanced,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      destX,
-			DestY:      destY,
-			Speed:      700,
-			DamageMult: 1.5,
-			School:     "physical",
-			Basic:      true,
-			Piercing:   true,
+			Template:     aquaBasicEnhanced,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        destX,
+			DestY:        destY,
+			Speed:        700,
+			DamageMult:   1.5,
+			School:       "physical",
+			Basic:        true,
+			Piercing:     true,
+			ThroughWalls: true,
 		}}
 		res.Buffs = []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap1, InstID: aquaBuffBasicSwap1, Remove: true},
@@ -147,7 +158,7 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext) ActionResult {
 	}
 
 	rng := int16(336)
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, rng, true)
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, rng, true)
 	res.Fires = []FireEvent{{
 		Template:   aquaBasicNormal,
 		StartX:     ctx.PosX,
@@ -162,16 +173,19 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext) ActionResult {
 	a.shots = (a.shots + 1) % 3
 	if a.shots == 2 {
 		res.Buffs = []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap1, InstID: aquaBuffBasicSwap1, Stacks: 1, DurationMS: 15000},
+			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap1, InstID: aquaBuffBasicSwap1, Stacks: 1, DurationMS: 3600000},
 		}
 		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicEnhanced}}
 	}
 	return res
 }
 
-func (a *AquamanBehavior) useSkillE(ctx *ActorContext) ActionResult {
+func (a *AquamanBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionResult {
+	if aimX == ctx.PosX && aimY == ctx.PosY {
+		return ActionResult{} // Python: if slot in (0,1,10) and start==dest: return []
+	}
 	var res ActionResult
-	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, true)
+	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 480, true)
 	landX, landY := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, intendedX, intendedY, ctx.Bounds)
 
 	dist := math.Hypot(float64(landX-ctx.PosX), float64(landY-ctx.PosY))
@@ -179,6 +193,8 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext) ActionResult {
 	if durMS < 100 {
 		durMS = 100
 	}
+	a.dashing = true
+	a.dashEndMS = time.Now().UnixMilli() + int64(durMS)
 
 	res.Moves = []MoveEvent{{
 		TargetID: ctx.ActorID,
@@ -206,6 +222,16 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext) ActionResult {
 		SkillID:    aquaSkillE,
 		CooldownMS: 8000,
 	}}
+	res.AbsorbWaves = []AbsorbWaveEvent{{
+		Camp:        ctx.Camp,
+		StartX:      ctx.PosX,
+		StartY:      ctx.PosY,
+		DestX:       landX,
+		DestY:       landY,
+		Radius:      72,
+		DurationMS:  int64(durMS),
+		RequireBuff: aquaBuffEDash,
+	}}
 
 	gen := a.dashGen
 	camp := ctx.Camp
@@ -216,6 +242,9 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext) ActionResult {
 		Run: func() ActionResult {
 			a.mu.Lock()
 			cancelled := a.dashGen != gen
+			if !cancelled {
+				a.dashing = false
+			}
 			a.mu.Unlock()
 			if cancelled {
 				return ActionResult{}
@@ -279,7 +308,7 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext) ActionResult {
 							PushTargets:  true,
 							PushDestX:    landX,
 							PushDestY:    landY,
-							PushSpeed:    480,
+							PushSpeed:    0,
 							PushMoveType: 5,
 						}},
 					}
@@ -323,12 +352,14 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 		}}
 		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpaceRel}}
 		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: 15000}}
+		res.Moves = []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
 		res.Skills = []SkillEvent{{
 			Template: aquaSkillSpace,
 			StartX:   ctx.PosX,
 			StartY:   ctx.PosY,
 			DestX:    ctx.PosX,
 			DestY:    ctx.PosY,
+			Ready:    1,
 		}}
 		return res
 	}
@@ -369,31 +400,37 @@ func (a *AquamanBehavior) releaseChargeLocked(ctx *ActorContext, now int64) Acti
 		})
 	}
 	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpace}}
+	res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: aquaSkillSpace}}
 	res.Skills = []SkillEvent{{
-		Template: aquaSkillSpaceRel,
+		Template: aquaSkillSpace,
 		StartX:   ctx.PosX,
 		StartY:   ctx.PosY,
 		DestX:    ctx.PosX,
 		DestY:    ctx.PosY,
+		Ready:    0,
 	}}
 	res.AreaHits = []AreaHitEvent{{
-		Shape:      "circle",
-		Template:   aquaSkillSpaceRel,
-		StartX:     ctx.PosX,
-		StartY:     ctx.PosY,
-		DestX:      ctx.PosX,
-		DestY:      ctx.PosY,
-		Radius:     radius,
-		School:     "physical",
-		DamageMult: dmgMult,
-		OnHitBuffs: []uint32{aquaBuffSpaceStun1, aquaBuffSpaceStun2},
+		Shape:          "circle",
+		Template:       aquaSkillSpace,
+		StartX:         ctx.PosX,
+		StartY:         ctx.PosY,
+		DestX:          ctx.PosX,
+		DestY:          ctx.PosY,
+		Radius:         radius,
+		School:         "physical",
+		DamageMult:     dmgMult,
+		SkipStructures: true,
+		OnHitBuffs:     []uint32{aquaBuffSpaceStun1, aquaBuffSpaceStun2},
 	}}
 	return res
 }
 
-func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
+func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int16) ActionResult {
 	if a.rPhase > 0 && now > a.rWindowEndMS {
 		a.rPhase = 0
+	}
+	if aimX == ctx.PosX && aimY == ctx.PosY {
+		return ActionResult{} // Python: if slot in (0,1,10) and start==dest: return []
 	}
 	if a.rPhase > 0 && now < a.rNextCastMS {
 		return ActionResult{BypassCooldown: true, BypassMPCost: true}
@@ -406,7 +443,7 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 		res.BypassMPCost = true
 	}
 
-	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 36, true)
+	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 36, true)
 	stepX, stepY := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, intendedX, intendedY, ctx.Bounds)
 
 	res.Moves = []MoveEvent{{
@@ -436,8 +473,8 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 		Template:       tpl,
 		StartX:         ctx.PosX,
 		StartY:         ctx.PosY,
-		DestX:          ctx.TargetX,
-		DestY:          ctx.TargetY,
+		DestX:          aimX,
+		DestY:          aimY,
 		Radius:         radius,
 		AngleDeg:       180,
 		School:         "physical",
@@ -445,10 +482,8 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 		HealMissingPct: healPct,
 	}
 	if phase < 2 {
-		pushX, pushY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 36, true)
 		hit.PushTargets = true
-		hit.PushDestX = pushX
-		hit.PushDestY = pushY
+		hit.PushDist = 36
 		hit.PushSpeed = 240
 		hit.PushMoveType = 1
 	} else {
@@ -475,10 +510,11 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 			return cb
 		}
 
-		cb.MPGain = mpGain
+		cb.MPGain = mpGain * int32(hitCount)
+		cdFactor := math.Pow(0.9, float64(hitCount))
 		cb.CooldownPcts = []CooldownPctEvent{
-			{SlotNo: 1, SkillID: aquaSkillE, Factor: 0.9},
-			{SlotNo: 2, SkillID: aquaSkillSpace, Factor: 0.9},
+			{SlotNo: 1, SkillID: aquaSkillE, Factor: cdFactor},
+			{SlotNo: 2, SkillID: aquaSkillSpace, Factor: cdFactor},
 		}
 		tNow := time.Now().UnixMilli()
 		switch phase {
@@ -520,8 +556,8 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 		Template: tpl,
 		StartX:   ctx.PosX,
 		StartY:   ctx.PosY,
-		DestX:    ctx.TargetX,
-		DestY:    ctx.TargetY,
+		DestX:    aimX,
+		DestY:    aimY,
 	}}
 	res.AreaHits = []AreaHitEvent{hit}
 
@@ -555,6 +591,8 @@ func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	defer a.mu.Unlock()
 
 	a.dashGen++
+	a.dashing = false
+	a.dashEndMS = 0
 	wasCharging := a.charging
 	a.charging = false
 	a.chargeStartMS = 0
@@ -572,6 +610,7 @@ func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 			})
 		}
 		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: aquaSkillSpace})
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: aquaSkillSpace})
 	}
 	if hadR {
 		res.Buffs = append(res.Buffs,
@@ -589,6 +628,23 @@ func (a *AquamanBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	defer a.mu.Unlock()
 
 	var res ActionResult
+
+	// 0. Interrupt active E dash if hit by hard CC (Python: on_control -> interrupt)
+	if a.dashing {
+		if ctx.Controlled {
+			a.dashing = false
+			a.dashEndMS = 0
+			a.dashGen++
+			res.Buffs = append(res.Buffs, BuffEvent{
+				TargetID: ctx.ActorID, TemplateID: aquaBuffEDash, InstID: aquaBuffEDash, Remove: true,
+			})
+			res.Moves = append(res.Moves, MoveEvent{
+				TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5,
+			})
+		} else if nowMS >= a.dashEndMS {
+			a.dashing = false
+		}
+	}
 
 	// 1. Passive MP regen: +5 MP every 3000ms (Python aqua_energy)
 	if a.lastMPRegenMS == 0 {

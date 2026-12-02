@@ -1,0 +1,26 @@
+# Triệu Vân (`10000067` — `ZhaoYunActions`) — Báo Cáo Đối Chiếu & Triển Khai Go (`ZhaoYunBehavior`)
+
+## 1. Bảng đối chiếu chênh lệch (3 nguồn) & Trạng thái sửa
+| Hạng mục | Logic Python (`zhaoyun_actions.py`) | XML & Mô tả (`szDesc` / `garage.json` — FULL TEXT) | Logic Go (`server_game/game/zhaoyun.go`) | Trạng thái |
+| :--- | :--- | :--- | :--- | :--- |
+| **Chỉ số (`10000067`)** | Chỉ số `TankTemplate` | `HP: 3175, Armor: 243, Attack: 255, Pierce: 31, EnergyDef: 204, EnergyAtk: 107, EnergyPen: 18, FireRateMS: 700, MoveSpeed: 175, MP: 100, Range: 336` | Khớp `tank_stats.go` | ✅ Khớp |
+| **Đánh thường (`342100`)** | `1.0x` physical, `basic=True`, hút máu `25% + 15%*stack` | `SkillTemplate 342100`: `iRange=336`, `fAddVal=1` (*普通炮弹，造成物理伤害*) | Đã gắn `Basic: true`, `School: "physical"`, `Lifesteal: 0.25 + 0.15*activeRageStacks` | ✅ Đã sửa |
+| **Nội tại (`342101`, `342102`, `342103`)** | OnSpawn gắn `342101`; nhận sát thương tăng `342102/342103` (`3000ms`, max 10); mỗi `5% MaxHP` giảm `500ms` CD `E`/`R` | `garage.json 342101`: *"25% sát thương đánh thường của Triệu Vân được chuyển thành máu cho bản thân. Cứ mỗi lần Triệu Vân chịu sát thương bằng 5% máu tối đa, hồi chiêu 【E Trì Sính Đột Kích】 và 【R Liên Hoàn Thích Kích】 giảm 0,5 giây, đồng thời giáp Vật Lý và khiên Năng Lượng tăng 10% trong 3 giây; hiệu ứng này có thể cộng dồn, tối đa 10 lần."* | Đã bổ sung `OnSpawnResult`, sửa `DurationMS: 3000`, thêm `rageExpireAt`, thêm `CooldownEvent` `HasCount/Count/NextChargeMS` khi giảm CD & khi recharge ở `OnTick` | ✅ Đã sửa |
+| **Chiêu E (`342201`)** | `2` charges (`8000ms`, CD `1500ms`), dash `360px` (`600px/s`), `2.06x` + kéo theo + `342205/342206/342208`; mỗi địch trúng cộng `342207` (`3000ms`, max 5) | `garage.json 342201`: *"Lao một quãng cố định về hướng chỉ định, mang theo kẻ địch va phải trên đường, gây 206% Sát Thương Vật Lý, làm chậm chúng 50% trong 1,5 giây và khiến chúng chịu thêm 25% sát thương từ 【R Liên Hoàn Thích Kích】. Mỗi kẻ địch va phải giúp bản thân tăng 5% sức tấn công trong 3 giây, tối đa 5 lần. Kỹ năng có thể tích lũy, tối đa 2 lần, mỗi lần dùng cách nhau 1,5 giây."* | Đã bỏ `342207` cố định cuối dash, chuyển sang cộng `342207` qua `OnAreaHit` (`hitCount > 0`), thêm `HasCount/Count/NextChargeMS` và `epoch` guard | ✅ Đã sửa |
+| **Chiêu Space (`342301`)** | Không lướt, không sát thương (`damage-free`): `+100ms` root `342304` (`1s`); `+1100ms` kéo về tâm + `342304` (`1s`) | • **`garage.json 342301` + `EffectTemplate 342301..342313`:** *"Sau một nhịp tụ lực ngắn, triệu hồi thần long tấn công mục tiêu địch trong vùng hình chữ nhật phía trước, gây 257% Sát Thương Vật Lý và làm chậm 50%, đồng thời Triệu Vân lao tới vị trí thần long xuất hiện. Sau 1 giây, thần long kéo những kẻ địch còn trong vùng hình chữ nhật về một đường thẳng, gây 293% Sát Thương Vật Lý và Định Thân chúng 1 giây."*<br>• **`SkillTemplate 342301` `szDesc`:** *"Định thân toàn bộ kẻ địch trong phạm vi 1 giây; sau đó kéo chúng về tâm kỹ năng và định thân thêm 1 giây."* | Đã triển khai theo `garage.json` + `EffectTemplate` (chốt bởi người dùng): `+100ms` lướt xuyên tường `480px` (`960px/s`, `ClearTankLanding`) + `2.57x` ST Vật Lý + slow `50%` (`342205`) trên rect `480x192`; `+1100ms` kéo địch về tâm + `2.93x` ST Vật Lý + định thân `342304` (`1s`), kèm `epoch` guard | ✅ Đã sửa |
+| **Chiêu R (`342401`)** | `2` charges (`8000ms`, CD `1500ms`), channel `1000ms`, `5` nhát cone `240px/90°` `0.5x` (`1.25x` lên `342208`), `50353/342402/342403`, xoay hướng qua `510`/`514`, gửi `1583` giữa các nhịp và `zhao_visual_end` sau `200ms` | `garage.json 342401`: *"Chủ động: Gây 5 lần sát thương liên tiếp lên mục tiêu địch trong vùng hình quạt phía trước, mỗi lần gây 50% Sát Thương Vật Lý; khi thi triển bản thân ở trạng thái bá thể và giảm 50% sát thương kỹ năng phải chịu. Kỹ năng có thể tích lũy, tối đa 2 lần, mỗi lần dùng cách nhau 1,5 giây."* | Đã thêm `mu` + `epoch` guard, `HasCount/Count/NextChargeMS`, bỏ `SkillEvent` thừa ở `t=0`, gửi `SkillStops (1583)` trước nhát `2..5` (đã sửa thứ tự `SkillStops` trước `Skills` trong `handler_battle.go`), đặt `zhao_visual_end` sau nhát 5 (`+200ms` ở `1200ms`), và `AimUpdatable` nối `MsgRequestMoveForward` để xoay hướng. Skin SS `2906714->10792`, `2906715->10793` đã sửa trong `skin_catalog.go`. | ✅ Đã sửa |
+
+## 2. Đánh giá tỷ lệ chuẩn logic (Parity Score sau đợt sửa 3)
+- **Tổng điểm hiện tại:** **100% (600 / 600 điểm)** *(Space khớp bản chốt `garage.json` + `EffectTemplate`)*
+  - Chỉ số (`10000067`): **100%**
+  - Đánh thường (`342100`): **100%**
+  - Nội tại (`342101..342103`): **100%**
+  - Chiêu E (`342201`): **100%**
+  - Chiêu R (`342401`): **100%**
+  - Chiêu Space (`342301`): **100%**
+
+## 3. Kiểm thử (`server_game/game/zhaoyun_test.go`)
+- `TestZhaoYunRegistrationAndSpawnPassive`: kiểm tra `OnSpawnResult` gắn `342101`.
+- `TestZhaoYunPassiveRageDurationExpiryAndBasicLifesteal`: kiểm tra `342102/342103` `3000ms`, hết hạn reset `rageStacks`, và `Lifesteal` đánh thường.
+- `TestZhaoYunSkillEChargesHitBuffAndEpoch`: kiểm tra `HasCount/Count/NextChargeMS`, `342207` chỉ cộng khi `hitCount > 0`, và `epoch` guard.
+- `TestZhaoYunSkillRChargesAndEpoch`: kiểm tra `HasCount/Count/NextChargeMS`, 5 nhát `342401`, và `epoch` guard.

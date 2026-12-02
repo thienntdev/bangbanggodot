@@ -15,12 +15,14 @@
   - Tích tối đa `10` stack (`377111`..`377120`, mỗi stack thời hạn `5000ms`): nhận từ sát thương mất mỗi `5% MaxHP` (`OnTakeDamage`), hoặc gây sát thương đánh thường (ICD `150ms`) / kỹ năng (ICD `500ms`).
   - Đủ `10` stack kích hoạt Nghiêm Túc `3000ms`: gắn bộ buff `377121 (Tăng tốc đánh/Công)`, `377122 (Giảm CD)`, `377123 (Miễn nhiễm CC)`, `377124 (Hào quang Nghiêm Túc)`, `377126 (Hồi máu định kỳ)`, `377127/377128 (Trigger Nghiêm Túc)`, hồi máu 6 nhịp mỗi `500ms` rồi gắn `377141 (FX kết thúc 100ms)`.
 - **Kỹ năng E (`377201` -> `377211`):**
-  - Gồng `100ms`, sau đó lướt `480px` tốc `960` (`ClearTankLanding`), gắn `377202 (Trạng thái đang lướt E)`, khi va chạm/đáp gây nổ tròn `144px` (`2.25x physical`) + `377212 (Choáng 1000ms)`.
+  - Gồng `100ms` (`Ready: 1`, dừng di chuyển), sau đó lướt tối đa `480px` tốc `960` (`ClearTankLanding`) và dừng ngay tại kẻ địch đầu tiên chạm phải trên đường lướt (`SegmentCircleContact` trên `ctx.Actors`), gắn `377202 (Trạng thái đang lướt E)`, nổ tròn `144px` (`2.25x physical`) + `377212 (Choáng 1000ms)`. Chỉ cộng stack / `+10 MP` khi `OnAreaHit(hitCount > 0)`.
 - **Kỹ năng Space (`377301` -> `377311`):**
-  - Tụ lực tối đa `3000ms` với `DamageReducePct: 0.5`, gắn `377321 (Miễn CC)`, `377322 (FX tụ lực)`, `377323 (Đổi nút Space sang 377311)`, `377324 (Khóa di chuyển/đánh)`, `377325 (Giảm 50% sát thương)`, đổi Slot 2 sang `377311`.
-  - Bấm lại (`BypassCooldown`, `BypassMPCost`) hoặc tự thả ở `3000ms`: gỡ `CHARGE_BUFFS`, gửi `SkillStops (1583)` cho `377301`, đánh nón `60°` tầm `240..600px` (`1.58*(1+fraction)`), đẩy `360px` (`PushTargets`, `ClipTankMotion`), gắn `377303 (Đánh dấu bị đẩy Space)`. Nếu đường đẩy chạm tường -> phát `377331` gây sát thương đập tường + `377332 (Choáng 1000ms)`.
+  - Tụ lực tối đa `3000ms` (`Ready: 1`, dừng di chuyển, khóa chiêu khác) với `DamageReducePct: 0.5`, gắn `377321 (Miễn CC)`, `377322 (FX tụ lực)`, `377323 (Đổi nút Space sang 377311)`, `377324 (Khóa di chuyển/đánh)`, `377325 (Giảm 50% sát thương)`, đổi Slot 2 sang `377311`.
+  - Bấm lại (`BypassCooldown`, `BypassMPCost`) hoặc tự thả ở `3000ms`: gỡ `CHARGE_BUFFS`, gửi `SkillStops (1583)` cho `377301`, đánh nón `60°` tầm `240..600px` (`1.58*(1+fraction)`, `SkipStructures: true` không đánh công trình), đẩy từng mục tiêu đi `360px` (`PushDist: 360`, `ClipTankMotion`), gắn `377303 (Đánh dấu bị đẩy Space)`. Nếu đường đẩy chạm tường -> gây thêm `50%` máu đã mất + `377332 (Choáng 1000ms)`. Chỉ cộng stack / `+10 MP` khi `OnAreaHit(hitCount > 0)`.
 - **Kỹ năng R (`377401`):**
-  - Gồng `300ms`, quét nón `60°` tầm `360px` (`1.75x physical`), gắn `377403 (Làm chậm 75% giảm dần 2000ms)`, đẩy lùi `120px` tốc `720`.
+  - Gồng `300ms` (`Ready: 1`, dừng di chuyển, bị CC ngắt gồng), quét nón `60°` tầm `360px` (`1.75x physical`), gắn `377403 (Làm chậm 75% giảm dần 2000ms)`, kéo từng mục tiêu tối đa `120px` hướng về tâm con trỏ `Aimed(start, dest, 360, false)` (`PushMaxDist: 120`, tốc `720`).
+- **Xuyên 50% giáp Vật Lý (`377121` — `AttrPhysArmorIgnorePct = 33`):**
+  - Hỗ trợ `TypeParam == 33` trong `battle_tick.go` và `battle_aoe.go` qua `DamageParams.ArmorReduction` khi gây sát thương vật lý trong Chế Độ Nghiêm Túc.
 - **Dọn dẹp khi chết (`OnTakeDamage` với `isKill == true`):**
   - Tăng `castCancelGen` hủy E/R đang gồng, tắt `charging`/`serious`/`stacks`, gỡ `CHARGE_BUFFS`, trả Slot 2 về `377301` và gửi `SkillStops (1583)`.
 
@@ -34,9 +36,9 @@
 | MP & Tự hồi | `100 MP`, `+10 MP / 3000ms` | `100 MP`, `+10 MP / 3000ms` trong `OnTick` | Khớp |
 | Nội tại tích Stack | Mất `5% MaxHP` -> +1; đánh thường/skill (ICD 150/500ms) -> +1; 10 stack -> Nghiêm Túc `3s` hồi `5%` máu đã mất/500ms | Đủ `OnTakeDamage`, `OnBulletHit`, `OnAreaHit` + 6 tick `HealSelfMissingPct: 0.05` | Khớp |
 | Đánh thường (`377100`) | `1.0x`, `+5 MP`, +1 stack (ICD 150ms) | `DamageMult: 1.0`, `+5 MP`, +1 stack (ICD 150ms) | Khớp |
-| E (`377201`) | `15 MP`, CD `6s`, gồng `100ms`, lướt `480px` dừng ngay khi đụng địch đầu tiên, nổ `144px` (`2.25x`) + `377212 (Choáng 1000ms)` | `15 MP`, CD `6s`, gồng `100ms`, `ClearTankLanding` hết `480px` rồi nổ `144px` (`2.25x`) + `377212 (Choáng 1000ms)` | **Xấp xỉ** (chưa dừng giữa đường khi chạm địch) |
-| Space (`377301`/`377311`) | `60 MP`, CD `15s`, tụ `0..3s` giảm `50%` dmg + miễn CC, nón `60°` (`240..600px`), `1.58*(1+f)`, đẩy `360px`, đập tường `50%` máu đã mất + `377332 (Choáng 1000ms)` | Đủ `DamageReducePct: 0.5`, thả sớm `ClearDamageReduce` + `BypassCooldown/MP`, đẩy `360px`, `WallSlamMissingPct: 0.5` + `377332 (Choáng 1000ms)` | Khớp |
-| R (`377401`) | `25 MP`, CD `8s`, gồng `300ms`, nón `60°` (`360px`), `1.75x`, `377403 (Làm chậm 75% 2s)`, đẩy `120px`, thêm `max(0, count-1)` stack | Đủ gồng `300ms`, nón `360px`, `1.75x`, `377403 (Làm chậm 75% 2s)`, đẩy `120px`, `OnAreaHit(hitCount)` cộng đúng `hitCount` stack | Khớp |
+| E (`377201`) | `15 MP`, CD `6s`, gồng `100ms`, lướt `480px` dừng ngay khi đụng địch đầu tiên, nổ `144px` (`2.25x`) + `377212 (Choáng 1000ms)` | `15 MP`, CD `6s`, gồng `100ms` (`Ready: 1`, ngắt CC), dừng tại địch đầu tiên trên đường lướt, nổ `144px` (`2.25x`) + `377212`, `OnAreaHit(hitCount > 0)` | Khớp |
+| Space (`377301`/`377311`) | `60 MP`, CD `15s`, tụ `0..3s` giảm `50%` dmg + miễn CC, nón `60°` (`240..600px`), `1.58*(1+f)`, đẩy `360px`, đập tường `50%` máu đã mất + `377332 (Choáng 1000ms)` | `DamageReducePct: 0.5`, `Ready: 1 -> 0 -> 1583`, dừng di chuyển, khóa skill khác, `PushDist: 360`, `SkipStructures: true`, `WallSlamMissingPct: 0.5` + `377332`, `OnAreaHit(hitCount > 0)` | Khớp |
+| R (`377401`) | `25 MP`, CD `8s`, gồng `300ms`, nón `60°` (`360px`), `1.75x`, `377403 (Làm chậm 75% 2s)`, kéo về tâm `120px`, thêm `max(0, count-1)` stack | Gồng `300ms` (`Ready: 1`, ngắt CC), nón `360px`, `1.75x`, `377403`, kéo về tâm con trỏ `Aimed(..., 360, false)` với `PushMaxDist: 120`, `OnAreaHit(hitCount)` cộng đúng `hitCount` stack | Khớp |
 | Bot AI Kit | `bot_setup.py` (`10000102`) | `bot_tank_kits.go` (`case 10000102`) | Đã thêm |
 
 ---

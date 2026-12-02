@@ -85,6 +85,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if ev.TargetID != 0 && memberID != ev.TargetID {
 			continue
 		}
+		if ev.ExcludeTargetID != 0 && memberID == ev.ExcludeTargetID {
+			continue
+		}
 		pos := positions[memberID]
 		if ev.TargetID == 0 && (pos == nil || !inShape(float64(pos.X), float64(pos.Y), HitboxRadius)) {
 			continue
@@ -125,9 +128,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if ev.LowHPThreshold > 0 && ev.LowHPBonusMult > 0 && state.MaxHP > 0 && float64(state.HP) <= float64(state.MaxHP)*ev.LowHPThreshold {
 			hitRaw *= ev.LowHPBonusMult
 		}
-		executeNow := ev.ExecuteMaxHPPct > 0 && state.MaxHP > 0 && float64(state.HP) <= float64(state.MaxHP)*ev.ExecuteMaxHPPct
+		executeNow := ev.ExecuteMaxHPPct > 0 && (ev.ExecuteTargetID == 0 || ev.ExecuteTargetID == memberID) && state.MaxHP > 0 && float64(state.HP) <= float64(state.MaxHP)*ev.ExecuteMaxHPPct
 		hitPierce := pierce
-		var critBonus float64
+		var critBonus, armorReduction float64
 		if hasAttacker {
 			atkParam := AttrPhysAtk
 			pierceParam := AttrPhysPierce
@@ -142,6 +145,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			hitRaw = (hitRaw+flatBuildATK)*(1+attacker.BonusPctATK+AttrBonusLocked(attacker, now, AttrAllAtk, atkParam)) + AttrFlatBonusLocked(attacker, now, AttrAllAtk, atkParam)
 			hitPierce = (hitPierce+flatBuildPierce)*(1+AttrBonusLocked(attacker, now, AttrAllPierce, pierceParam)) + AttrFlatBonusLocked(attacker, now, AttrAllPierce, pierceParam)
 			critBonus = attacker.CritRateBonus
+			if ev.School != "energy" && ev.School != "true" {
+				armorReduction = math.Max(0, math.Min(1, AttrBonusLocked(attacker, now, AttrPhysArmorIgnorePct)))
+			}
 		}
 		defBonusPct := state.BonusPctArmor + AttrBonusLocked(state, now, AttrAllArmor, armorParam)
 		defBonusFlat := AttrFlatBonusLocked(state, now, AttrAllArmor, armorParam)
@@ -163,13 +169,14 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		} else {
 			isCrit = ev.ForceCrit || (ev.Basic && ev.School != "true" && rand.Float64() < critChance)
 			dmgF := CalculateDamage(DamageParams{
-				Raw:           hitRaw,
-				School:        ev.School,
-				Pierce:        hitPierce,
-				TargetArmor:   targetArmor,
-				DefBonusPct:   defBonusPct,
-				DefBonusFlat:  defBonusFlat,
-				IncomingBonus: incomingBonus,
+				Raw:            hitRaw,
+				School:         ev.School,
+				Pierce:         hitPierce,
+				TargetArmor:    targetArmor,
+				DefBonusPct:    defBonusPct,
+				DefBonusFlat:   defBonusFlat,
+				ArmorReduction: armorReduction,
+				IncomingBonus:  incomingBonus,
 				Reductions:    reductions,
 				Critical:      isCrit,
 			})
@@ -191,20 +198,47 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				}
 			}
 			if !ccImmune && state.DamageImmuneUntil <= now {
-				px, py := ClipTankMotion(bs.MoveWalls, pos.X, pos.Y, ev.PushDestX, ev.PushDestY, bs.MapBounds)
-				if ev.WallSlamMissingPct > 0 && (px != ev.PushDestX || py != ev.PushDestY) {
-					estHP := state.HP - damage
-					if estHP < 0 {
-						estHP = 0
-					}
-					if estHP < state.MaxHP {
-						slamDmg := int32(math.Round(float64(state.MaxHP-estHP) * ev.WallSlamMissingPct))
-						if slamDmg > 0 {
-							damage += slamDmg
+				destX, destY := ev.PushDestX, ev.PushDestY
+				if ev.PushDist > 0 {
+					endX := pos.X + (ev.DestX - ev.StartX)
+					endY := pos.Y + (ev.DestY - ev.StartY)
+					destX, destY = Aimed(pos.X, pos.Y, endX, endY, ev.PushDist, true)
+				} else if ev.PushMaxDist > 0 {
+					destX, destY = Aimed(pos.X, pos.Y, ev.PushDestX, ev.PushDestY, ev.PushMaxDist, false)
+				}
+				px, py := ClipTankMotion(bs.MoveWalls, pos.X, pos.Y, destX, destY, bs.MapBounds)
+				if ev.WallSlamMissingPct > 0 && (px != destX || py != destY) {
+					if ev.WallSlamDelayed {
+						slamDur := int64(20)
+						if ev.PushSpeed > 0 {
+							sDist := math.Hypot(float64(px-pos.X), float64(py-pos.Y))
+							slamDur = int64(math.Round(sDist * 1000.0 / float64(ev.PushSpeed)))
+							if slamDur < 20 {
+								slamDur = 20
+							}
 						}
-					}
-					if ev.WallSlamBuff > 0 {
-						bs.applyBuffLocked(BuffEvent{TargetID: memberID, TemplateID: ev.WallSlamBuff, InstID: ev.WallSlamBuff}, ownerID, now)
+						bs.PendingWallSlams = append(bs.PendingWallSlams, PendingWallSlam{
+							TriggerAt:  now + slamDur,
+							TargetID:   memberID,
+							AttackerID: ownerID,
+							SkillID:    ev.Template,
+							MissingPct: ev.WallSlamMissingPct,
+							BuffID:     ev.WallSlamBuff,
+						})
+					} else {
+						estHP := state.HP - damage
+						if estHP < 0 {
+							estHP = 0
+						}
+						if estHP < state.MaxHP {
+							slamDmg := int32(math.Round(float64(state.MaxHP-estHP) * ev.WallSlamMissingPct))
+							if slamDmg > 0 {
+								damage += slamDmg
+							}
+						}
+						if ev.WallSlamBuff > 0 {
+							bs.applyBuffLocked(BuffEvent{TargetID: memberID, TemplateID: ev.WallSlamBuff, InstID: ev.WallSlamBuff}, ownerID, now)
+						}
 					}
 				}
 				if nav := bs.BotNav[memberID]; nav != nil {
@@ -379,6 +413,10 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if !npc.Alive || (npc.Camp != 0 && npc.Camp == ownerCamp) {
 			continue
 		}
+		isStructure := npc.Template == 20006 || npc.Template == 20017 || npc.Template == 353201 || (bs.Mode.PveState == nil && (npc.Type == 3 || npc.Type == 4))
+		if ev.SkipStructures && isStructure {
+			continue
+		}
 		halfW := float64(npc.Width) / 2.0
 		if halfW <= 0 {
 			halfW = 36
@@ -393,7 +431,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		}
 		var npcDmg int32
 		if npc.Type == 3 || npc.Type == 4 || npc.Type == 6 {
-			npcDmg = int32(npcRaw)
+			dmgF := npcRaw
+			if ev.StructureDmgMult > 0 && isStructure {
+				dmgF *= ev.StructureDmgMult
+			}
+			npcDmg = int32(dmgF)
 		} else {
 			npcDmg = npc.MaxHP / 4
 		}

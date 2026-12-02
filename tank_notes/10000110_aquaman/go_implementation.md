@@ -18,13 +18,15 @@
 - **SceneItem Xoáy nước (`385212`):**
   - Tạo bằng `ObjectEvent{Template: 385212, LifeMS: 1000, DestroyOnExpire: true}` để client phát đúng animation xóa vật thể `sceneItem_si_haiwang_e02` khi xoáy nước nổ.
 - **Đạn cường hóa thứ 3 (`385111`):**
-  - Dùng `Piercing: true` trên `FireEvent` — engine Go (`handler_battle.go` & `battle_tick.go`) cho phép đạn `Piercing` đi xuyên tường tĩnh và xuyên nhiều mục tiêu.
+  - Dùng `Piercing: true, ThroughWalls: true` trên `FireEvent` — engine Go (`handler_battle.go` & `battle_tick.go`) cho phép đạn `Piercing` đi xuyên tường tĩnh và xuyên nhiều mục tiêu; `battle_tick.go` phát `BulletHits` cho cả tướng/bot (`bs.States`) lẫn Trụ/Nhà chính/Quái & Boss PvE/Xe bom (`npc.Type == 3, 4, 7`, loại trừ `Type 1, 6`).
+- **Sóng Trầm Luân E (`385201`):**
+  - Hấp thụ mọi đạn thường & skill bay của địch (`AbsorbWave` trong `battle_tick.go`) dọc theo đường lướt khi `385202` còn hiệu lực; ngắt lướt & hủy `dashGen` nếu dính CC (`ctx.Controlled` trong `OnTick`); kéo tức thì (`PushSpeed: 0, PushMoveType: 5`) khi xoáy nước nổ.
 - **Khiên Space (`385315 - Khiên 100% MaxHP giảm dần`) & Tụ lực (`385301` -> `385321`):**
-  - Tụ lực gắn 5 buff `CHARGE`: `385311 (Miễn CC)`, `385312 (FX tụ lực)`, `385313 (Đổi nút Space sang 385321)`, `385314 (Khóa di chuyển/đánh)`, `385316 (Khóa thả sớm 750ms đầu)`, cấp khiên `MaxHPPct: 1.0`.
-  - Bấm Space lần 2 sau `>= 750ms` kích hoạt thả sớm với `BypassCooldown: true, BypassMPCost: true`; quá `3000ms` tự động thả trong `OnTick`.
+  - Bắt đầu tụ lực phát `MoveEvent` dừng di chuyển (`MoveType: 5`), gắn 5 buff `CHARGE`: `385311 (Miễn CC)`, `385312 (FX tụ lực)`, `385313 (Đổi nút Space sang 385321)`, `385314 (Khóa di chuyển/đánh)`, `385316 (Khóa thả sớm 750ms đầu)`, cấp khiên `MaxHPPct: 1.0`.
+  - Bấm Space lần 2 sau `>= 750ms` kích hoạt thả sớm với `BypassCooldown: true, BypassMPCost: true`; quá `3000ms` tự động thả trong `OnTick`; gắn `SkipStructures: true` để không gây sát thương lên công trình; phát `Ready: 1 -> 0` + `SkillStops (1583)`.
   - Khiên suy giảm `-5% MaxHP` mỗi `250ms` trong `OnTick` tối đa `20` lần (`5000ms`).
-- **Dọn dẹp khi chết (`OnTakeDamage` với `isKill == true`):**
-  - Tăng `dashGen` để hủy timer E1->E2 còn treo, tắt trạng thái tụ lực & khiên, gỡ buff `CHARGE` và buff R combo, trả lại Slot 2 (`385301`) và Slot 10 (`385401`).
+- **Dọn dẹp khi chết (`OnTakeDamage` với `Killed == true`):**
+  - Tăng `dashGen` để hủy timer E1->E2 còn treo, tắt trạng thái tụ lực & khiên, gỡ buff `CHARGE` và buff R combo, phát `SkillStops (1583)` cho `385301` nếu chết giữa lúc tụ lực, trả lại Slot 2 (`385301`) và Slot 10 (`385401`).
 
 ---
 

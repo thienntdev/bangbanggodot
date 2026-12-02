@@ -105,10 +105,6 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	defer q.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	passiveMult := 1.0
-	if quanVuTargetLowHP(ctx, targetID) {
-		passiveMult = 1.25
-	}
 
 	switch slotNo {
 	case 0:
@@ -116,15 +112,17 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		return ActionResult{
 			BypassMPCost: true,
 			Fires: []FireEvent{{
-				Template:   qvBasicBlade,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      tx,
-				DestY:      ty,
-				Speed:      560,
-				DamageMult: 1.0 * passiveMult,
-				School:     "physical",
-				Basic:      true,
+				Template:       qvBasicBlade,
+				StartX:         ctx.PosX,
+				StartY:         ctx.PosY,
+				DestX:          tx,
+				DestY:          ty,
+				Speed:          560,
+				DamageMult:     1.0,
+				School:         "physical",
+				Basic:          true,
+				LowHPThreshold: 0.50,
+				LowHPBonusMult: 1.25,
 			}},
 		}
 
@@ -223,7 +221,7 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					DestY:          ly,
 					Radius:         72,
 					School:         "physical",
-					DamageMult:     0.5 * passiveMult,
+					DamageMult:     1.5, // 1.5x instant + 3 bleed ticks x 0.5x (LowHPBonusMult applies +25% once)
 					LowHPThreshold: 0.50,
 					LowHPBonusMult: 1.25,
 					OnHitBuffs:     []uint32{qvSkillE2, qvBuffEBleed},
@@ -234,6 +232,9 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 		// E1 (331201): 480px dash (crosses walls per Python), stops if colliding with an enemy along the path.
 		// IMPORTANT: Do NOT attach Cooldowns to E1 because Msg 1572 would overwrite Msg 1579 SlotSwap on client!
+		if q.eCoolEndMS > now {
+			return ActionResult{}
+		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		tx, ty = ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
 		if len(ctx.Actors) > 0 {
@@ -268,8 +269,7 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		q.eSecondUntilMS = now + 3000
 		q.eCoolEndMS = now + 8000
 		return ActionResult{
-			BypassMPCost:   true,
-			BypassCooldown: true,
+			BypassMPCost: true,
 			SlotSwaps: []SlotSwapEvent{{
 				SlotNo:  1,
 				SkillID: qvSkillE2,
@@ -303,7 +303,7 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				Radius:         dist,
 				HalfWidth:      48,
 				School:         "physical",
-				DamageMult:     2.0,
+				DamageMult:     1.5, // In-game text: "gây 150% Sát Thương Vật Lý"
 				LowHPThreshold: 0.50,
 				LowHPBonusMult: 1.25,
 				OnHitBuffs:     []uint32{qvBuffERoot},
@@ -356,17 +356,17 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			AreaHits: []AreaHitEvent{{
 				Shape:           "circle",
 				Template:        qvSkillSpace,
-				TargetID:        targetID,
 				StartX:          tx,
 				StartY:          ty,
 				DestX:           tx,
 				DestY:           ty,
 				Radius:          168,
 				School:          "physical",
-				DamageMult:      3.6 * passiveMult,
+				DamageMult:      3.6, // LowHPThreshold/LowHPBonusMult in AreaHitEvent applies +25% once
 				LowHPThreshold:  0.50,
 				LowHPBonusMult:  1.25,
 				ExecuteMaxHPPct: 0.30,
+				ExecuteTargetID: targetID, // Text: only primary target <=30% HP is executed; nearby enemies take 360% + knockback
 				PushTargets:     true,
 				PushDestX:       pushX,
 				PushDestY:       pushY,
@@ -418,6 +418,11 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					if hitCount <= 0 {
 						return ActionResult{}
 					}
+					q.mu.Lock()
+					if q.eCoolEndMS > 0 {
+						q.eCoolEndMS -= 800
+					}
+					q.mu.Unlock()
 					return ActionResult{
 						DamageReducePct: 0.50,
 						DamageReduceMS:  1500,
@@ -426,6 +431,11 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 							TemplateID: qvBuffRDR,
 							Stacks:     1,
 							DurationMS: 1500,
+						}},
+						CooldownPcts: []CooldownPctEvent{{
+							SlotNo:         1,
+							SkillID:        qvSkillE1,
+							TotalReducePct: 0.10, // In-game text: "giảm 10% hồi chiêu 【E】" on effective total CD
 						}},
 					}
 				},

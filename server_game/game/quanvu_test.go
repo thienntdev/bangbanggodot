@@ -48,7 +48,7 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 
 	// E1 -> E2 swap: E1 MUST NOT emit Cooldowns (would overwrite 1579 swap on client!)
 	e1 := b.OnUseSkill(ctx, 1, 0, 800, 500)
-	if len(e1.SlotSwaps) != 1 || e1.SlotSwaps[0].SkillID != qvSkillE2 || e1.AreaHits[0].DamageMult != 2.0 {
+	if len(e1.SlotSwaps) != 1 || e1.SlotSwaps[0].SkillID != qvSkillE2 || e1.AreaHits[0].DamageMult != 1.5 {
 		t.Fatalf("unexpected E1 result: %+v", e1)
 	}
 	if len(e1.Cooldowns) != 0 {
@@ -61,16 +61,23 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 	if len(e2.SlotSwaps) != 1 || e2.SlotSwaps[0].SkillID != qvSkillE1 || e2.Cooldowns[0].CooldownMS != 8000 {
 		t.Fatalf("unexpected E2 result: %+v", e2)
 	}
-	if len(e2.Delayed) != 3 {
-		t.Fatalf("expected 3 bleed ticks on E2 (0.5x + 3*0.5x), got %d", len(e2.Delayed))
+	if len(e2.Delayed) != 3 || len(e2.AreaHits) != 1 || e2.AreaHits[0].DamageMult != 1.5 {
+		t.Fatalf("expected 1.5x instant + 3 bleed ticks on E2, got areaHits=%+v delayed=%d", e2.AreaHits, len(e2.Delayed))
 	}
 
-	// Passive +25% damage vs target < 50% HP
-	lowCtx := newQuanVuTestCtx()
-	lowCtx.Actors = []ActorPosSnapshot{{ID: 206, Camp: 2, X: 650, Y: 500, HP: 400, MaxHP: 1000, Alive: true}}
-	lowBasic := b.OnUseSkill(lowCtx, 0, 206, 650, 500)
-	if len(lowBasic.Fires) != 1 || lowBasic.Fires[0].DamageMult != 1.25 {
-		t.Fatalf("expected 1.25x passive multiplier vs <50%% HP target, got %+v", lowBasic.Fires)
+	// Passive +25% damage vs target < 50% HP works even on free-aim basic attacks (targetID == 0)
+	if len(basic.Fires) != 1 || basic.Fires[0].LowHPThreshold != 0.50 || basic.Fires[0].LowHPBonusMult != 1.25 {
+		t.Fatalf("expected 0.50/1.25x passive threshold on basic fire, got %+v", basic.Fires)
+	}
+	bs := NewBattleState(10)
+	bs.States[106] = &MemberState{Camp: 1, TankID: 10000056, Alive: true}
+	bs.States[206] = &MemberState{Camp: 2, TankID: 10000019, HP: 1000, MaxHP: 1000, Alive: true}
+	bf := &BulletFlight{OwnerID: 106, Power: 250, DamageMult: 1.0, School: "physical", LowHPThreshold: 0.50, LowHPBonusMult: 1.25}
+	dmgFull, _ := bs.calculateDamageEx(bf, 206, 1000)
+	bs.States[206].HP = 400
+	dmgLow, _ := bs.calculateDamageEx(bf, 206, 1000)
+	if dmgLow <= dmgFull {
+		t.Fatalf("expected +25%% passive bullet damage when target <50%% HP (full=%d, low=%d)", dmgFull, dmgLow)
 	}
 
 	// R 3 charges + stack metadata + DR callback
@@ -84,6 +91,9 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 	cb := r1.AreaHits[0].OnAreaHit(1)
 	if cb.DamageReducePct != 0.50 || cb.DamageReduceMS != 1500 {
 		t.Fatalf("unexpected R DR callback: %+v", cb)
+	}
+	if len(cb.CooldownPcts) != 1 || cb.CooldownPcts[0].SlotNo != 1 || cb.CooldownPcts[0].TotalReducePct != 0.10 {
+		t.Fatalf("expected R hit to reduce E cooldown by 10%% of effective total CD, got %+v", cb.CooldownPcts)
 	}
 
 	// Space (30% HP execute) + OnKill reset

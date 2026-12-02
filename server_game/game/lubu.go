@@ -1,6 +1,7 @@
 package game
 
 import (
+	"sync"
 	"time"
 )
 
@@ -28,35 +29,57 @@ func init() {
 //     On hit: slow(349402) + gain 20 MP. CD: 6s. Cost: 20 MP
 type LuBuBehavior struct {
 	DefaultBehavior
-	empowered    bool
-	empowerUntil int64
-	lockedUntil  int64
-	eRecast      bool  // true when E recast (349204 buff) is available
-	eRecastUntil int64
-	nextRegenAt  int64 // passive MP regen timer (+10 MP every 5s)
+	mu             sync.Mutex
+	epoch          uint64
+	empowered      bool
+	empowerUntil   int64
+	lockedUntil    int64
+	eRecast        bool // true when E recast (349204 buff) is available
+	eRecastUntil   int64
+	eCooldownUntil int64 // tracks E1 8000ms cooldown end to restore remaining CD after E2/expiry
+	nextRegenAt    int64 // passive MP regen timer (+10 MP every 5s)
 }
 
 func (lb *LuBuBehavior) OnSpawn(ctx *ActorContext) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	lb.epoch++
 	lb.empowered = false
 	lb.empowerUntil = 0
 	lb.lockedUntil = 0
 	lb.eRecast = false
 	lb.eRecastUntil = 0
+	lb.eCooldownUntil = 0
 	lb.nextRegenAt = 0
 }
 
+func (lb *LuBuBehavior) OnDead(ctx *ActorContext) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	lb.epoch++
+	lb.empowered = false
+	lb.empowerUntil = 0
+	lb.lockedUntil = 0
+	lb.eRecast = false
+	lb.eRecastUntil = 0
+}
+
 // empower grants the passive empower state: shield (349112, 15% max HP)
-// + enhanced basic buff (349111/349113/349114) + slot swap to 349121.
+// + enhanced basic buff (349111/349113/349114, PersistTime 1500ms) + slot swap to 349121.
 // Called on every E / Space / R cast (Python: lubu_actions.py line 170).
 func (lb *LuBuBehavior) empower(actorID uint32) (buffs []BuffEvent, swaps []SlotSwapEvent, delayed []DelayedAction, shields []ShieldEvent) {
-	until := time.Now().UnixMilli() + 5000
+	lb.mu.Lock()
+	until := time.Now().UnixMilli() + 1500
+	ep := lb.epoch
 	lb.empowered = true
 	lb.empowerUntil = until
+	lb.mu.Unlock()
+
 	buffs = []BuffEvent{
-		{TargetID: actorID, TemplateID: 349111, InstID: 349111, Stacks: 1, DurationMS: 5000},
+		{TargetID: actorID, TemplateID: 349111, InstID: 349111, Stacks: 1, DurationMS: 1500},
 		{TargetID: actorID, TemplateID: 349112, InstID: 349112, Stacks: 1, DurationMS: 1500}, // buff/buff_lvbu01 shield visual
-		{TargetID: actorID, TemplateID: 349113, InstID: 349113, Stacks: 1, DurationMS: 5000},
-		{TargetID: actorID, TemplateID: 349114, InstID: 349114, Stacks: 1, DurationMS: 1500}, // shield visual: 1.5s per in-game desc
+		{TargetID: actorID, TemplateID: 349113, InstID: 349113, Stacks: 1, DurationMS: 1500},
+		{TargetID: actorID, TemplateID: 349114, InstID: 349114, Stacks: 1, DurationMS: 1500},
 	}
 	shields = []ShieldEvent{
 		{TargetID: actorID, MaxHPPct: 0.15}, // add_shield(349112, max_hp*0.15)
@@ -66,12 +89,15 @@ func (lb *LuBuBehavior) empower(actorID uint32) (buffs []BuffEvent, swaps []Slot
 	}
 	delayed = []DelayedAction{
 		{
-			DelayMS: 5000,
+			DelayMS: 1500,
 			Run: func() ActionResult {
-				if !lb.empowered || lb.empowerUntil != until {
-					return ActionResult{} // already consumed or refreshed by another skill
+				lb.mu.Lock()
+				if lb.epoch != ep || !lb.empowered || lb.empowerUntil != until {
+					lb.mu.Unlock()
+					return ActionResult{} // already consumed, refreshed, or actor died
 				}
-				b, sw := lb.consumeEmpower(actorID)
+				b, sw := lb.consumeEmpowerLocked(actorID)
+				lb.mu.Unlock()
 				return ActionResult{Buffs: b, SlotSwaps: sw}
 			},
 		},
@@ -79,7 +105,7 @@ func (lb *LuBuBehavior) empower(actorID uint32) (buffs []BuffEvent, swaps []Slot
 	return
 }
 
-func (lb *LuBuBehavior) consumeEmpower(actorID uint32) ([]BuffEvent, []SlotSwapEvent) {
+func (lb *LuBuBehavior) consumeEmpowerLocked(actorID uint32) ([]BuffEvent, []SlotSwapEvent) {
 	lb.empowered = false
 	lb.empowerUntil = 0
 	buffs := []BuffEvent{
@@ -103,11 +129,18 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		// Basic attack: 349100 (normal, power*1) or 349121 (enhanced, power*2)
 		// Python: self.shoot(349121 if enhanced else 349100, start, dest, now,
 		//         power*(2 if enhanced else 1), school='physical', basic=True)
-		if lb.empowered && now < lb.empowerUntil {
+		lb.mu.Lock()
+		isEmp := lb.empowered && now < lb.empowerUntil
+		var buffs []BuffEvent
+		var swaps []SlotSwapEvent
+		if isEmp {
+			buffs, swaps = lb.consumeEmpowerLocked(ctx.ActorID)
+		}
+		lb.mu.Unlock()
+		if isEmp {
 			startX, startY := ctx.PosX, ctx.PosY
-			// Enhanced basic: 480 range (SkillTemplate 349121 FlyRange=480), 2x power
+			// Enhanced basic: 480 range (SkillTemplate 349121 FlyRange=480), 2.0x power (Python parity)
 			enhDestX, enhDestY := ProjectDest(startX, startY, destX, destY, 480)
-			buffs, swaps := lb.consumeEmpower(ctx.ActorID)
 			fireCD := uint32(900)
 			if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
 				fireCD = uint32(ctx.Config.FireRateMS)
@@ -115,17 +148,17 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			return ActionResult{
 				Fires: []FireEvent{
 					{
-						Template:   349121,
-						StartX:     startX,
-						StartY:     startY,
-						DestX:      enhDestX,
-						DestY:      enhDestY,
-						Speed:      640, // FlyRange 480 / LifeTime 750ms ≈ 640
-						DamageMult: 1.5, // In-game desc: enhanced basic deals 1.5x damage
-						School:     "physical",
-						Basic:      true,
-						ForceCrit:      true, // enhanced basic after skill always crits
-					CritMultiplier: 1.5,  // in-game desc: "gây chỉ mạng 1.5 lần"
+						Template:       349121,
+						StartX:         startX,
+						StartY:         startY,
+						DestX:          enhDestX,
+						DestY:          enhDestY,
+						Speed:          640, // FlyRange 480 / LifeTime 750ms ≈ 640
+						DamageMult:     1.0, // Base 1.0x * CritMultiplier 1.5x = 1.5x total
+						School:         "physical",
+						Basic:          true,
+						ForceCrit:      true, // In-game text: "gây chí mạng 1,5 lần"
+						CritMultiplier: 1.5,
 					},
 				},
 				Buffs:     buffs,
@@ -139,18 +172,25 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		return lb.DefaultBehavior.OnUseSkill(ctx, 0, targetID, destX, destY)
 
 	case 1:
-		// E (349201): two modes - first cast (dash) and recast (349211 cone sweep)
+		// E (349201): two modes - first cast (blink after 50ms) and recast (349211 cone sweep)
 		// Python: second = slot==1 and self.has_buff(349204, now)
-		if lb.eRecast && now < lb.eRecastUntil {
-			// E recast (349211): instant 180° cone sweep, 168 radius, 1.58x physical
-			// Python: in_cone(target, start, dest, 168, 180) → damage power*D('1.58')
-			//         + self.restore_hp((self.max_hp-self.hp)*D('.15'), now) per hit
-			startX, startY := ctx.PosX, ctx.PosY
-			sweepX, sweepY := ProjectDest(startX, startY, destX, destY, 168)
+		lb.mu.Lock()
+		canRecast := lb.eRecast && now < lb.eRecastUntil
+		if canRecast {
 			lb.eRecast = false
 			lb.eRecastUntil = 0
-			// Every E/Space/R triggers empower (Python line 170)
+			remCD := lb.eCooldownUntil - now
+			lb.mu.Unlock()
+
+			// E recast (349211): instant 180° cone sweep, 168 radius, 1.58x physical
+			// Python: does NOT reset 8000ms cooldown; restores remaining E1 cooldown on slot 1.
+			startX, startY := ctx.PosX, ctx.PosY
+			sweepX, sweepY := ProjectDest(startX, startY, destX, destY, 168)
 			empBuffs, empSwaps, empDelayed, empShields := lb.empower(ctx.ActorID)
+			var revertCD uint32
+			if remCD > 0 {
+				revertCD = uint32(remCD)
+			}
 			return ActionResult{
 				BypassMPCost:   true, // E recast costs 0 MP
 				BypassCooldown: true, // E recast bypasses cooldown
@@ -165,103 +205,136 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				},
 				AreaHits: []AreaHitEvent{
 					{
-						Shape:      "cone",
-						Template:   349211,
-						StartX:     startX,
-						StartY:     startY,
-						DestX:      sweepX,
-						DestY:      sweepY,
-						Radius:     168,
-						AngleDeg:   180,
-						School:     "physical",
-						DamageMult: GetEffectAddVal(349211, 1.58),
-						HealMissingPct: 0.15, // In-game: heals 15% of MISSING HP per target hit
-
+						Shape:          "cone",
+						Template:       349211,
+						StartX:         startX,
+						StartY:         startY,
+						DestX:          sweepX,
+						DestY:          sweepY,
+						Radius:         168,
+						AngleDeg:       180,
+						School:         "physical",
+						DamageMult:     GetEffectAddVal(349211, 1.58),
+						HealMissingPct: 0.15, // Python/in-game: heals 15% of missing HP per target hit
 					},
 				},
 				Buffs: append(empBuffs,
 					BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: 349204},
 				),
 				SlotSwaps: append(empSwaps,
-					SlotSwapEvent{SlotNo: 1, SkillID: 349201}, // revert E slot back to normal
+					SlotSwapEvent{SlotNo: 1, SkillID: 349201, CooldownMS: revertCD},
 				),
-				Shields:   empShields,
-				Cooldowns: []CooldownEvent{
-					{SlotNo: 1, SkillID: 349201, CooldownMS: 8000},
-				},
+				Shields: empShields,
 				Delayed: empDelayed,
 			}
 		}
-		// E first cast: dash to blink_destination(start, aimed(start,dest,240))
-		// Python: aimed(start,dest,240) → fixed=False → min(actual_distance, 240)
+
+		// E first cast (349201): stop for 50ms windup, then blink_destination + 168px AOE 1.55x
+		// Python: aimed(start, dest, 240, fixed=False) -> _queue(now+50, 'lubu_arrive')
 		startX, startY := ctx.PosX, ctx.PosY
 		intendedX, intendedY := Aimed(startX, startY, destX, destY, 240, false)
 		dashX, dashY := ClearTankLanding(ctx.Walls, startX, startY, intendedX, intendedY, ctx.Bounds)
 		actorID := ctx.ActorID
-		// Empower on every skill cast
-		empBuffs, empSwaps, empDelayed, empShields := lb.empower(actorID)
+		ep := lb.epoch
 		lb.lockedUntil = now + 50
+		lb.eCooldownUntil = now + 8000
+		lb.mu.Unlock()
+
+		empBuffs, empSwaps, empDelayed, empShields := lb.empower(actorID)
 		return ActionResult{
-			Skills: []SkillEvent{
-				{
-					Template: 349201,
-					StartX:   startX,
-					StartY:   startY,
-					DestX:    dashX,
-					DestY:    dashY,
-					Ready:    1,
-				},
-			},
-			Moves: []MoveEvent{
-				{DestX: dashX, DestY: dashY, Speed: 960, MoveType: 3},
-			},
 			Buffs:     empBuffs,
 			SlotSwaps: empSwaps,
 			Shields:   empShields,
 			Cooldowns: []CooldownEvent{
-				// Python: self.cooldowns[1] = now + self.skill_cooldown(8000)
 				{SlotNo: 1, SkillID: 349201, CooldownMS: 8000},
 			},
 			Delayed: append(empDelayed, DelayedAction{
 				DelayMS: 50, // Python: self._queue(now+50, 'lubu_arrive', self.ready)
 				Run: func() ActionResult {
-					var res ActionResult
-					res.Skills = []SkillEvent{
-						{
-							Template: 349201,
-							StartX:   startX,
-							StartY:   startY,
-							DestX:    dashX,
-							DestY:    dashY,
-							Ready:    0, // landing
+					lb.mu.Lock()
+					if lb.epoch != ep {
+						lb.mu.Unlock()
+						return ActionResult{}
+					}
+					lb.mu.Unlock()
+
+					return ActionResult{
+						Moves: []MoveEvent{
+							{DestX: dashX, DestY: dashY, Speed: 0, MoveType: 5},
+						},
+						Skills: []SkillEvent{
+							{
+								Template: 349201, // a/e/index.json: 's': 55061 (blow/skill_lvbu04)
+								StartX:   startX,
+								StartY:   startY,
+								DestX:    dashX,
+								DestY:    dashY,
+							},
+						},
+						AreaHits: []AreaHitEvent{
+							{
+								Shape:      "circle",
+								Template:   349202,
+								StartX:     dashX,
+								StartY:     dashY,
+								DestX:      dashX,
+								DestY:      dashY,
+								Radius:     168,
+								School:     "physical",
+								DamageMult: GetEffectAddVal(349202, 1.55),
+								OnHitBuffs: []uint32{349205, 349203},
+								OnAreaHit: func(hitCount int) ActionResult {
+									if hitCount <= 0 {
+										return ActionResult{} // Python: only grant 349204 if landed
+									}
+									hitNow := time.Now().UnixMilli()
+									recastUntil := hitNow + 3000 // BuffTemplate 349204 PersistTime = 3000ms
+									lb.mu.Lock()
+									if lb.epoch != ep {
+										lb.mu.Unlock()
+										return ActionResult{}
+									}
+									lb.eRecast = true
+									lb.eRecastUntil = recastUntil
+									lb.mu.Unlock()
+
+									return ActionResult{
+										Buffs: []BuffEvent{
+											{TargetID: actorID, TemplateID: 349204, InstID: 349204, Stacks: 1, DurationMS: 3000},
+										},
+										SlotSwaps: []SlotSwapEvent{
+											{SlotNo: 1, SkillID: 349211, CooldownMS: 0},
+										},
+										Delayed: []DelayedAction{
+											{
+												DelayMS: 3000,
+												Run: func() ActionResult {
+													lb.mu.Lock()
+													if lb.epoch != ep || !lb.eRecast || lb.eRecastUntil != recastUntil {
+														lb.mu.Unlock()
+														return ActionResult{}
+													}
+													lb.eRecast = false
+													lb.eRecastUntil = 0
+													remCD := lb.eCooldownUntil - time.Now().UnixMilli()
+													lb.mu.Unlock()
+													var revertCD uint32
+													if remCD > 0 {
+														revertCD = uint32(remCD)
+													}
+													return ActionResult{
+														SlotSwaps: []SlotSwapEvent{
+															{SlotNo: 1, SkillID: 349201, CooldownMS: revertCD},
+														},
+													}
+												},
+											},
+										},
+									}
+								},
+							},
 						},
 					}
-					// Python: circle AOE 168 radius, power*1.55x
-					// + buffs 349205 (stun) + 349203 (slow)
-					res.AreaHits = []AreaHitEvent{
-						{
-							Shape:      "circle",
-							Template:   349202,
-							StartX:     dashX,
-							StartY:     dashY,
-							DestX:      dashX,
-							DestY:      dashY,
-							Radius:     168,
-							School:     "physical",
-							DamageMult: GetEffectAddVal(349202, 1.55),
-							OnHitBuffs: []uint32{349205, 349203},
-						},
-					}
-					// Python: if landed → grant recast buff (349204) + swap slot
-					lb.eRecast = true
-					lb.eRecastUntil = now + 8000 // recast available until E CD expires
-					res.Buffs = []BuffEvent{
-						{TargetID: actorID, TemplateID: 349204, InstID: 349204, Stacks: 1, DurationMS: 8000},
-					}
-					res.SlotSwaps = []SlotSwapEvent{
-						{SlotNo: 1, SkillID: 349211, CooldownMS: 0},
-					}
-					return res
 				},
 			}),
 		}
@@ -277,7 +350,10 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		blinkX, blinkY := ClearTankLanding(ctx.Walls, startX, startY, intendedX, intendedY, ctx.Bounds)
 		actorID := ctx.ActorID
 		camp := ctx.Camp
+		lb.mu.Lock()
+		ep := lb.epoch
 		lb.lockedUntil = now + 1000
+		lb.mu.Unlock()
 		empBuffs, empSwaps, empDelayed, empShields := lb.empower(actorID)
 		return ActionResult{
 			ImmuneMS: 1000,
@@ -305,6 +381,12 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			Delayed: append(empDelayed, DelayedAction{
 				DelayMS: 1000,
 				Run: func() ActionResult {
+					lb.mu.Lock()
+					if lb.epoch != ep {
+						lb.mu.Unlock()
+						return ActionResult{}
+					}
+					lb.mu.Unlock()
 					return ActionResult{
 						Moves: []MoveEvent{
 							{DestX: blinkX, DestY: blinkY, Speed: 0, MoveType: 5},
@@ -354,16 +436,17 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		return ActionResult{
 			Fires: []FireEvent{
 				{
-					Template:   349401,
-					StartX:     startX,
-					StartY:     startY,
-					DestX:      shotDestX,
-					DestY:      shotDestY,
-					Speed:      685, // FlyRange 480 / LifeTime 700ms ≈ 685
-					DamageMult: rMult,
-					School:     "physical",
-					Basic:      true,
-					Piercing:   true, // R pierces through all targets
+					Template:     349401,
+					StartX:       startX,
+					StartY:       startY,
+					DestX:        shotDestX,
+					DestY:        shotDestY,
+					Speed:        685, // FlyRange 480 / LifeTime 700ms ≈ 685
+					DamageMult:   rMult,
+					School:       "physical",
+					Basic:        false, // In-game text: "Tính chất: Kỹ năng"
+					Piercing:     true,  // R pierces through all targets
+					ThroughWalls: true,  // Python: through_walls=True
 				},
 			},
 			Buffs:     empBuffs,
@@ -395,53 +478,55 @@ func (lb *LuBuBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 		res.MPGain = 20
 
 	case 349100:
-		// Normal basic hit: splash AOE 96px radius around impact + gain 5 MP
-		// In-game: "đánh thường trúng mục tiêu hồi 5 điểm năng lượng"
+		// Normal basic hit: splash AOE 96px radius around impact (excluding primary target) + gain 5 MP
+		// Python: 1.0x basic splash 96px, +5 MP once per volley
 		res.Skills = []SkillEvent{
 			{Template: 349100, StartX: ctx.TargetX, StartY: ctx.TargetY, DestX: ctx.TargetX, DestY: ctx.TargetY},
 		}
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:      "circle",
-			Template:   349100,
-			StartX:     ctx.TargetX,
-			StartY:     ctx.TargetY,
-			DestX:      ctx.TargetX,
-			DestY:      ctx.TargetY,
-			Radius:     96,
-			School:     "physical",
-			DamageMult: 1.0,
-			Basic:      true,
+			Shape:           "circle",
+			Template:        349100,
+			StartX:          ctx.TargetX,
+			StartY:          ctx.TargetY,
+			DestX:           ctx.TargetX,
+			DestY:           ctx.TargetY,
+			Radius:          96,
+			School:          "physical",
+			DamageMult:      1.0,
+			Basic:           true,
+			ExcludeTargetID: targetID,
 		})
 		res.MPGain = 5
 
 	case 349121:
-		// Enhanced basic hit: splash AOE 120px radius + reduce all skill CDs by 1s + gain 10 MP
-		// In-game: "đòn đánh thường kế tiếp... hồi 10 điểm năng lượng"
+		// Enhanced basic hit: splash AOE 120px radius (excluding primary target) + reduce all skill CDs by flat 1000ms + gain 10 MP
+		// In-game text: "gây chí mạng 1,5 lần và hồi 10 điểm năng lượng; nếu đòn đánh thường đó gây sát thương còn giảm 1 giây hồi chiêu mọi kỹ năng"
 		res.Skills = []SkillEvent{
 			{Template: 349121, StartX: ctx.TargetX, StartY: ctx.TargetY, DestX: ctx.TargetX, DestY: ctx.TargetY},
 		}
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:      "circle",
-			Template:   349121,
-			StartX:     ctx.TargetX,
-			StartY:     ctx.TargetY,
-			DestX:      ctx.TargetX,
-			DestY:      ctx.TargetY,
-			Radius:     120,
-			School:     "physical",
-			DamageMult: 1.5, // In-game: enhanced = 1.5x
-			Basic:      true,
+			Shape:           "circle",
+			Template:        349121,
+			StartX:          ctx.TargetX,
+			StartY:          ctx.TargetY,
+			DestX:           ctx.TargetX,
+			DestY:           ctx.TargetY,
+			Radius:          120,
+			School:          "physical",
+			DamageMult:      1.5,
+			Basic:           true,
+			ExcludeTargetID: targetID,
 		})
 		res.MPGain = 10
-		// CD reduction: subtract 1000ms from remaining cooldowns (Factor approximation)
-		// Python: self.cooldowns[slot] = max(now, self.cooldowns[slot] - 1000)
-		// CooldownPctEvent Factor isn't quite right for flat -1s, but we use it as an approximation
-		// A factor of 0 means "set to 0" which is wrong; instead we use a flat 1s reduction
-		// by scaling remaining by ~87.5% (8000ms base → 7000ms = 0.875)
+		lb.mu.Lock()
+		if lb.eCooldownUntil > 0 {
+			lb.eCooldownUntil -= 1000
+		}
+		lb.mu.Unlock()
 		res.CooldownPcts = []CooldownPctEvent{
-			{SlotNo: 1, SkillID: 349201, Factor: 0.875},
-			{SlotNo: 2, SkillID: 349301, Factor: 0.96},  // 25000 * 0.96 = 24000 ≈ -1s
-			{SlotNo: 10, SkillID: 349401, Factor: 0.833}, // 6000 * 0.833 = 5000 ≈ -1s
+			{SlotNo: 1, SkillID: 349201, ReduceMS: 1000},
+			{SlotNo: 2, SkillID: 349301, ReduceMS: 1000},
+			{SlotNo: 10, SkillID: 349401, ReduceMS: 1000},
 		}
 	}
 	return res

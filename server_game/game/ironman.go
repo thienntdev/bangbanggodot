@@ -138,12 +138,29 @@ func resolveIronManAim(ctx *ActorContext, targetX, targetY int16) (int16, int16)
 	return ctx.TargetX, ctx.TargetY
 }
 
+func (im *IronManBehavior) UpdateChannelAim(destX, destY int16) bool {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	if !im.channeling {
+		return false
+	}
+	im.chanDestX = destX
+	im.chanDestY = destY
+	return true
+}
+
 func (im *IronManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, targetX, targetY int16) ActionResult {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	if im.readySkill != 0 || (im.channeling && slotNo != 2) {
+		return ActionResult{} // Python: blocked('attack', now) while ready or channeling Space
+	}
 	ax, ay := resolveIronManAim(ctx, targetX, targetY)
+	if slotNo != 1 && !(im.channeling && slotNo == 2) && ax == ctx.PosX && ay == ctx.PosY {
+		return ActionResult{} // Python: start == dest
+	}
 
 	// Grant initial passive shield on first combat action if OnSpawnResult wasn't dispatched (e.g. unit tests)
 	var initRes ActionResult
@@ -195,6 +212,9 @@ func (im *IronManBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionR
 }
 
 func (im *IronManBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionResult {
+	if math.Hypot(float64(aimX-ctx.PosX), float64(aimY-ctx.PosY)) > 600 {
+		return ActionResult{} // Python: math.dist(start, dest) > int(row['iRange'])
+	}
 	var res ActionResult
 	res.BypassMPCost = true
 	res.Cooldowns = []CooldownEvent{{SlotNo: 1, SkillID: ironSkillE, CooldownMS: 8000}}
@@ -286,10 +306,11 @@ func (im *IronManBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) Action
 									StartY:     destY,
 									DestX:      destX,
 									DestY:      destY,
-									Radius:     144,
-									School:     "physical",
-									DamageMult: 0.75,
-									OnHitBuffs: []uint32{ironBuffEMark},
+									Radius:           144,
+									School:           "physical",
+									DamageMult:       0.75,
+									StructureDmgMult: 0.5,
+									OnHitBuffs:       []uint32{ironBuffEMark},
 									ConditionalBuffs: []BuffEvent{{
 										TemplateID:  ironBuffComboStun,
 										InstID:      ironBuffComboStun,
@@ -461,8 +482,8 @@ func (im *IronManBehavior) useSkillR(ctx *ActorContext, aimX, aimY int16) Action
 					Template: ironSkillR,
 					StartX:   startX,
 					StartY:   startY,
-					DestX:    destX,
-					DestY:    destY,
+					DestX:    aimX,
+					DestY:    aimY,
 				}},
 				Fires: []FireEvent{{
 					Template:   ironSkillR,
@@ -470,9 +491,10 @@ func (im *IronManBehavior) useSkillR(ctx *ActorContext, aimX, aimY int16) Action
 					StartY:     startY,
 					DestX:      destX,
 					DestY:      destY,
-					Speed:      800,
-					DamageMult: 2.67,
-					School:     "physical",
+					Speed:          800,
+					DamageMult:     2.67,
+					School:         "physical",
+					SkipStructures: true,
 				}},
 			}
 		},
@@ -501,6 +523,36 @@ func (im *IronManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 	now := time.Now().UnixMilli()
 	var res ActionResult
 
+	if im.shieldActive && im.shieldHP > 0 && damage > 0 {
+		im.shieldHP -= damage
+		if im.shieldHP <= 0 {
+			im.shieldActive = false
+			im.shieldHP = 0
+			im.shieldEpoch++
+			res.Buffs = append(res.Buffs,
+				BuffEvent{TargetID: ctx.ActorID, TemplateID: ironBuffShield, InstID: ironBuffShield, Remove: true},
+				BuffEvent{TargetID: ctx.ActorID, TemplateID: ironBuffShieldBreak, InstID: ironBuffShieldBreak, Stacks: 1, DurationMS: 500},
+			)
+			if !ctx.Killed {
+				im.shieldReturnMS = now + 15000
+				res.Buffs = append(res.Buffs, BuffEvent{
+					TargetID: ctx.ActorID, TemplateID: ironBuffShieldWait, InstID: ironBuffShieldWait, Stacks: 1, DurationMS: 15000,
+				})
+			}
+			res.AreaHits = []AreaHitEvent{{
+				Shape:      "circle",
+				Template:   ironBuffShield,
+				StartX:     ctx.PosX,
+				StartY:     ctx.PosY,
+				DestX:      ctx.PosX,
+				DestY:      ctx.PosY,
+				Radius:     300,
+				School:     "physical",
+				DamageMult: 2.36,
+			}}
+		}
+	}
+
 	if ctx.Killed {
 		im.castEpoch++
 		im.shieldEpoch++
@@ -520,32 +572,6 @@ func (im *IronManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 		return res
 	}
 
-	if im.shieldActive && im.shieldHP > 0 && damage > 0 {
-		im.shieldHP -= damage
-		if im.shieldHP <= 0 {
-			im.shieldActive = false
-			im.shieldHP = 0
-			im.shieldEpoch++
-			im.shieldReturnMS = now + 15000
-			res.Buffs = []BuffEvent{
-				{TargetID: ctx.ActorID, TemplateID: ironBuffShield, InstID: ironBuffShield, Remove: true},
-				{TargetID: ctx.ActorID, TemplateID: ironBuffShieldBreak, InstID: ironBuffShieldBreak, Stacks: 1, DurationMS: 500},
-				{TargetID: ctx.ActorID, TemplateID: ironBuffShieldWait, InstID: ironBuffShieldWait, Stacks: 1, DurationMS: 15000},
-			}
-			res.AreaHits = []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   ironBuffShield,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      ctx.PosX,
-				DestY:      ctx.PosY,
-				Radius:     300,
-				School:     "physical",
-				DamageMult: 2.36,
-			}}
-		}
-	}
-
 	return res
 }
 
@@ -554,6 +580,14 @@ func (im *IronManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	defer im.mu.Unlock()
 
 	var res ActionResult
+
+	// 0. Interrupt E/Space/R windup if hit by hard CC (Python: interrupt)
+	if im.readySkill != 0 && ctx.Controlled {
+		sk := im.readySkill
+		im.readySkill = 0
+		im.castEpoch++
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: sk})
+	}
 
 	// 1. Passive shield return after 15000ms
 	if !im.shieldActive && im.shieldReturnMS > 0 && nowMS >= im.shieldReturnMS {
@@ -595,11 +629,12 @@ func (im *IronManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 				StartY:     ctx.PosY,
 				DestX:      beamDestX,
 				DestY:      beamDestY,
-				Radius:     600,
-				HalfWidth:  24,
-				School:     "physical",
-				DamageMult: 1.25,
-				Lifesteal:  0.25,
+				Radius:         600,
+				HalfWidth:      24,
+				School:         "physical",
+				DamageMult:     1.25,
+				Lifesteal:      0.25,
+				SkipStructures: true,
 			})
 		}
 

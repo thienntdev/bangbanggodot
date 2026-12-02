@@ -1138,9 +1138,9 @@ func EncodeAddObject(sceneID, objectID, templateID uint32, x, y int16, camp uint
 	w.PutU32(templateID) // m_tplId
 	w.PutI16(x)          // m_x
 	w.PutI16(y)          // m_y
-	w.PutI32(0)          // m_hp
+	w.PutI32(1)          // m_hp (must be > 0 so client Godot does not mark SceneItem as dead=true)
 	w.PutU8(camp)        // m_bCamp
-	w.PutI32(0)          // m_maxHp
+	w.PutI32(1)          // m_maxHp
 	w.PutU32(ownerID)    // m_ownerId
 	w.PutI32(0)          // m_shield
 	w.PutU16(0)          // m_buffVec (empty array)

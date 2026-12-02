@@ -44,16 +44,17 @@ const (
 	AttrSkillDmgTaken int32 = 20
 	AttrHealMod       int32 = 21
 	AttrCritChance    int32 = 27
-	AttrLifesteal     int32 = 28
-	AttrCritDamage    int32 = 31
+	AttrLifesteal          int32 = 28
+	AttrCritDamage         int32 = 31
+	AttrPhysArmorIgnorePct int32 = 33
 )
 
 // ----- Per-school Immunity Buff Templates -----
 // Python ref: TankActions.damage_immune() checks specific buff templates per school.
-var schoolImmunePhysical = map[uint32]bool{332205: true}  // immune physical only
-var schoolImmuneEnergy = map[uint32]bool{333301: true}    // immune energy only
-var schoolImmuneTrue = map[uint32]bool{330305: true}      // immune true only
-var schoolImmuneAll = map[uint32]bool{                    // immune all damage
+var schoolImmunePhysical = map[uint32]bool{332205: true} // immune physical only
+var schoolImmuneEnergy = map[uint32]bool{333301: true}   // immune energy only
+var schoolImmuneTrue = map[uint32]bool{330305: true}     // immune true only
+var schoolImmuneAll = map[uint32]bool{                   // immune all damage
 	323401: true, 382121: true, 334212: true, 341401: true, 318402: true,
 	351401: true, // Saitama block
 }
@@ -572,6 +573,35 @@ func AttrFlatBonusLocked(s *MemberState, nowMS int64, params ...int32) float64 {
 	return total
 }
 
+// GetMemberMaxHP returns the live MaxHP of charID in BattleState (0 if missing).
+func (bs *BattleState) GetMemberMaxHP(charID uint32) int32 {
+	if bs == nil {
+		return 0
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if s := bs.States[charID]; s != nil {
+		return s.MaxHP
+	}
+	return 0
+}
+
+// HasHardControl returns true if charID currently has an active Stun (30), BanSkills (35), or BanActions (66) buff.
+func (bs *BattleState) HasHardControl(charID uint32, nowMS int64) bool {
+	if bs == nil {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s := bs.States[charID]
+	if s == nil {
+		return false
+	}
+	return hasActiveEffectLocked(s, BuffEffectStun, nowMS) ||
+		hasActiveEffectLocked(s, BuffEffectBanSkills, nowMS) ||
+		hasActiveEffectLocked(s, BuffEffectBanActions, nowMS)
+}
+
 // CalcMoveSpeedLocked computes current move speed after roots, speed buffs, and strongest slow.
 func CalcMoveSpeedLocked(s *MemberState, baseSpeed int32, nowMS int64) int32 {
 	if s == nil || baseSpeed <= 0 {
@@ -841,8 +871,6 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 		state.HP = 0
 	}
 	hpLoss := hpBefore - state.HP
-	state.DamageIn += shieldAbsorbed + hpLoss
-	bs.recordAssistDamageLocked(memberID, b.CasterID, hpLoss, now)
 	if caster, ok := bs.States[b.CasterID]; ok {
 		caster.DamageOut += shieldAbsorbed + hpLoss
 	}
@@ -856,7 +884,32 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 	}
 
 	if state.HP <= 0 && !checkDeathRescueLocked(state, memberID, now, result) {
-		bs.handlePlayerKillDeathLocked(memberID, b.CasterID, b.TemplateID, 0, 0, now, false, result)
+		state.Alive = false
+		state.Deaths++
+		elapsed := now - bs.StartTime
+		state.RespawnAt = now + RespawnDelay(elapsed)
+		ClearBuffsOnDeathLocked(state, memberID, result)
+
+		var killerCamp uint8
+		if caster, ok := bs.States[b.CasterID]; ok {
+			caster.Kills++
+			killerCamp = caster.Camp
+			if bs.ModeType != 1 && bs.ModeType != 2 {
+				bs.Scores[killerCamp]++
+			}
+		}
+		result.Deaths = append(result.Deaths, DeathEvent{
+			VictimID: memberID,
+			KillerID: b.CasterID,
+		})
+		if bs.ModeType != 1 && bs.ModeType != 2 && bs.WinTarget > 0 && killerCamp > 0 && bs.Scores[killerCamp] >= bs.WinTarget {
+			bs.Finished = true
+			bs.Winner = killerCamp
+			result.GameOver = true
+			result.Winner = killerCamp
+			result.Scores = bs.Scores
+			result.ElapsedMS = int32(elapsed)
+		}
 	}
 }
 

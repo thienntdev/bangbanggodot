@@ -11,7 +11,8 @@ description: >-
 Khi làm hoặc kiểm tra logic một Tank (tướng) từ Python (`BangBang_Offline/server/`) sang Go (`server_game/game/`), luôn thực hiện đầy đủ các bước kiểm tra từ **Python -> Engine/Handler Go -> Client Asset/Skin -> Test xuyên tầng (`game` + `handler`)**, và cập nhật tài liệu trong `tank_notes/<tank_id>_<slug>/` (ví dụ: `tank_notes/10000075_lubu/`).
 
 > [!IMPORTANT]
-> **3 Quy tắc tối thượng khi viết/sửa Tank:**
+> **Quy tắc tối thượng khi viết/sửa Tank:**
+> 0. **Phạm vi Project (`BangBang_Offline` chỉ để tham khảo):** Server Python (`BangBang_Offline/`) **không thuộc runtime project của người dùng**, chỉ dùng để đọc tham khảo logic/XML. **Tuyệt đối không sửa `BangBang_Offline/`** và không sửa `client_godot/` chỉ để phục vụ riêng server Python.
 > 1. **Nguyên tắc Nguồn Chuẩn ("Logic giống Python — Chỉ số giống XML"):**
 >    - **Logic & Luồng cơ chế** (cách chiêu hoạt động, pha tụ lực/ra đòn, tích đạn, điều kiện kích hoạt, di chuyển/đẩy/kéo, dọn state, gói tin `1572`/`1579`/`1583`): lấy chuẩn theo **Python (`BangBang_Offline/server/*_actions.py`)**.
 >    - **Chỉ số & Thông số số học** (HP, Công, Giáp, Xuyên, Tốc chạy, Tốc bắn, Tầm bắn, `CoolTime`, `MpCost`, `FlyRange`, kích thước vùng `iRange`/`iSRangeParam`, thời lượng buff `iPersistTime`, stack tối đa `iStackCount`, hệ số sát thương `fAddVal`, giá trị buff `fEffectValA`/`iStackAdd`): lấy chuẩn theo **XML (`BangBang_Offline/data/xmlpack/*.xml` / `bangbang.sqlite3`)**.

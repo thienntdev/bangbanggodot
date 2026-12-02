@@ -1,7 +1,9 @@
 package game
 
 import (
+	"math"
 	"math/rand"
+	"sync"
 	"time"
 )
 
@@ -15,46 +17,110 @@ func init() {
 // Reference: BangBang_Offline/server/gundam_actions.py
 type GundamBehavior struct {
 	DefaultBehavior
+	mu sync.Mutex
+
+	epoch       uint64
+	readySerial uint64
+	readyUntil  int64
+
 	comboTarget uint32
 	comboCount  int
 	comboUntil  int64
-	readyUntil  int64
 }
 
 func (g *GundamBehavior) OnSpawn(ctx *ActorContext) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.epoch++
+	g.readySerial = 0
+	g.readyUntil = 0
 	g.comboTarget = 0
 	g.comboCount = 0
 	g.comboUntil = 0
-	g.readyUntil = 0
 }
 
 func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
-	if time.Now().UnixMilli() < g.readyUntil {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+	if now < g.readyUntil {
 		return ActionResult{} // locked while charging Space laser
 	}
+	if slotNo != 1 && destX == ctx.PosX && destY == ctx.PosY {
+		return ActionResult{} // Python: start == dest
+	}
+	epoch := g.epoch
+
 	switch slotNo {
 	case 0:
-		// Basic attack: fast blue laser (302600, speed 1200, range 650)
-		return g.DefaultBehavior.OnUseSkill(ctx, 0, targetID, destX, destY)
+		// Basic attack: fast blue laser (302600, speed_multiplier=2 -> 1000, range 552, 1.5x energy, basic=true)
+		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 552, false)
+		if ctx.Config != nil && ctx.Config.NormalBullet.Range > 0 {
+			tx, ty = ProjectDest(ctx.PosX, ctx.PosY, destX, destY, ctx.Config.NormalBullet.Range)
+		}
+		fireCD := uint32(450)
+		if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
+			fireCD = uint32(ctx.Config.FireRateMS)
+		}
+		return ActionResult{
+			Fires: []FireEvent{
+				{
+					Template:   302600,
+					StartX:     ctx.PosX,
+					StartY:     ctx.PosY,
+					DestX:      tx,
+					DestY:      ty,
+					Speed:      1000,
+					DamageMult: GetEffectAddVal(302600, 1.5),
+					School:     "energy",
+					Basic:      true,
+				},
+			},
+			Cooldowns: []CooldownEvent{
+				{SlotNo: 0, SkillID: 302600, CooldownMS: fireCD},
+			},
+		}
 
 	case 1:
-		// E (302701): Lock-on missile volley (requires targetID; 3 delayed homing missiles)
-		// Python: power * D(self.effects[302701]['fAddVal']) per missile, school='energy'
+		// E (302701): Lock-on missile volley (requires targetID; XML iCount=4, iInterval=500ms, iRange=600)
+		// Python: power * D(self.effects[302701]['fAddVal']) per missile, school='energy', basic=True
 		if targetID == 0 {
 			return ActionResult{}
+		}
+		var maxRange float64 = 600
+		if st, ok := GetSkillTemplate(302701); ok && st.Range > 0 && st.Range < 30000 {
+			maxRange = float64(st.Range)
+		}
+		for _, a := range ctx.Actors {
+			if a.ID == targetID {
+				if !a.Alive || a.Camp == ctx.Camp || math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) > maxRange {
+					return ActionResult{}
+				}
+				destX, destY = a.X, a.Y
+				break
+			}
 		}
 		startX, startY := ctx.PosX, ctx.PosY
 		missileDestX, missileDestY := destX, destY
 		missileMult := GetEffectAddVal(302701, 0.90)
 		var cd uint32 = 6000
+		count := 4
+		interval := 500
 		if st, ok := GetSkillTemplate(302701); ok && st.CoolTime > 0 {
 			cd = st.CoolTime
 		}
-		delayed := make([]DelayedAction, 0, 3)
-		for i := 1; i <= 3; i++ {
+		delayed := make([]DelayedAction, 0, count)
+		for i := 1; i <= count; i++ {
 			delayed = append(delayed, DelayedAction{
-				DelayMS: i * 150,
+				DelayMS: i * interval,
 				Run: func() ActionResult {
+					g.mu.Lock()
+					valid := g.epoch == epoch
+					g.mu.Unlock()
+					if !valid {
+						return ActionResult{}
+					}
 					return ActionResult{
 						Fires: []FireEvent{
 							{
@@ -111,7 +177,9 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}
 		}
 		beamDestX, beamDestY := ProjectDest(startX, startY, destX, destY, beamLen)
-		g.readyUntil = time.Now().UnixMilli() + int64(readyMS)
+		g.readySerial++
+		serial := g.readySerial
+		g.readyUntil = now + int64(readyMS)
 		return ActionResult{
 			Moves: []MoveEvent{
 				{DestX: startX, DestY: startY, Speed: 0, MoveType: 5},
@@ -133,6 +201,15 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				{
 					DelayMS: readyMS,
 					Run: func() ActionResult {
+						g.mu.Lock()
+						valid := g.epoch == epoch && g.readySerial == serial
+						if valid {
+							g.readyUntil = 0
+						}
+						g.mu.Unlock()
+						if !valid {
+							return ActionResult{}
+						}
 						return ActionResult{
 							Skills: []SkillEvent{
 								{
@@ -166,7 +243,7 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 
 	case 3, 10:
-		// R (302901): Fires 302911 projectile forward + recoil dash backward (speed 960)
+		// R (302901): Fires 302911 projectile forward + recoil dash backward (speed 960, clipped by walls)
 		// Python: power * D(self.effects[302911]['fAddVal']), school='energy'
 		shotRange := int16(552)
 		var cd uint32 = 8000
@@ -194,7 +271,7 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					StartY:     ctx.PosY,
 					DestX:      shotDestX,
 					DestY:      shotDestY,
-					Speed:      800,
+					Speed:      300,
 					DamageMult: rMult,
 					School:     "energy",
 					Basic:      true,
@@ -214,6 +291,9 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 }
 
 func (g *GundamBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
 	var res ActionResult
 	if template == 302911 {
 		// R active: 50% slow for 2s
@@ -246,6 +326,7 @@ func (g *GundamBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape:      "circle",
 			Template:   302611,
+			TargetID:   targetID,
 			StartX:     ctx.TargetX,
 			StartY:     ctx.TargetY,
 			DestX:      ctx.TargetX,
@@ -278,4 +359,44 @@ func (g *GundamBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 		})
 	}
 	return res
+}
+
+func (g *GundamBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.readyUntil > 0 && nowMS < g.readyUntil && ctx.Controlled {
+		g.readySerial++
+		g.readyUntil = 0
+		return ActionResult{
+			SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: 302801}},
+			Cooldowns:  []CooldownEvent{{SlotNo: 2, SkillID: 302801, CooldownMS: 10000}},
+		}
+	}
+	if g.readyUntil > 0 && nowMS >= g.readyUntil {
+		g.readyUntil = 0
+	}
+	return ActionResult{}
+}
+
+func (g *GundamBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if !ctx.Killed {
+		return ActionResult{}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	wasCharging := g.readyUntil > 0
+	g.epoch++
+	g.readySerial++
+	g.readyUntil = 0
+	g.comboTarget = 0
+	g.comboCount = 0
+	g.comboUntil = 0
+	if wasCharging {
+		return ActionResult{
+			SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: 302801}},
+		}
+	}
+	return ActionResult{}
 }
