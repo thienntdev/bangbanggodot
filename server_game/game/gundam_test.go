@@ -117,7 +117,7 @@ func TestGundamSkillRRecoil(t *testing.T) {
 	ctx.Walls = []WallRect{{Left: 150, Top: 400, Right: 420, Bottom: 600}}
 
 	r := gd.OnUseSkill(ctx, 10, 0, 800, 500)
-	if len(r.Fires) != 1 || r.Fires[0].Template != 302911 || r.Fires[0].Speed != 300 || math.Abs(r.Fires[0].DamageMult-1.22) > 1e-6 {
+	if len(r.Fires) != 1 || r.Fires[0].Template != 302911 || r.Fires[0].Speed != 1840 || math.Abs(r.Fires[0].DamageMult-1.22) > 1e-6 {
 		t.Fatalf("unexpected R fire: %+v", r.Fires)
 	}
 	if len(r.Moves) != 1 || r.Moves[0].DestX < 420 {

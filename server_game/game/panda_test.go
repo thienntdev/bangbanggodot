@@ -38,18 +38,18 @@ func TestPandaPassiveBasicEAndR(t *testing.T) {
 	beh := NewTankBehavior(10000003).(*PandaBehavior)
 	beh.OnSpawn(ctx)
 
-	// Basic hit heals 1% MaxHP + 5% missing HP (301101 + 301401 passive)
+	// Basic hit heals 5% missing HP (note in game)
 	hit := beh.OnBulletHit(ctx, pandaBasicNormal, 2002)
-	if hit.HealSelfMaxPct != 0.01 || hit.HealSelfMissingPct != 0.05 {
-		t.Fatalf("expected 1%% MaxHP + 5%% missing HP heal on basic hit, got %+v", hit)
+	if hit.HealSelfMaxPct != 0 || hit.HealSelfMissingPct != 0.05 {
+		t.Fatalf("expected 5%% missing HP heal (0 MaxHP heal) on basic hit, got %+v", hit)
 	}
 
-	// Basic hit on non-tank heals half: 0.5% MaxHP + 2.5% missing HP
+	// Basic hit on non-tank heals half: 2.5% missing HP
 	ctxNonTank := newPandaTestCtx()
 	ctxNonTank.NonTankTarget = true
 	hitNT := beh.OnBulletHit(ctxNonTank, pandaBasicNormal, 9001)
-	if hitNT.HealSelfMaxPct != 0.005 || hitNT.HealSelfMissingPct != 0.025 {
-		t.Fatalf("expected half heal on non-tank hit, got %+v", hitNT)
+	if hitNT.HealSelfMaxPct != 0 || hitNT.HealSelfMissingPct != 0.025 {
+		t.Fatalf("expected half heal (2.5%% missing HP) on non-tank hit, got %+v", hitNT)
 	}
 
 	// E: 100ms windup -> CleanseCC + 15% shield + 192px pull & 1.57x physical
@@ -81,10 +81,16 @@ func TestPandaPassiveBasicEAndR(t *testing.T) {
 
 func TestPandaSpaceAuraAndReflect(t *testing.T) {
 	ctx := newPandaTestCtx()
+	ctx.Actors = []ActorPosSnapshot{{ID: 2002, Camp: 2, Alive: true, X: 700, Y: 500}}
 	beh := NewTankBehavior(10000003).(*PandaBehavior)
 	beh.OnSpawn(ctx)
 
-	sp := beh.OnUseSkill(ctx, 2, pandaSkillSpace, 700, 500)
+	// Space requires valid living enemy target within 336px
+	if noTgt := beh.OnUseSkill(ctx, 2, 0, 700, 500); noTgt.HasEffects() {
+		t.Fatalf("expected Space without targetID to be rejected, got %+v", noTgt)
+	}
+
+	sp := beh.OnUseSkill(ctx, 2, 2002, 700, 500)
 	if !sp.BypassMPCost || len(sp.Delayed) != 1 {
 		t.Fatalf("unexpected Space windup: %+v", sp)
 	}
@@ -105,7 +111,7 @@ func TestPandaSpaceAuraAndReflect(t *testing.T) {
 	ctxEn.DamageSchool = "energy"
 	ctxEn.AttackerAttack = 200
 	refl := beh.OnTakeDamage(ctxEn, 2002, 100, false)
-	if len(refl.Fires) != 1 || refl.Fires[0].Template != pandaSkillReflect || refl.Fires[0].TargetID != 2002 || refl.Fires[0].Lifesteal != 1.0 || refl.Fires[0].RawOverride != 100 || !refl.Fires[0].Reflected {
+	if len(refl.Fires) != 1 || refl.Fires[0].Template != pandaSkillReflect || refl.Fires[0].TargetID != 2002 || refl.Fires[0].Lifesteal != 1.0 || !refl.Fires[0].NonTankLifestealHalf || refl.Fires[0].RawOverride != 100 || !refl.Fires[0].Reflected {
 		t.Fatalf("expected homing reflect shot on energy damage, got %+v", refl.Fires)
 	}
 

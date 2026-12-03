@@ -489,6 +489,7 @@ type PlayerBriefData struct {
 	SkinFrameType    uint8
 	SprayID          uint32
 	ActiveGuildSkill uint32
+	MilitaryStar     uint32
 }
 
 // EncodeNotifyPlayerList builds message 1703 with a list of online players.
@@ -591,7 +592,7 @@ func writeCharAndOtherBrief(w *Writer, brief PlayerBriefData, activeTankID uint3
 	w.PutI16(elo)              // iElo
 	w.PutU32(brief.HonorID)    // nHonorId
 	w.PutU32(0)                // nBoosterAttack
-	w.PutU32(0)                // nMilitaryStar
+	w.PutU32(brief.MilitaryStar) // nMilitaryStar
 	w.PutU32(0)                // nTeamPlace
 	w.PutUTF8("")              // szTeamName
 

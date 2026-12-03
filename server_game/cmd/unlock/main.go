@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -16,9 +17,11 @@ import (
 const defaultDatabaseURL = "postgresql://bangbang_wy6y_user:0ANTGQ2sbtBOMn5e0HGcwjRhWyfxXp4I@dpg-dc43nrt9el5s73a4tl70-a.singapore-postgres.render.com/bangbang_wy6y"
 
 func main() {
+	level := flag.Int("level", 1, "minimum tank level to set for unlocked/existing tanks")
+	flag.Parse()
 	username := "hello"
-	if len(os.Args) > 1 && os.Args[1] != "" {
-		username = os.Args[1]
+	if flag.NArg() > 0 && flag.Arg(0) != "" {
+		username = flag.Arg(0)
 	}
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -83,8 +86,8 @@ func main() {
 		uuid := fmt.Sprintf("unlock-%d-%d", charID, tid)
 		_, err := db.Exec(`
 			INSERT INTO character_tanks (tank_uuid, char_id, tank_id, tank_level, ext_flag, cont_type, exist_time)
-			VALUES ($1, $2, $3, 1, 0, 0, 0)
-			ON CONFLICT (tank_uuid) DO NOTHING`, uuid, charID, tid)
+			VALUES ($1, $2, $3, $4, 0, 0, 0)
+			ON CONFLICT (tank_uuid) DO NOTHING`, uuid, charID, tid, *level)
 		if err != nil {
 			log.Printf("insert tank %d error: %v", tid, err)
 			continue
@@ -132,6 +135,16 @@ func main() {
 		addedSkins++
 	}
 
-	fmt.Printf("Done! Added %d tanks (total %d) and %d skins (total %d) for %s.\n",
-		addedTanks, len(ownedTanks)+addedTanks, addedSkins, len(ownedSkins)+addedSkins, username)
+	updatedLevels := int64(0)
+	if *level > 1 {
+		res, err := db.Exec(`UPDATE character_tanks SET tank_level = $1 WHERE char_id = $2 AND tank_level < $1`, *level, charID)
+		if err != nil {
+			log.Printf("update tank levels error: %v", err)
+		} else if n, rerr := res.RowsAffected(); rerr == nil {
+			updatedLevels = n
+		}
+	}
+
+	fmt.Printf("Done! Added %d tanks (total %d), updated %d tanks to >= level %d, and added %d skins (total %d) for %s.\n",
+		addedTanks, len(ownedTanks)+addedTanks, updatedLevels, *level, addedSkins, len(ownedSkins)+addedSkins, username)
 }

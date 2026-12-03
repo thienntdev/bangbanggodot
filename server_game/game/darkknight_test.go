@@ -44,12 +44,12 @@ func TestDarkKnightStealthPoisonSpaceAndR(t *testing.T) {
 		t.Fatalf("expected 5 stealth buffs & stealthActive=true, got %+v", eRes)
 	}
 
-	// Basic attack breaks stealth and starts 8000ms E cooldown, fires 1.5x physical
+	// Basic attack breaks stealth and starts 8000ms E cooldown, fires 1.5x physical at 1243 px/s with 500ms Slot 0 CD
 	bRes := beh.OnUseSkill(ctx, 0, dkBasicNormal, 800, 500)
-	if beh.stealthActive || len(bRes.Cooldowns) != 1 || bRes.Cooldowns[0].CooldownMS != 8000 {
-		t.Fatalf("expected stealth break & 8000ms E CD on basic attack, got %+v", bRes)
+	if beh.stealthActive || len(bRes.Cooldowns) != 2 || bRes.Cooldowns[0].CooldownMS != 8000 || bRes.Cooldowns[1].CooldownMS != 500 {
+		t.Fatalf("expected stealth break (8000ms E CD) & 500ms Slot 0 CD on basic attack, got %+v", bRes.Cooldowns)
 	}
-	if len(bRes.Fires) != 1 || bRes.Fires[0].DamageMult != 1.5 || bRes.Fires[0].School != "physical" {
+	if len(bRes.Fires) != 1 || bRes.Fires[0].DamageMult != 1.5 || bRes.Fires[0].Speed != 1243 || bRes.Fires[0].School != "physical" {
 		t.Fatalf("unexpected basic fire: %+v", bRes.Fires)
 	}
 
@@ -66,20 +66,25 @@ func TestDarkKnightStealthPoisonSpaceAndR(t *testing.T) {
 	if !sp.BypassMPCost || len(sp.Moves) != 1 || sp.Moves[0].DestX != 500-192 {
 		t.Fatalf("expected 192px backward jump to X=308, got %+v", sp.Moves)
 	}
-	if len(sp.AreaHits) != 1 || sp.AreaHits[0].Radius != 240 || sp.AreaHits[0].AngleDeg != 90 {
+	if len(sp.AreaHits) != 1 || sp.AreaHits[0].Radius != 240 || sp.AreaHits[0].AngleDeg != 90 || !sp.AreaHits[0].NoDamage || !sp.AreaHits[0].SkipStructures {
 		t.Fatalf("unexpected Space cone hit: %+v", sp.AreaHits)
 	}
 
-	// R: 5 piercing darts + channel end
+	// R: 5 piercing + through-walls darts (PierceDecay=0.5) fired from live pos via OnTick + channel end
 	rRes := beh.OnUseSkill(ctx, 10, dkSkillR, 800, 500)
-	if !rRes.BypassMPCost || len(rRes.Delayed) != 6 {
-		t.Fatalf("expected 5 dart delays + 1 end delay on R, got %d", len(rRes.Delayed))
+	if !rRes.BypassMPCost || beh.rDartsLeft != 5 {
+		t.Fatalf("expected BypassMPCost and 5 queued R darts, got rDartsLeft=%d, %+v", beh.rDartsLeft, rRes)
 	}
-	d0 := rRes.Delayed[0].Run()
-	if len(d0.Fires) != 1 || !d0.Fires[0].Piercing || d0.Fires[0].School != "physical" {
-		t.Fatalf("unexpected R piercing dart: %+v", d0.Fires)
+	beh.mu.Lock()
+	tDart := beh.rNextDartMS
+	beh.mu.Unlock()
+	movedCtx := *ctx
+	movedCtx.PosX = 540
+	d0 := beh.OnTick(&movedCtx, tDart)
+	if len(d0.Fires) != 1 || !d0.Fires[0].Piercing || d0.Fires[0].PierceDecay != 0.5 || !d0.Fires[0].ThroughWalls || d0.Fires[0].Speed != 857 || d0.Fires[0].StartX != 540 {
+		t.Fatalf("unexpected R piercing dart from live pos: %+v", d0.Fires)
 	}
-	end := rRes.Delayed[5].Run()
+	end := beh.OnTick(&movedCtx, tDart+1000)
 	if len(end.SkillStops) != 1 || len(end.Buffs) != 4 {
 		t.Fatalf("expected R channel stop & 4 buff removals, got %+v", end)
 	}

@@ -65,6 +65,8 @@ type GrootBehavior struct {
 	eCastGen  uint64
 	eExploded map[uint64]bool
 
+	fieldObjIDs map[uint32]int64 // active Space field scene object ID -> expireAtMS
+
 	drainActive bool
 	drainEndMS  int64
 	drainNextMS int64
@@ -89,13 +91,25 @@ func (g *GrootBehavior) OnSpawn(ctx *ActorContext) {
 	g.regrowthNextMS = 0
 	g.eCastGen++
 	g.eExploded = make(map[uint64]bool)
+	g.fieldObjIDs = make(map[uint32]int64)
 	g.drainActive = false
 	g.drainEndMS = 0
 	g.drainNextMS = 0
 	g.drainTicks = 0
 }
 
+func (g *GrootBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID: ctx.ActorID, TemplateID: grootBuffPassive, InstID: grootBuffPassive, Stacks: 1,
+		}},
+	}
+}
+
 func (g *GrootBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -114,6 +128,13 @@ func (g *GrootBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint
 }
 
 func (g *GrootBehavior) useBasic(ctx *ActorContext, targetX, targetY int16) ActionResult {
+	if targetX == ctx.PosX && targetY == ctx.PosY {
+		return ActionResult{}
+	}
+	fireCD := uint32(900)
+	if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
+		fireCD = uint32(ctx.Config.FireRateMS)
+	}
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, targetX, targetY, 336, true)
 	return ActionResult{
 		BypassMPCost: true,
@@ -123,11 +144,12 @@ func (g *GrootBehavior) useBasic(ctx *ActorContext, targetX, targetY int16) Acti
 			StartY:     ctx.PosY,
 			DestX:      destX,
 			DestY:      destY,
-			Speed:      600,
+			Speed:      560, // XML 416100: FlyRange 336 / LifeTime 600ms = 560 px/s
 			DamageMult: 1.0,
 			School:     "energy",
 			Basic:      true,
 		}},
+		Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: grootBasicNormal, CooldownMS: fireCD}},
 	}
 }
 
@@ -172,7 +194,7 @@ func (g *GrootBehavior) useSkillE(ctx *ActorContext, targetX, targetY int16) Act
 		}
 	}
 	dist := math.Hypot(float64(destX-ctx.PosX), float64(destY-ctx.PosY))
-	durMS := int(math.Round(dist * 1000.0 / 800.0))
+	durMS := int(math.Round(dist * 1000.0 / 600.0))
 	if durMS < 50 {
 		durMS = 50
 	}
@@ -190,7 +212,7 @@ func (g *GrootBehavior) useSkillE(ctx *ActorContext, targetX, targetY int16) Act
 			StartY:       ctx.PosY,
 			DestX:        destX,
 			DestY:        destY,
-			Speed:        800,
+			Speed:        600, // XML 416201: FlyRange 480 / LifeTime 800ms = 600 px/s (Python: 600)
 			DamageMult:   0.01, // visual projectile; explosion carries 1.89x energy payload
 			School:       "energy",
 			IgnoreActors: true,
@@ -237,6 +259,14 @@ func (g *GrootBehavior) useSkillSpace(ctx *ActorContext, targetX, targetY int16)
 		OwnerID:         actorID,
 		LifeMS:          1000,
 		DestroyOnExpire: true,
+		OnSpawned: func(objID uint32) {
+			g.mu.Lock()
+			if g.fieldObjIDs == nil {
+				g.fieldObjIDs = make(map[uint32]int64)
+			}
+			g.fieldObjIDs[objID] = time.Now().UnixMilli() + 1000
+			g.mu.Unlock()
+		},
 	}}
 
 	res.Delayed = []DelayedAction{{
@@ -257,6 +287,14 @@ func (g *GrootBehavior) useSkillSpace(ctx *ActorContext, targetX, targetY int16)
 				OwnerID:         actorID,
 				LifeMS:          4000,
 				DestroyOnExpire: true,
+				OnSpawned: func(objID uint32) {
+					g.mu.Lock()
+					if g.fieldObjIDs == nil {
+						g.fieldObjIDs = make(map[uint32]int64)
+					}
+					g.fieldObjIDs[objID] = time.Now().UnixMilli() + 4000
+					g.mu.Unlock()
+				},
 			}}
 			open.AreaHits = []AreaHitEvent{{
 				Shape:              "circle",
@@ -398,12 +436,22 @@ func (g *GrootBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damag
 		g.castEpoch++
 		g.drainActive = false
 		g.regrowthTicks = 0
-		if wasDrain {
-			return ActionResult{
-				Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: grootSkillR, CooldownMS: 8000}},
+		now := time.Now().UnixMilli()
+		var res ActionResult
+		for objID, expMS := range g.fieldObjIDs {
+			if expMS > now {
+				res.Objects = append(res.Objects, ObjectEvent{
+					Remove:          true,
+					DestroyOnExpire: true,
+					ObjectID:        objID,
+				})
 			}
 		}
-		return ActionResult{}
+		g.fieldObjIDs = make(map[uint32]int64)
+		if wasDrain {
+			res.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: grootSkillR, CooldownMS: 8000}}
+		}
+		return res
 	}
 
 	if damage <= 0 {

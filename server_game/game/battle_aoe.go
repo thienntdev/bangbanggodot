@@ -365,6 +365,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					damage -= state.Shield
 					state.Shield = 0
 				}
+				if shieldAbsorbed > 0 && state.Shield == 0 {
+					if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+						result.TakeDamages[n-1].ShieldBroken = true
+					}
+				}
 				result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{
 					ObjID:  memberID,
 					Shield: state.Shield,
@@ -472,6 +477,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			dmgF := npcRaw
 			if ev.StructureDmgMult > 0 && isStructure {
 				dmgF *= ev.StructureDmgMult
+			}
+			if ev.MinionDmgMult > 0 && npc.Type == 6 {
+				dmgF *= ev.MinionDmgMult
 			}
 			npcDmg = int32(dmgF)
 		} else {
@@ -626,6 +634,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 	if ev.AllyHealMult > 0 || len(ev.AllyBuffs) > 0 {
 		for memberID, state := range bs.States {
 			if !state.Alive || state.Camp != ownerCamp {
+				continue
+			}
+			if ev.TargetID != 0 && memberID != ev.TargetID {
 				continue
 			}
 			pos := positions[memberID]

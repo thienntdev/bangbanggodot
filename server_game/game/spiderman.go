@@ -42,15 +42,18 @@ const (
 	spiderBuffWebSlow   = 303404 // R web -50% slow (1s)
 	spiderBuffWebFX     = 303405 // R web FX (1s)
 	spiderBuffWebSelfFX = 303406 // R web caster FX (1s)
+	spiderBuffWebRoot   = 303141 // R web root when pulled into web by 303131 (1s)
 )
 
 type spiderWeb struct {
+	objID    uint32
 	x, y     int16
 	endMS    int64
 	nextTick int64
 }
 
 type spiderField struct {
+	objID    uint32
 	x, y     int16
 	endMS    int64
 	nextTick int64
@@ -63,12 +66,15 @@ type SpiderManBehavior struct {
 
 	mu sync.Mutex
 
-	castEpoch     uint64
-	lastMPRegenMS int64
+	castEpoch        uint64
+	lastMPRegenMS    int64
+	basicLockUntilMS int64
 
 	enhancedUntilMS int64
 	rCount          int
 	rNextChargeMS   int64
+	webSeq          uint64
+	pendingWebs     map[uint64]bool
 
 	webs   []*spiderWeb
 	fields []*spiderField
@@ -81,16 +87,32 @@ func (s *SpiderManBehavior) OnSpawn(ctx *ActorContext) {
 	now := time.Now().UnixMilli()
 	s.castEpoch++
 	s.lastMPRegenMS = now
+	s.basicLockUntilMS = 0
 	s.enhancedUntilMS = 0
 	s.rCount = 3
 	s.rNextChargeMS = 0
+	s.webSeq = 0
+	s.pendingWebs = make(map[uint64]bool)
 	s.webs = nil
 	s.fields = nil
+}
+
+func (s *SpiderManBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: 303101, InstID: 303101, Stacks: 1},
+			{TargetID: ctx.ActorID, TemplateID: 303102, InstID: 303102, Stacks: 1},
+		},
+	}
 }
 
 func (s *SpiderManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 
 	now := time.Now().UnixMilli()
 	if s.lastMPRegenMS == 0 {
@@ -111,6 +133,13 @@ func (s *SpiderManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID 
 }
 
 func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult {
+	if s.basicLockUntilMS > now {
+		return ActionResult{}
+	}
+	fireRateMS := uint32(950)
+	if bs := GetTankBaseStats(spiderManTankID); bs != nil && bs.FireRateMS > 0 {
+		fireRateMS = uint32(bs.FireRateMS)
+	}
 	if s.enhancedUntilMS > now {
 		s.enhancedUntilMS = 0
 		epoch := s.castEpoch
@@ -118,6 +147,7 @@ func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult 
 		destX, destY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 480, true)
 
 		var res ActionResult
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: spiderBasicEnhanced, CooldownMS: fireRateMS}}
 		res.Buffs = []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: spiderBuffBasicSwap, InstID: spiderBuffBasicSwap, Remove: true},
 		}
@@ -138,7 +168,7 @@ func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult 
 						StartY:     startY,
 						DestX:      destX,
 						DestY:      destY,
-						Speed:      700,
+						Speed:      686,
 						DamageMult: 1.5,
 						School:     "energy",
 						Basic:      true,
@@ -151,13 +181,14 @@ func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult 
 
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 408, true)
 	return ActionResult{
+		Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: spiderBasicNormal, CooldownMS: fireRateMS}},
 		Fires: []FireEvent{{
 			Template:   spiderBasicNormal,
 			StartX:     ctx.PosX,
 			StartY:     ctx.PosY,
 			DestX:      destX,
 			DestY:      destY,
-			Speed:      700,
+			Speed:      583,
 			DamageMult: 1.0,
 			School:     "energy",
 			Basic:      true,
@@ -178,12 +209,16 @@ func (s *SpiderManBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult
 		durMS = 50
 	}
 
-	// Check if dash passes through any active R web (144px) -> reset E CD
+	// Check if dash passes through any active R web (144px) -> absorb & reset E CD
 	resetE := false
 	var remaining []*spiderWeb
+	var absorbedObjs []ObjectEvent
 	for _, w := range s.webs {
 		if now < w.endMS && pointToSegmentDist(float64(w.x), float64(w.y), float64(startX), float64(startY), float64(destX), float64(destY)) <= 144 {
 			resetE = true
+			if w.objID != 0 {
+				absorbedObjs = append(absorbedObjs, ObjectEvent{Remove: true, DestroyOnExpire: true, ObjectID: w.objID})
+			}
 			continue
 		}
 		if now < w.endMS {
@@ -194,6 +229,8 @@ func (s *SpiderManBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult
 
 	actorID := ctx.ActorID
 	var res ActionResult
+	res.ImmuneMS = 500
+	res.Objects = absorbedObjs
 	cdMS := uint32(8000)
 	if resetE {
 		cdMS = 0
@@ -227,19 +264,21 @@ func (s *SpiderManBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult
 		DestY:      destY,
 		Radius:     dist,
 		HalfWidth:  72,
-		School:     "energy",
-		DamageMult: 2.46,
-		OnHitBuffs: []uint32{spiderBuffESlow, spiderBuffEFX1, spiderBuffEFX2},
+		School:        "energy",
+		DamageMult:    2.46,
+		HealPowerMult: 0.75,
+		MarkBuff:      spiderBuffFieldVuln,
+		MarkBonusMult: 1.3,
+		OnHitBuffs:    []uint32{spiderBuffESlow, spiderBuffEFX1, spiderBuffEFX2},
 		OnAreaHit: func(hitCount int) ActionResult {
 			if hitCount <= 0 {
 				return ActionResult{}
 			}
 			return ActionResult{
-				MPGain:         25 * int32(hitCount),
-				HealSelfMaxPct: 0.086 * float64(hitCount), // ~0.75 * EnergyAtk (203 HP)
+				MPGain: 25 * int32(hitCount),
 				Buffs: []BuffEvent{
-					{TargetID: actorID, TemplateID: spiderBuffSpdStack, InstID: spiderBuffSpdStack, Stacks: 1, DurationMS: 3000},
-					{TargetID: actorID, TemplateID: spiderBuffVampStack, InstID: spiderBuffVampStack, Stacks: 1, DurationMS: 3000},
+					{TargetID: actorID, TemplateID: spiderBuffSpdStack, InstID: spiderBuffSpdStack, Stacks: 0, DurationMS: 3000},
+					{TargetID: actorID, TemplateID: spiderBuffVampStack, InstID: spiderBuffVampStack, Stacks: 0, DurationMS: 3000},
 				},
 			}
 		},
@@ -255,6 +294,7 @@ func (s *SpiderManBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 
 	var res ActionResult
 	res.BypassMPCost = true
+	res.ImmuneMS = 500
 	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: spiderSkillSpace, CooldownMS: 25000}}
 	res.Skills = []SkillEvent{{
 		Template: spiderSkillSpace,
@@ -286,12 +326,13 @@ func (s *SpiderManBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 				return ActionResult{}
 			}
 			tNow := time.Now().UnixMilli()
-			s.fields = append(s.fields, &spiderField{
+			field := &spiderField{
 				x:        posX,
 				y:        posY,
 				endMS:    tNow + 6000,
 				nextTick: tNow + 1000,
-			})
+			}
+			s.fields = append(s.fields, field)
 			s.mu.Unlock()
 
 			return ActionResult{
@@ -303,6 +344,11 @@ func (s *SpiderManBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 					OwnerID:         actorID,
 					LifeMS:          6000,
 					DestroyOnExpire: true,
+					OnSpawned: func(objID uint32) {
+						s.mu.Lock()
+						field.objID = objID
+						s.mu.Unlock()
+					},
 				}},
 			}
 		},
@@ -320,25 +366,41 @@ func (s *SpiderManBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult
 		s.rNextChargeMS = now + 6000
 	}
 
+	s.basicLockUntilMS = now + 250
 	s.enhancedUntilMS = now + 3000
 	epoch := s.castEpoch
 	actorID := ctx.ActorID
 	camp := ctx.Camp
 	startX, startY := ctx.PosX, ctx.PosY
-	destX, destY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 480, false)
+	intendedX, intendedY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 480, false)
+	destX, destY := ClipTankMotion(ctx.Walls, startX, startY, intendedX, intendedY, ctx.Bounds)
 	dist := math.Hypot(float64(destX-startX), float64(destY-startY))
 	flyMS := int(math.Round(dist * 1000.0 / 1000.0))
 	if flyMS < 50 {
 		flyMS = 50
 	}
+	s.webSeq++
+	webToken := s.webSeq
+	if s.pendingWebs == nil {
+		s.pendingWebs = make(map[uint64]bool)
+	}
+	s.pendingWebs[webToken] = true
 
 	var res ActionResult
 	res.BypassMPCost = true
+	res.ImmuneMS = 500
 	cdMS := uint32(1500)
 	if s.rCount == 0 && s.rNextChargeMS > now {
 		cdMS = uint32(s.rNextChargeMS - now)
 	}
-	res.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: spiderSkillR, CooldownMS: cdMS}}
+	res.Cooldowns = []CooldownEvent{{
+		SlotNo:       10,
+		SkillID:      spiderSkillR,
+		CooldownMS:   cdMS,
+		HasCount:     true,
+		Count:        int8(s.rCount),
+		NextChargeMS: uint64(s.rNextChargeMS),
+	}}
 	res.Buffs = []BuffEvent{
 		{TargetID: actorID, TemplateID: spiderBuffSense, InstID: spiderBuffSense, Stacks: 1, DurationMS: 500},
 		{TargetID: actorID, TemplateID: spiderBuffBasicLock, InstID: spiderBuffBasicLock, Stacks: 1, DurationMS: 250},
@@ -370,17 +432,19 @@ func (s *SpiderManBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult
 				DelayMS: flyMS,
 				Run: func() ActionResult {
 					s.mu.Lock()
-					if s.castEpoch != epoch {
+					if s.castEpoch != epoch || !s.pendingWebs[webToken] {
 						s.mu.Unlock()
 						return ActionResult{}
 					}
+					delete(s.pendingWebs, webToken)
 					tNow := time.Now().UnixMilli()
-					s.webs = append(s.webs, &spiderWeb{
+					web := &spiderWeb{
 						x:        destX,
 						y:        destY,
 						endMS:    tNow + 8000,
-						nextTick: tNow + 1000,
-					})
+						nextTick: tNow,
+					}
+					s.webs = append(s.webs, web)
 					s.mu.Unlock()
 					return ActionResult{
 						Objects: []ObjectEvent{{
@@ -391,6 +455,11 @@ func (s *SpiderManBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult
 							OwnerID:         actorID,
 							LifeMS:          8000,
 							DestroyOnExpire: true,
+							OnSpawned: func(objID uint32) {
+								s.mu.Lock()
+								web.objID = objID
+								s.mu.Unlock()
+							},
 						}},
 					}
 				},
@@ -412,26 +481,81 @@ func (s *SpiderManBehavior) OnBulletHit(ctx *ActorContext, template uint32, targ
 		res.ImmuneMS = 500
 		res.Buffs = []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: spiderBuffSafe, InstID: spiderBuffSafe, Stacks: 1, DurationMS: 500},
-			{TargetID: ctx.ActorID, TemplateID: spiderBuffSpdStack, InstID: spiderBuffSpdStack, Stacks: 1, DurationMS: 3000},
-			{TargetID: ctx.ActorID, TemplateID: spiderBuffVampStack, InstID: spiderBuffVampStack, Stacks: 1, DurationMS: 3000},
 		}
 		dist := math.Hypot(float64(ctx.TargetX-ctx.PosX), float64(ctx.TargetY-ctx.PosY))
 		if dist > 72 {
 			half := (dist - 72.0) / 2.0
 			midX, midY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, int16(math.Round(half)), true)
 			clippedX, clippedY := ClipTankMotion(ctx.Walls, ctx.PosX, ctx.PosY, midX, midY, ctx.Bounds)
-			res.Moves = []MoveEvent{{
+			res.Moves = append(res.Moves, MoveEvent{
 				TargetID: ctx.ActorID,
 				DestX:    clippedX,
 				DestY:    clippedY,
 				Speed:    720,
 				MoveType: 3,
-			}}
+			})
+			if targetID != 0 {
+				pullX, pullY := Aimed(ctx.TargetX, ctx.TargetY, ctx.PosX, ctx.PosY, int16(math.Round(half)), true)
+				clippedPullX, clippedPullY := ClipTankMotion(ctx.Walls, ctx.TargetX, ctx.TargetY, pullX, pullY, ctx.Bounds)
+				res.Moves = append(res.Moves, MoveEvent{
+					TargetID: targetID,
+					DestX:    clippedPullX,
+					DestY:    clippedPullY,
+					Speed:    720,
+					MoveType: 1,
+				})
+				now := time.Now().UnixMilli()
+				for _, w := range s.webs {
+					if now < w.endMS && pointToSegmentDist(float64(w.x), float64(w.y), float64(ctx.TargetX), float64(ctx.TargetY), float64(clippedPullX), float64(clippedPullY)) <= 72 {
+						res.Buffs = append(res.Buffs, BuffEvent{
+							TargetID:   targetID,
+							TemplateID: spiderBuffWebRoot,
+							InstID:     spiderBuffWebRoot,
+							Stacks:     1,
+							DurationMS: 1000,
+						})
+						break
+					}
+				}
+			}
 		}
 	case spiderSkillR:
 		res.Buffs = []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: spiderBuffSpdStack, InstID: spiderBuffSpdStack, Stacks: 1, DurationMS: 3000},
-			{TargetID: ctx.ActorID, TemplateID: spiderBuffVampStack, InstID: spiderBuffVampStack, Stacks: 1, DurationMS: 3000},
+			{TargetID: ctx.ActorID, TemplateID: spiderBuffSpdStack, InstID: spiderBuffSpdStack, Stacks: 0, DurationMS: 3000},
+			{TargetID: ctx.ActorID, TemplateID: spiderBuffVampStack, InstID: spiderBuffVampStack, Stacks: 0, DurationMS: 3000},
+		}
+		// Spawn R web immediately at hit position (cancelling the max-range delayed web)
+		var minTok uint64
+		for tok := range s.pendingWebs {
+			if minTok == 0 || tok < minTok {
+				minTok = tok
+			}
+		}
+		if minTok != 0 {
+			delete(s.pendingWebs, minTok)
+			tNow := time.Now().UnixMilli()
+			hitX, hitY := ctx.TargetX, ctx.TargetY
+			web := &spiderWeb{
+				x:        hitX,
+				y:        hitY,
+				endMS:    tNow + 8000,
+				nextTick: tNow,
+			}
+			s.webs = append(s.webs, web)
+			res.Objects = []ObjectEvent{{
+				Template:        spiderSkillRWeb,
+				PosX:            hitX,
+				PosY:            hitY,
+				Camp:            ctx.Camp,
+				OwnerID:         ctx.ActorID,
+				LifeMS:          8000,
+				DestroyOnExpire: true,
+				OnSpawned: func(objID uint32) {
+					s.mu.Lock()
+					web.objID = objID
+					s.mu.Unlock()
+				},
+			}}
 		}
 	}
 	return res
@@ -446,11 +570,24 @@ func (s *SpiderManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, d
 
 	s.castEpoch++
 	wasEnhanced := s.enhancedUntilMS > 0
+	s.basicLockUntilMS = 0
 	s.enhancedUntilMS = 0
+	s.pendingWebs = nil
+
+	var res ActionResult
+	for _, w := range s.webs {
+		if w.objID != 0 {
+			res.Objects = append(res.Objects, ObjectEvent{Remove: true, DestroyOnExpire: true, ObjectID: w.objID})
+		}
+	}
+	for _, f := range s.fields {
+		if f.objID != 0 {
+			res.Objects = append(res.Objects, ObjectEvent{Remove: true, DestroyOnExpire: true, ObjectID: f.objID})
+		}
+	}
 	s.webs = nil
 	s.fields = nil
 
-	var res ActionResult
 	if wasEnhanced {
 		res.Buffs = []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: spiderBuffBasicSwap, InstID: spiderBuffBasicSwap, Remove: true},
@@ -483,6 +620,7 @@ func (s *SpiderManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult 
 
 	// 3. R charge recharge (max 3, every 6000ms)
 	if s.rNextChargeMS > 0 && nowMS >= s.rNextChargeMS {
+		prevCount := s.rCount
 		for s.rCount < 3 && nowMS >= s.rNextChargeMS {
 			s.rCount++
 			s.rNextChargeMS += 6000
@@ -490,9 +628,20 @@ func (s *SpiderManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult 
 		if s.rCount >= 3 {
 			s.rNextChargeMS = 0
 		}
+		if s.rCount != prevCount {
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+				SlotNo:       10,
+				SkillID:      spiderSkillR,
+				CooldownMS:   0,
+				HasCount:     true,
+				Count:        int8(s.rCount),
+				NextChargeMS: uint64(s.rNextChargeMS),
+			})
+		}
 	}
 
 	// 4. Space fields tick every 1000ms
+	actorID := ctx.ActorID
 	var activeFields []*spiderField
 	for _, f := range s.fields {
 		if nowMS >= f.endMS {
@@ -501,16 +650,28 @@ func (s *SpiderManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult 
 		if nowMS >= f.nextTick {
 			f.nextTick += 1000
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
-				Shape:      "circle",
-				Template:   spiderSkillSpace,
-				StartX:     f.x,
-				StartY:     f.y,
-				DestX:      f.x,
-				DestY:      f.y,
-				Radius:     300,
-				School:     "energy",
-				DamageMult: 0.6,
-				OnHitBuffs: []uint32{spiderBuffFieldSlow, spiderBuffFieldVuln},
+				Shape:          "circle",
+				Template:       spiderSkillSpace,
+				StartX:         f.x,
+				StartY:         f.y,
+				DestX:          f.x,
+				DestY:          f.y,
+				Radius:         300,
+				School:         "energy",
+				DamageMult:     0.6,
+				SkipStructures: true,
+				OnHitBuffs:     []uint32{spiderBuffFieldSlow, spiderBuffFieldVuln},
+				OnAreaHit: func(hitCount int) ActionResult {
+					if hitCount <= 0 {
+						return ActionResult{}
+					}
+					return ActionResult{
+						Buffs: []BuffEvent{
+							{TargetID: actorID, TemplateID: spiderBuffSpdStack, InstID: spiderBuffSpdStack, Stacks: 0, DurationMS: 3000},
+							{TargetID: actorID, TemplateID: spiderBuffVampStack, InstID: spiderBuffVampStack, Stacks: 0, DurationMS: 3000},
+						},
+					}
+				},
 			})
 			if math.Hypot(float64(ctx.PosX-f.x), float64(ctx.PosY-f.y)) <= 300 {
 				res.MPGain += 20
@@ -518,6 +679,29 @@ func (s *SpiderManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult 
 					CooldownPctEvent{SlotNo: 1, SkillID: spiderSkillE, Factor: 0.7},
 					CooldownPctEvent{SlotNo: 10, SkillID: spiderSkillR, Factor: 0.7},
 				)
+				if s.rNextChargeMS > 0 {
+					s.rNextChargeMS -= 2000
+					if s.rNextChargeMS <= nowMS {
+						prevCount := s.rCount
+						for s.rCount < 3 && nowMS >= s.rNextChargeMS {
+							s.rCount++
+							s.rNextChargeMS += 6000
+						}
+						if s.rCount >= 3 {
+							s.rNextChargeMS = 0
+						}
+						if s.rCount != prevCount {
+							res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+								SlotNo:       10,
+								SkillID:      spiderSkillR,
+								CooldownMS:   0,
+								HasCount:     true,
+								Count:        int8(s.rCount),
+								NextChargeMS: uint64(s.rNextChargeMS),
+							})
+						}
+					}
+				}
 			}
 		}
 		activeFields = append(activeFields, f)
@@ -543,6 +727,17 @@ func (s *SpiderManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult 
 				School:     "energy",
 				DamageMult: 0.5,
 				OnHitBuffs: []uint32{spiderBuffWebPoison, spiderBuffWebSlow, spiderBuffWebFX},
+				OnAreaHit: func(hitCount int) ActionResult {
+					if hitCount <= 0 {
+						return ActionResult{}
+					}
+					return ActionResult{
+						Buffs: []BuffEvent{
+							{TargetID: actorID, TemplateID: spiderBuffSpdStack, InstID: spiderBuffSpdStack, Stacks: 0, DurationMS: 3000},
+							{TargetID: actorID, TemplateID: spiderBuffVampStack, InstID: spiderBuffVampStack, Stacks: 0, DurationMS: 3000},
+						},
+					}
+				},
 			})
 		}
 		activeWebs = append(activeWebs, w)

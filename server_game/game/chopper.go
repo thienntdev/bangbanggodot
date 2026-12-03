@@ -46,6 +46,8 @@ type ChopperBehavior struct {
 
 	rCount        int
 	rNextChargeMS int64
+	rDirX         float64
+	rDirY         float64
 
 	auraActive bool
 	auraEndMS  int64
@@ -53,7 +55,10 @@ type ChopperBehavior struct {
 	auraTicks  int
 }
 
-func chopperMaxShieldHP() int32 {
+func chopperMaxShieldHP(ctx *ActorContext) int32 {
+	if ctx != nil && ctx.MaxHP > 0 {
+		return int32(math.Round(float64(ctx.MaxHP) * 0.25))
+	}
 	maxHP := int32(2450)
 	if base, ok := tankBaseStatsTable[chopperTankID]; ok && base.HP > 0 {
 		maxHP = base.HP
@@ -66,19 +71,44 @@ func (c *ChopperBehavior) OnSpawn(ctx *ActorContext) {
 	defer c.mu.Unlock()
 
 	c.shieldActive = false
-	c.shieldHP = chopperMaxShieldHP()
+	c.shieldHP = chopperMaxShieldHP(ctx)
 	c.shieldReturnMS = 0
 	c.rCount = 2
 	c.rNextChargeMS = 0
+	c.rDirX = 1
+	c.rDirY = 0
 	c.auraActive = false
 	c.auraEndMS = 0
 	c.auraNextMS = 0
 	c.auraTicks = 0
 }
 
+func (c *ChopperBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.shieldActive || c.shieldReturnMS > 0 {
+		return ActionResult{}
+	}
+	c.shieldActive = true
+	c.shieldHP = chopperMaxShieldHP(ctx)
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID: ctx.ActorID, TemplateID: chopBuffShield, InstID: chopBuffShield, Stacks: 1,
+		}},
+		Shields: []ShieldEvent{{
+			TargetID: ctx.ActorID, MaxHPPct: 0.25,
+		}},
+	}
+}
+
 func (c *ChopperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 
 	now := time.Now().UnixMilli()
 
@@ -98,7 +128,7 @@ func (c *ChopperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 	case 0:
 		res = c.useBasic(ctx)
 	case 1:
-		res = c.useSkillE(ctx)
+		res = c.useSkillE(ctx, skillID)
 	case 2:
 		res = c.useSkillSpace(ctx, now)
 	case 10:
@@ -111,16 +141,21 @@ func (c *ChopperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 }
 
 func (c *ChopperBehavior) useBasic(ctx *ActorContext) ActionResult {
+	fireRateMS := uint32(950)
+	if bs := GetTankBaseStats(chopperTankID); bs != nil && bs.FireRateMS > 0 {
+		fireRateMS = uint32(bs.FireRateMS)
+	}
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, true)
 	return ActionResult{
 		BypassMPCost: true,
+		Cooldowns:    []CooldownEvent{{SlotNo: 0, SkillID: chopBasicNormal, CooldownMS: fireRateMS}},
 		Fires: []FireEvent{{
 			Template:   chopBasicNormal,
 			StartX:     ctx.PosX,
 			StartY:     ctx.PosY,
 			DestX:      destX,
 			DestY:      destY,
-			Speed:      850,
+			Speed:      565,
 			DamageMult: 1.0,
 			School:     "energy",
 			Basic:      true,
@@ -128,21 +163,54 @@ func (c *ChopperBehavior) useBasic(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (c *ChopperBehavior) useSkillE(ctx *ActorContext) ActionResult {
+func (c *ChopperBehavior) useSkillE(ctx *ActorContext, targetID uint32) ActionResult {
+	healTargetID := targetID
+	destX, destY := ctx.PosX, ctx.PosY
+	if len(ctx.Actors) == 0 {
+		if healTargetID == 0 || healTargetID == chopSkillE {
+			healTargetID = ctx.ActorID
+		}
+	} else {
+		if healTargetID == 0 {
+			return ActionResult{}
+		}
+		var found bool
+		for _, a := range ctx.Actors {
+			if a.ID == healTargetID && a.Alive && a.Camp == ctx.Camp && math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) <= 480 {
+				found = true
+				destX, destY = a.X, a.Y
+				break
+			}
+		}
+		if !found {
+			return ActionResult{}
+		}
+	}
+
 	return ActionResult{
-		BypassMPCost:   true,
-		Cooldowns:      []CooldownEvent{{SlotNo: 1, SkillID: chopSkillE, CooldownMS: 6000}},
-		HealSelfMaxPct: 0.24, // 2.6 * 225 EnergyAtk = 585 HP (~23.9% MaxHP)
+		BypassMPCost: true,
+		Cooldowns:    []CooldownEvent{{SlotNo: 1, SkillID: chopSkillE, CooldownMS: 6000}},
 		Skills: []SkillEvent{{
 			Template: chopSkillE,
-			TargetID: ctx.ActorID,
+			TargetID: healTargetID,
 			StartX:   ctx.PosX,
 			StartY:   ctx.PosY,
-			DestX:    ctx.PosX,
-			DestY:    ctx.PosY,
+			DestX:    destX,
+			DestY:    destY,
 		}},
-		Buffs: []BuffEvent{{
-			TargetID: ctx.ActorID, TemplateID: chopBuffESpeed, InstID: chopBuffESpeed, Stacks: 1, DurationMS: 3000,
+		AreaHits: []AreaHitEvent{{
+			Shape:        "circle",
+			Template:     chopSkillE,
+			TargetID:     healTargetID,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        ctx.PosX,
+			DestY:        ctx.PosY,
+			Radius:       480,
+			School:       "energy",
+			NoDamage:     true,
+			AllyHealMult: 2.6,
+			AllyBuffs:    []uint32{chopBuffESpeed},
 		}},
 	}
 }
@@ -188,12 +256,16 @@ func (c *ChopperBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 	}
 
 	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 600, true)
-	destX, destY := ClipTankMotion(ctx.Walls, ctx.PosX, ctx.PosY, intendedX, intendedY, ctx.Bounds)
-	dist := math.Hypot(float64(destX-ctx.PosX), float64(destY-ctx.PosY))
-	if dist < 1 {
-		dist = 1
+	destX, destY := intendedX, intendedY
+	dx := float64(intendedX - ctx.PosX)
+	dy := float64(intendedY - ctx.PosY)
+	if d := math.Hypot(dx, dy); d > 0 {
+		c.rDirX = dx / d
+		c.rDirY = dy / d
+	} else {
+		c.rDirX = 1
+		c.rDirY = 0
 	}
-	pushX, pushY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 240, true)
 
 	cdMS := uint32(4000)
 	if c.rCount == 0 && c.rNextChargeMS > now {
@@ -202,31 +274,55 @@ func (c *ChopperBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 
 	return ActionResult{
 		BypassMPCost: true,
-		Cooldowns:    []CooldownEvent{{SlotNo: 10, SkillID: chopSkillR, CooldownMS: cdMS}},
-		Skills: []SkillEvent{{
-			Template: chopSkillR,
-			StartX:   ctx.PosX,
-			StartY:   ctx.PosY,
-			DestX:    destX,
-			DestY:    destY,
+		Cooldowns: []CooldownEvent{{
+			SlotNo:       10,
+			SkillID:      chopSkillR,
+			CooldownMS:   cdMS,
+			HasCount:     true,
+			Count:        int8(c.rCount),
+			NextChargeMS: uint64(c.rNextChargeMS),
 		}},
-		AreaHits: []AreaHitEvent{{
-			Shape:        "rect",
-			Template:     chopSkillR,
-			StartX:       ctx.PosX,
-			StartY:       ctx.PosY,
-			DestX:        destX,
-			DestY:        destY,
-			Radius:       dist,
-			HalfWidth:    98,
-			School:       "energy",
-			DamageMult:   2.26,
-			OnHitBuffs:   []uint32{chopBuffRSlow},
-			PushTargets:  true,
-			PushDestX:    pushX,
-			PushDestY:    pushY,
-			PushSpeed:    480,
-			PushMoveType: 3,
+		Fires: []FireEvent{{
+			Template:      chopSkillR,
+			StartX:        ctx.PosX,
+			StartY:        ctx.PosY,
+			DestX:         destX,
+			DestY:         destY,
+			Speed:         480,
+			DamageMult:    2.26,
+			MinionDmgMult: 1.5,
+			HitRadius:     134,
+			School:        "energy",
+			Piercing:      true,
+			ThroughWalls:  true,
+		}},
+	}
+}
+
+func (c *ChopperBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
+	if template != chopSkillR || targetID == 0 || ctx.NonTankTarget {
+		return ActionResult{}
+	}
+	c.mu.Lock()
+	dirX, dirY := c.rDirX, c.rDirY
+	c.mu.Unlock()
+	if dirX == 0 && dirY == 0 {
+		dirX = 1
+	}
+	pushDestX := ctx.TargetX + int16(math.Round(dirX*240))
+	pushDestY := ctx.TargetY + int16(math.Round(dirY*240))
+	landX, landY := ClipTankMotion(ctx.Walls, ctx.TargetX, ctx.TargetY, pushDestX, pushDestY, ctx.Bounds)
+
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID: targetID, TemplateID: chopBuffRSlow, InstID: chopBuffRSlow, Stacks: 1, DurationMS: 2000,
+		}},
+		Moves: []MoveEvent{{
+			TargetID: targetID,
+			DestX:    landX,
+			DestY:    landY,
+			Speed:    480,
+			MoveType: 3,
 		}},
 	}
 }
@@ -250,9 +346,15 @@ func (c *ChopperBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		return ActionResult{}
 	}
 
-	if c.shieldActive && c.shieldHP > 0 && damage > 0 {
-		c.shieldHP -= damage
-		if c.shieldHP <= 0 {
+	if c.shieldActive {
+		broken := ctx.ShieldBroken
+		if !broken && ctx.MaxHP == 0 && c.shieldHP > 0 && damage > 0 {
+			c.shieldHP -= damage
+			if c.shieldHP <= 0 {
+				broken = true
+			}
+		}
+		if broken {
 			c.shieldActive = false
 			c.shieldHP = 0
 			c.shieldReturnMS = now + 15000
@@ -276,7 +378,7 @@ func (c *ChopperBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	// 1. Passive shield return after 15000ms
 	if !c.shieldActive && c.shieldReturnMS > 0 && nowMS >= c.shieldReturnMS {
 		c.shieldActive = true
-		c.shieldHP = chopperMaxShieldHP()
+		c.shieldHP = chopperMaxShieldHP(ctx)
 		c.shieldReturnMS = 0
 		res.Buffs = append(res.Buffs,
 			BuffEvent{TargetID: ctx.ActorID, TemplateID: chopBuffShieldWait, InstID: chopBuffShieldWait, Remove: true},
@@ -287,6 +389,7 @@ func (c *ChopperBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 
 	// 2. R charge recharge (max 2, every 8000ms)
 	if c.rNextChargeMS > 0 && nowMS >= c.rNextChargeMS {
+		prevCount := c.rCount
 		for c.rCount < 2 && nowMS >= c.rNextChargeMS {
 			c.rCount++
 			c.rNextChargeMS += 8000
@@ -294,15 +397,34 @@ func (c *ChopperBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 		if c.rCount >= 2 {
 			c.rNextChargeMS = 0
 		}
+		if c.rCount != prevCount {
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+				SlotNo:       10,
+				SkillID:      chopSkillR,
+				CooldownMS:   0,
+				HasCount:     true,
+				Count:        int8(c.rCount),
+				NextChargeMS: uint64(c.rNextChargeMS),
+			})
+		}
 	}
 
-	// 3. Space heal aura (12 ticks every 500ms over 6000ms)
+	// 3. Space heal aura (12 ticks every 500ms over 6000ms) -> 0.7x EnergyAtk + 304312 to all living allies in 300px
 	if c.auraActive && nowMS >= c.auraNextMS {
 		c.auraTicks++
 		c.auraNextMS += 500
-		res.HealSelfMaxPct += 0.064 // 0.7 * 225 EnergyAtk = 157.5 HP (~6.4% MaxHP)
-		res.Buffs = append(res.Buffs, BuffEvent{
-			TargetID: ctx.ActorID, TemplateID: chopBuffAllyDR, InstID: chopBuffAllyDR, Stacks: 1, DurationMS: 1000,
+		res.AreaHits = append(res.AreaHits, AreaHitEvent{
+			Shape:        "circle",
+			Template:     chopSkillSpace,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        ctx.PosX,
+			DestY:        ctx.PosY,
+			Radius:       300,
+			School:       "energy",
+			NoDamage:     true,
+			AllyHealMult: 0.7,
+			AllyBuffs:    []uint32{chopBuffAllyDR},
 		})
 		if c.auraTicks >= 12 || nowMS >= c.auraEndMS {
 			c.auraActive = false

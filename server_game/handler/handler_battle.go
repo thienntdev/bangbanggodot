@@ -213,7 +213,9 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 			dist := math.Hypot(dx, dy)
 			speedPPS := float64(ev.Speed) // pixels per second
 			var lifeMS int64 = 3000       // default 3s max life
-			if speedPPS > 0 {
+			if ev.LifeMS > 0 {
+				lifeMS = ev.LifeMS
+			} else if speedPPS > 0 {
 				lifeMS = int64(dist / speedPPS * 1000)
 				if lifeMS < 50 {
 					lifeMS = 50
@@ -279,14 +281,18 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 				ForceCrit:      ev.ForceCrit,
 				Reflected:      ev.Reflected,
 				CritMultiplier: ev.CritMultiplier,
-				Piercing:       ev.Piercing,
+				Piercing:             ev.Piercing,
+				PierceDecay:          ev.PierceDecay,
 				ThroughWalls:   ev.ThroughWalls,
 				SkipStructures: ev.SkipStructures,
-				IgnoreActors:   ev.IgnoreActors,
-				HitsWall:       hitStatic,
-				TargetID:       ev.TargetID,
-				Lifesteal:      ls,
-				LowHPThreshold: ev.LowHPThreshold,
+				IgnoreActors:         ev.IgnoreActors,
+				HitsWall:             hitStatic,
+				HitRadius:            ev.HitRadius,
+				MinionDmgMult:        ev.MinionDmgMult,
+				TargetID:             ev.TargetID,
+				Lifesteal:            ls,
+				NonTankLifestealHalf: ev.NonTankLifestealHalf,
+				LowHPThreshold:       ev.LowHPThreshold,
 				LowHPBonusMult: ev.LowHPBonusMult,
 				Budget:         ev.Budget,
 			})
@@ -553,8 +559,16 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 	}
 	for _, obj := range res.Objects {
 		if obj.Remove {
-			if obj.OwnerID != 0 {
-				c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneExpiredBullet(obj.OwnerID))
+			targetObjID := obj.ObjectID
+			if targetObjID == 0 {
+				targetObjID = obj.OwnerID
+			}
+			if targetObjID != 0 {
+				if obj.DestroyOnExpire {
+					c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneDel([]uint32{targetObjID}))
+				} else {
+					c.broadcast.SendToAll(room.Members, 0, protocol.EncodeSyncSceneExpiredBullet(targetObjID))
+				}
 			}
 			continue
 		}
@@ -562,6 +576,9 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 		visTemplate := game.TranslateSkinObject(extID, obj.Template)
 		kind := game.ResolveObjectKind(visTemplate, obj.ObjectKind, obj.DestroyOnExpire)
 		objID = (uint32(kind) << 26) | (objID & 0x03FFFFFF)
+		if obj.OnSpawned != nil {
+			obj.OnSpawned(objID)
+		}
 		objFrame := protocol.EncodeAddObject(0, objID, visTemplate, obj.PosX, obj.PosY, obj.Camp, obj.OwnerID)
 		c.broadcast.SendToAll(room.Members, 0, objFrame)
 		log.Printf("[%s] player %d added object %d (template=%d) at (%d,%d) life=%dms", c.role, charID, objID, visTemplate, obj.PosX, obj.PosY, obj.LifeMS)
@@ -666,6 +683,7 @@ func (c *WSConn) startBattle(room *game.Room) {
 		var activeTankID uint32 = 10000019
 		if game.IsBotID(mid) {
 			activeTankID = game.BotTankID(mid)
+			tankLvl = 6
 		} else if char != nil {
 			name = char.Name
 			var activeTank *game.PlayerTank
@@ -697,7 +715,12 @@ func (c *WSConn) startBattle(room *game.Room) {
 			}
 		}
 		tankCfg := game.GetTankConfigWithUpgrade(activeTankID, tankLvl, stthLvlBattle)
-		build := game.ComputePlayerBuildForMode(c.store, c.crystalMgr, c.talentMgr, mid, activeTankID, game.IsPveRoom(room))
+		var build game.BattleBuildBonus
+		if game.IsBotID(mid) {
+			build = game.ComputeBotBuild(activeTankID, game.PickBotSkinExternalID(mid, activeTankID))
+		} else {
+			build = game.ComputePlayerBuildForMode(c.store, c.crystalMgr, c.talentMgr, mid, activeTankID, game.IsPveRoom(room))
+		}
 		finalHP := int32(float64(tankCfg.HP+build.FlatHP) * (1.0 + build.PctHP))
 		if finalHP < 100 {
 			finalHP = tankCfg.HP
@@ -788,7 +811,12 @@ func (c *WSConn) startBattle(room *game.Room) {
 			s.TankID = tankID
 			s.SpawnIndex = campIndices[camp]
 		}
-		build := game.ComputePlayerBuildForMode(c.store, c.crystalMgr, c.talentMgr, mid, tankID, game.IsPveRoom(room))
+		var build game.BattleBuildBonus
+		if game.IsBotID(mid) {
+			build = game.ComputeBotBuild(tankID, game.PickBotSkinExternalID(mid, tankID))
+		} else {
+			build = game.ComputePlayerBuildForMode(c.store, c.crystalMgr, c.talentMgr, mid, tankID, game.IsPveRoom(room))
+		}
 		battleState.ApplyBuildBonus(mid, build)
 		if tCfg := game.GetTankConfig(tankID); tCfg != nil && (tCfg.MP+build.FlatMP) > 0 {
 			mpTotal := tCfg.MP + build.FlatMP
@@ -1327,7 +1355,9 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			name := c.resolveMemberName(resp.CharID)
 			var tankLvl uint8 = 1
 			var stthLvl uint8
-			if char != nil {
+			if game.IsBotID(resp.CharID) {
+				tankLvl = 6
+			} else if char != nil {
 				name = char.Name
 				for i := range char.Tanks {
 					if char.Tanks[i].ExtFlag&2 != 0 {
@@ -1490,6 +1520,7 @@ func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, memb
 			DamageSchool:    td.School,
 			DamageReflected: td.Reflected,
 			AttackerAttack:  attackerAtk,
+			ShieldBroken:    td.ShieldBroken,
 			Rescued:         td.Rescued,
 			Killed:          td.Killed,
 			Actors:          hookActors,

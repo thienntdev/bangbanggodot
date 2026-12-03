@@ -63,9 +63,15 @@ type DarkKnightBehavior struct {
 
 	mu sync.Mutex
 
-	castEpoch     uint64
-	stealthActive bool
-	stealthEndMS  int64
+	castEpoch         uint64
+	stealthActive     bool
+	stealthEndMS      int64
+	stealthNextWarnMS int64
+	channelUntilMS    int64
+	rDartsLeft        int
+	rNextDartMS       int64
+	rDirX             int16
+	rDirY             int16
 
 	poisonStacks map[uint32]int
 	poisonExpMS  map[uint32]int64
@@ -78,6 +84,12 @@ func (dk *DarkKnightBehavior) OnSpawn(ctx *ActorContext) {
 	dk.castEpoch++
 	dk.stealthActive = false
 	dk.stealthEndMS = 0
+	dk.stealthNextWarnMS = 0
+	dk.channelUntilMS = 0
+	dk.rDartsLeft = 0
+	dk.rNextDartMS = 0
+	dk.rDirX = 0
+	dk.rDirY = 0
 	dk.poisonStacks = make(map[uint32]int)
 	dk.poisonExpMS = make(map[uint32]int64)
 }
@@ -89,6 +101,7 @@ func (dk *DarkKnightBehavior) breakStealthLocked(actorID uint32) ActionResult {
 	}
 	dk.stealthActive = false
 	dk.stealthEndMS = 0
+	dk.stealthNextWarnMS = 0
 	for _, bid := range dkStealthBuffs {
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID: actorID, TemplateID: bid, InstID: bid, Remove: true,
@@ -102,7 +115,14 @@ func (dk *DarkKnightBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillI
 	dk.mu.Lock()
 	defer dk.mu.Unlock()
 
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
+
 	now := time.Now().UnixMilli()
+	if dk.channelUntilMS > now && slotNo != 1 {
+		return ActionResult{}
+	}
 	var brk ActionResult
 	if slotNo != 1 && dk.stealthActive {
 		brk = dk.breakStealthLocked(ctx.ActorID)
@@ -117,7 +137,7 @@ func (dk *DarkKnightBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillI
 	case 2:
 		res = dk.useSkillSpace(ctx)
 	case 10:
-		res = dk.useSkillR(ctx)
+		res = dk.useSkillR(ctx, now)
 	}
 
 	res.Buffs = append(brk.Buffs, res.Buffs...)
@@ -126,16 +146,21 @@ func (dk *DarkKnightBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillI
 }
 
 func (dk *DarkKnightBehavior) useBasic(ctx *ActorContext) ActionResult {
+	fireRateMS := uint32(500)
+	if bs := GetTankBaseStats(darkKnightTankID); bs != nil && bs.FireRateMS > 0 {
+		fireRateMS = uint32(bs.FireRateMS)
+	}
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 580, true)
 	return ActionResult{
 		BypassMPCost: true,
+		Cooldowns:    []CooldownEvent{{SlotNo: 0, SkillID: dkBasicNormal, CooldownMS: fireRateMS}},
 		Fires: []FireEvent{{
 			Template:   dkBasicNormal,
 			StartX:     ctx.PosX,
 			StartY:     ctx.PosY,
 			DestX:      destX,
 			DestY:      destY,
-			Speed:      1050,
+			Speed:      1243,
 			DamageMult: 1.5,
 			School:     "physical",
 			Basic:      true,
@@ -146,6 +171,7 @@ func (dk *DarkKnightBehavior) useBasic(ctx *ActorContext) ActionResult {
 func (dk *DarkKnightBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult {
 	dk.stealthActive = true
 	dk.stealthEndMS = now + 5000
+	dk.stealthNextWarnMS = now + 1000
 
 	var res ActionResult
 	res.BypassMPCost = true
@@ -191,32 +217,34 @@ func (dk *DarkKnightBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 			DestY:    ctx.TargetY,
 		}},
 		AreaHits: []AreaHitEvent{{
-			Shape:      "cone",
-			Template:   dkSkillSpace,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      ctx.TargetX,
-			DestY:      ctx.TargetY,
-			Radius:     240,
-			AngleDeg:   90,
-			School:     "physical",
-			DamageMult: 0.9,
-			OnHitBuffs: []uint32{dkBuffSpaceDoT, dkBuffSpaceSlow, dkBuffSpaceAnti, dkBuffPoison1, dkBuffHealRed},
+			Shape:          "cone",
+			Template:       dkSkillSpace,
+			StartX:         ctx.PosX,
+			StartY:         ctx.PosY,
+			DestX:          ctx.TargetX,
+			DestY:          ctx.TargetY,
+			Radius:         240,
+			AngleDeg:       90,
+			School:         "physical",
+			NoDamage:       true,
+			SkipStructures: true,
+			OnHitBuffs:     []uint32{dkBuffSpaceDoT, dkBuffSpaceSlow, dkBuffSpaceAnti, dkBuffPoison1, dkBuffHealRed},
 		}},
 	}
 }
 
-func (dk *DarkKnightBehavior) useSkillR(ctx *ActorContext) ActionResult {
-	epoch := dk.castEpoch
-	actorID := ctx.ActorID
+func (dk *DarkKnightBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
+	dk.channelUntilMS = now + 1000
 	dx := float64(ctx.TargetX - ctx.PosX)
 	dy := float64(ctx.TargetY - ctx.PosY)
 	if dx == 0 && dy == 0 {
 		dx = 1
 	}
 	dist := math.Hypot(dx, dy)
-	dirX := int16(math.Round(dx / dist * 600.0))
-	dirY := int16(math.Round(dy / dist * 600.0))
+	dk.rDirX = int16(math.Round(dx / dist * 600.0))
+	dk.rDirY = int16(math.Round(dy / dist * 600.0))
+	dk.rDartsLeft = 5
+	dk.rNextDartMS = now + 50
 
 	var res ActionResult
 	res.BypassMPCost = true
@@ -229,60 +257,11 @@ func (dk *DarkKnightBehavior) useSkillR(ctx *ActorContext) ActionResult {
 		DestY:    ctx.TargetY,
 	}}
 	res.Buffs = []BuffEvent{
-		{TargetID: actorID, TemplateID: dkBuffRChan1, InstID: dkBuffRChan1, Stacks: 1, DurationMS: 1000},
-		{TargetID: actorID, TemplateID: dkBuffRChanLock, InstID: dkBuffRChanLock, Stacks: 1, DurationMS: 1000},
-		{TargetID: actorID, TemplateID: dkBuffRChanCC, InstID: dkBuffRChanCC, Stacks: 1, DurationMS: 250},
-		{TargetID: actorID, TemplateID: dkBuffRChanFX, InstID: dkBuffRChanFX, Stacks: 1, DurationMS: 1000},
+		{TargetID: ctx.ActorID, TemplateID: dkBuffRChan1, InstID: dkBuffRChan1, Stacks: 1, DurationMS: 1000},
+		{TargetID: ctx.ActorID, TemplateID: dkBuffRChanLock, InstID: dkBuffRChanLock, Stacks: 1, DurationMS: 1000},
+		{TargetID: ctx.ActorID, TemplateID: dkBuffRChanCC, InstID: dkBuffRChanCC, Stacks: 1, DurationMS: 250},
+		{TargetID: ctx.ActorID, TemplateID: dkBuffRChanFX, InstID: dkBuffRChanFX, Stacks: 1, DurationMS: 1000},
 	}
-
-	for _, delay := range []int{50, 250, 450, 650, 850} {
-		res.Delayed = append(res.Delayed, DelayedAction{
-			DelayMS: delay,
-			Run: func() ActionResult {
-				dk.mu.Lock()
-				cancelled := dk.castEpoch != epoch
-				dk.mu.Unlock()
-				if cancelled {
-					return ActionResult{}
-				}
-				return ActionResult{
-					Fires: []FireEvent{{
-						Template:   dkSkillRDart,
-						StartX:     ctx.PosX,
-						StartY:     ctx.PosY,
-						DestX:      ctx.PosX + dirX,
-						DestY:      ctx.PosY + dirY,
-						Speed:      700,
-						DamageMult: 1.0,
-						School:     "physical",
-						Basic:      true,
-						Piercing:   true,
-					}},
-				}
-			},
-		})
-	}
-
-	res.Delayed = append(res.Delayed, DelayedAction{
-		DelayMS: 1000,
-		Run: func() ActionResult {
-			dk.mu.Lock()
-			cancelled := dk.castEpoch != epoch
-			dk.mu.Unlock()
-			if cancelled {
-				return ActionResult{}
-			}
-			var endRes ActionResult
-			endRes.SkillStops = []SkillStopEvent{{CasterID: actorID, SkillID: dkSkillR}}
-			for _, bid := range dkChannelBuffs {
-				endRes.Buffs = append(endRes.Buffs, BuffEvent{
-					TargetID: actorID, TemplateID: bid, InstID: bid, Remove: true,
-				})
-			}
-			return endRes
-		},
-	})
-
 	return res
 }
 
@@ -330,6 +309,9 @@ func (dk *DarkKnightBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32,
 
 	if ctx.Killed {
 		dk.castEpoch++
+		dk.channelUntilMS = 0
+		dk.rDartsLeft = 0
+		dk.rNextDartMS = 0
 		res := dk.breakStealthLocked(ctx.ActorID)
 		res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: dkSkillR}}
 		for _, bid := range dkChannelBuffs {
@@ -350,8 +332,61 @@ func (dk *DarkKnightBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResul
 	dk.mu.Lock()
 	defer dk.mu.Unlock()
 
+	var res ActionResult
 	if dk.stealthActive && nowMS >= dk.stealthEndMS {
-		return dk.breakStealthLocked(ctx.ActorID)
+		brk := dk.breakStealthLocked(ctx.ActorID)
+		res.Buffs = append(res.Buffs, brk.Buffs...)
+		res.Cooldowns = append(res.Cooldowns, brk.Cooldowns...)
 	}
-	return ActionResult{}
+	if dk.stealthActive && dk.stealthNextWarnMS > 0 && nowMS >= dk.stealthNextWarnMS {
+		dk.stealthNextWarnMS += 1000
+		res.Skills = append(res.Skills, SkillEvent{
+			Template: 305221,
+			StartX:   ctx.PosX,
+			StartY:   ctx.PosY,
+			DestX:    ctx.PosX,
+			DestY:    ctx.PosY,
+		})
+		res.AreaHits = append(res.AreaHits, AreaHitEvent{
+			Shape:      "circle",
+			Template:   305221,
+			StartX:     ctx.PosX,
+			StartY:     ctx.PosY,
+			DestX:      ctx.PosX,
+			DestY:      ctx.PosY,
+			Radius:     480,
+			School:     "physical",
+			NoDamage:   true,
+			OnHitBuffs: []uint32{305221},
+		})
+	}
+	if dk.rDartsLeft > 0 && nowMS >= dk.rNextDartMS {
+		dk.rDartsLeft--
+		dk.rNextDartMS += 200
+		res.Fires = append(res.Fires, FireEvent{
+			Template:     dkSkillRDart,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        ctx.PosX + dk.rDirX,
+			DestY:        ctx.PosY + dk.rDirY,
+			Speed:        857,
+			DamageMult:   1.0,
+			School:       "physical",
+			Basic:        true,
+			Piercing:     true,
+			PierceDecay:  0.5,
+			ThroughWalls: true,
+		})
+	}
+	if dk.channelUntilMS > 0 && nowMS >= dk.channelUntilMS {
+		dk.channelUntilMS = 0
+		dk.rDartsLeft = 0
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: dkSkillR})
+		for _, bid := range dkChannelBuffs {
+			res.Buffs = append(res.Buffs, BuffEvent{
+				TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
+			})
+		}
+	}
+	return res
 }

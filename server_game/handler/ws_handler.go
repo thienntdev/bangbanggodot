@@ -2917,6 +2917,9 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			}
 			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
 			if beh := c.roomMgr.GetMemberBehavior(room.ID, charID, tankID); beh != nil {
+				if ml, ok := beh.(game.MoveLockable); ok && ml.IsMoveLocked(nowMS) {
+					return nil
+				}
 				if aimer, ok := beh.(game.AimUpdatable); ok {
 					if aimer.UpdateChannelAim(int16(req.StartX), int16(req.StartY)) {
 						return nil
@@ -4722,6 +4725,7 @@ func (c *WSConn) buildPlayerBriefData(p *game.Character, activeTank *game.Player
 		SkinFrameType:    skinFrameType,
 		SprayID:          sprayID,
 		ActiveGuildSkill: gState.Slots[4],
+		MilitaryStar:     c.store.GetMilitaryStar(p.CharID),
 	}
 	return brief, tankID, tankLvl, extID
 }

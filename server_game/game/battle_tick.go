@@ -90,12 +90,16 @@ type BulletFlight struct {
 	Reflected      bool    // true = reflected damage (cannot trigger another reflect)
 	CritMultiplier float64 // custom crit multiplier (0 = use default 2.0)
 	Piercing       bool    // true = bullet passes through enemies (hits all along path)
+	PierceDecay    float64 // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit
 	ThroughWalls   bool    // true = bullet ignores static map walls
 	SkipStructures bool    // true = bullet does not damage structures/turrets/bases
 	IgnoreActors   bool    // true = bullet passes through tanks/NPCs until destination or wall
 	HitsWall       bool    // true = clipped endpoint is a wall (explode on expiry)
+	HitRadius      float64 // optional custom contact radius (0 = default HitboxRadius)
+	MinionDmgMult  float64 // if > 0, multiply damage against minions (npc.Type == 6) by this factor
 	TargetID       uint32  // non-zero = homing missile tracking this target
-	Lifesteal      float64 // per-skill lifesteal fraction (0 = none; from crystal or skill param)
+	Lifesteal            float64 // per-skill lifesteal fraction (0 = none; from crystal or skill param)
+	NonTankLifestealHalf bool    // if true, non-tank NPC hits grant 0.5 * Lifesteal
 	LowHPThreshold float64 // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
 	LowHPBonusMult float64
 	Budget         *VolleyBudget   // optional shared per-target raw damage cap across a volley
@@ -1075,14 +1079,15 @@ type DashImpactHitEvent struct {
 
 // TakeDamageEvent notifies a victim's behavior when they take damage.
 type TakeDamageEvent struct {
-	TargetID   uint32
-	AttackerID uint32
-	Damage     int32
-	School     string
-	IsSkill    bool
-	Reflected  bool
-	Rescued    bool
-	Killed     bool
+	TargetID     uint32
+	AttackerID   uint32
+	Damage       int32
+	School       string
+	IsSkill      bool
+	Reflected    bool
+	ShieldBroken bool
+	Rescued      bool
+	Killed       bool
 }
 
 // KillBannerEvent represents First Blood, Multi-Kill, Kill Streak, or Shut Down announcements.
@@ -1754,6 +1759,9 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 			if !state.Alive || state.Camp == bullet.Camp || memberID == bullet.OwnerID {
 				continue
 			}
+			if bullet.TargetID != 0 && memberID != bullet.TargetID {
+				continue // Python: homing missile only hits its locked target
+			}
 			if bullet.HitTargets != nil && bullet.HitTargets[memberID] {
 				continue // piercing: already hit this target
 			}
@@ -1761,7 +1769,11 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 			if pos == nil {
 				continue
 			}
-			if hit, frac := SegmentCircleContact(pxPrev, pyPrev, bx, by, float64(pos.X), float64(pos.Y), HitboxRadius); hit {
+			contactR := HitboxRadius
+			if bullet.HitRadius > 0 {
+				contactR = bullet.HitRadius
+			}
+			if hit, frac := SegmentCircleContact(pxPrev, pyPrev, bx, by, float64(pos.X), float64(pos.Y), contactR); hit {
 				if bullet.IgnoreActors {
 					if blocked, _ := CheckProjectileBlockedLocked(state, bullet.Basic, now); blocked && frac < firstPlayerFrac {
 						firstPlayerFrac = frac
@@ -1783,10 +1795,10 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 			playerFrac = 0.0 // piercing always processes player hits
 		}
 
-		// 3. Find earliest NPC hit along segment
+		// 3. Find earliest NPC hit along segment (homing bullets targeting a tank skip NPCs)
 		var npcHit *MapNPCHitResult
 		npcFrac := 2.0
-		if !bullet.IgnoreActors && bs.NPCs != nil {
+		if !bullet.IgnoreActors && bs.NPCs != nil && (bullet.TargetID == 0 || bs.States[bullet.TargetID] == nil) {
 			npcHit, npcFrac = CheckBulletNPCCollisionSegment(bs.NPCs, pxPrev, pyPrev, bx, by, bullet.Camp)
 		}
 
@@ -1885,6 +1897,11 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 						damage -= state.Shield
 						state.Shield = 0
 					}
+					if shieldAbsorbed > 0 && state.Shield == 0 {
+						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+							result.TakeDamages[n-1].ShieldBroken = true
+						}
+					}
 					result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{
 						ObjID:  memberID,
 						Shield: state.Shield,
@@ -1959,6 +1976,12 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 						bullet.HitTargets = make(map[uint32]bool)
 					}
 					bullet.HitTargets[memberID] = true
+					if bullet.PierceDecay > 0 {
+						if bullet.DamageMult <= 0 {
+							bullet.DamageMult = 1.0
+						}
+						bullet.DamageMult *= bullet.PierceDecay
+					}
 				}
 				result.BulletHits = append(result.BulletHits, BulletHitEvent{
 					AttackerID:    bullet.OwnerID,
@@ -2008,6 +2031,9 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 					if mult <= 0 {
 						mult = 1.0
 					}
+					if bullet.MinionDmgMult > 0 && npc.Type == 6 {
+						mult *= bullet.MinionDmgMult
+					}
 					damage = int32(bullet.Power * mult)
 					if npcCrit {
 						cm := bullet.CritMultiplier
@@ -2052,7 +2078,11 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 				npcHPLoss := npcHPBefore - npc.HP
 				if bullet.Lifesteal > 0 && npcHPLoss > 0 && npc.Type != 1 && npc.Type != 6 {
 					if attacker := bs.States[bullet.OwnerID]; attacker != nil && attacker.Alive {
-						if vampHeal := LifestealAmount(npcHPLoss, bullet.Lifesteal); vampHeal > 0 {
+						npcLS := bullet.Lifesteal
+						if bullet.NonTankLifestealHalf {
+							npcLS *= 0.5
+						}
+						if vampHeal := LifestealAmount(npcHPLoss, npcLS); vampHeal > 0 {
 							atkHPBefore := attacker.HP
 							attacker.HP += vampHeal
 							if attacker.HP > attacker.MaxHP {
@@ -2089,6 +2119,12 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 									bullet.HitTargets = make(map[uint32]bool)
 								}
 								bullet.HitTargets[npc.ID] = true
+								if bullet.PierceDecay > 0 {
+									if bullet.DamageMult <= 0 {
+										bullet.DamageMult = 1.0
+									}
+									bullet.DamageMult *= bullet.PierceDecay
+								}
 							}
 							result.BulletHits = append(result.BulletHits, BulletHitEvent{
 								AttackerID: bullet.OwnerID,
@@ -2172,7 +2208,7 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 			state.HP = state.MaxHP
 			state.Alive = true
 			state.RespawnAt = 0
-			state.DamageImmuneUntil = now + 2000 // 2s respawn invulnerability (green square wire 50353, free movement)
+			state.DamageImmuneUntil = now + 2000 // 2s respawn invulnerability (buff 1 = protect_time, free movement)
 			// Respawn at the player's map.json base spawn point (fallback to static table only if unset)
 			rptX, rptY := state.SpawnX, state.SpawnY
 			if rptX == 0 && rptY == 0 {
@@ -2181,11 +2217,11 @@ func (bs *BattleState) Tick(positions map[uint32]*MemberPos) TickResult {
 				state.SpawnX = rptX
 				state.SpawnY = rptY
 			}
-			// 50353 = dây xanh vuông bảo vệ khi hồi sinh (không phải khiên 30101)
+			// 1 = buff/protect_time (vòng bảo hộ khi hồi sinh, không khóa di chuyển như 50353)
 			respawnProt := BuffEvent{
 				TargetID:   memberID,
-				TemplateID: 50353,
-				InstID:     uint32(50353000) + memberID%1000,
+				TemplateID: 1,
+				InstID:     uint32(10000) + memberID%1000,
 				Stacks:     1,
 				DurationMS: 2000,
 			}

@@ -604,3 +604,58 @@ func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentM
 	}
 	return out
 }
+
+// MaxMilitaryStar returns the maximum military star count (510 = Đại Nguyên Soái).
+func MaxMilitaryStar() uint32 {
+	return 510
+}
+
+// PickBotSkinExternalID picks a skin ExternalID for tankID from garagex.json
+// with priority: SSS (5) -> SS (4) -> S (3) -> default (0).
+func PickBotSkinExternalID(botID, tankID uint32) uint32 {
+	bc := GetBuildCatalog()
+	bc.mu.RLock()
+	grades := bc.skinGrades[tankID]
+	bc.mu.RUnlock()
+	if len(grades) == 0 {
+		return 0
+	}
+	for _, targetQuality := range []int{5, 4, 3} {
+		var candidates []uint32
+		for _, g := range grades {
+			if g.Quality != targetQuality {
+				continue
+			}
+			if ext := SkinExternalID(g.TemplateID); ext != 0 {
+				candidates = append(candidates, ext)
+			}
+		}
+		if len(candidates) > 0 {
+			idx := int((uint64(botID)*2654435761 + uint64(tankID)) % uint64(len(candidates)))
+			return candidates[idx]
+		}
+	}
+	return 0
+}
+
+// ComputeBotBuild returns a full max-military-rank + skin build for an AI bot.
+func ComputeBotBuild(tankID, extID uint32) BattleBuildBonus {
+	var out BattleBuildBonus
+	out.ExternalID = extID
+	bc := GetBuildCatalog()
+	bc.mu.RLock()
+	for _, mods := range bc.rankSteps {
+		for _, mod := range mods {
+			out.applyMod(mod)
+		}
+	}
+	if extID != 0 {
+		for _, r := range bc.skinBonuses[tankID] {
+			if r.Kind == 1 && (r.ActiveType == 1 || r.ActiveType == 2 || r.ActiveType == 3 || r.ActiveType == 4) {
+				out.applyMod(StatAttrMod{AttrID: r.AttrOrBuff, Mode: 2, Value: r.Value})
+			}
+		}
+	}
+	bc.mu.RUnlock()
+	return out
+}

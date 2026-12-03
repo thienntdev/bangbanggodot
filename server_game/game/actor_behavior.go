@@ -19,6 +19,7 @@ type FireEvent struct {
 	DestX          int16
 	DestY          int16
 	Speed          int16
+	LifeMS         int64         // optional fixed bullet lifetime ms (0 = compute from dist/speed)
 	DamageMult     float64       // damage multiplier (0 = use 1.0); skill bullets can be 1.5x, 2.0x, etc.
 	RawOverride    float64       // optional fixed raw damage (e.g. Panda Space reflect = 0.5 * attacker.Attack)
 	School         string        // "physical" or "energy" (empty = infer from EffectTemplate.HarmType)
@@ -27,11 +28,15 @@ type FireEvent struct {
 	ForceCrit      bool          // true = guaranteed critical hit (e.g. Lu Bu enhanced basic after skill)
 	CritMultiplier float64       // custom crit multiplier (0 = use default 2.0)
 	Piercing       bool          // true = bullet passes through enemies (hits all, not just first)
+	PierceDecay    float64       // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit (e.g. 0.5)
 	ThroughWalls   bool          // true = bullet ignores static map walls
 	SkipStructures bool          // true = bullet does not damage structures/turrets/bases
 	IgnoreActors   bool          // true = bullet passes through tanks/NPCs until destination or wall (e.g. Groot E)
+	HitRadius      float64       // optional custom contact radius (0 = default HitboxRadius)
+	MinionDmgMult  float64       // if > 0, multiply damage against minions (npc.Type == 6) by this factor
 	TargetID       uint32        // non-zero = homing missile tracking this target ID
-	Lifesteal      float64       // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
+	Lifesteal            float64       // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
+	NonTankLifestealHalf bool          // if true, bullet hits on non-tank NPCs grant 0.5 * Lifesteal
 	LowHPThreshold float64       // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
 	LowHPBonusMult float64
 	Budget         *VolleyBudget // optional shared per-target raw damage cap across a volley
@@ -56,6 +61,7 @@ type AreaHitEvent struct {
 	NoDamage           bool     // true = utility/CC/mark only; deals 0 damage instead of defaulting to 1.0
 	SkipStructures     bool     // true = do not damage structures/turrets/bases (e.g. Aquaman Space 385301)
 	StructureDmgMult   float64  // if > 0, multiply damage against structures/turrets/bases by this factor (e.g. 0.5)
+	MinionDmgMult      float64  // if > 0, multiply damage against minions (npc.Type == 6) by this factor (e.g. 1.5 for Chopper R)
 	Basic              bool     // true = eligible for crit
 	ForceCrit          bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
 	Lifesteal                float64  // fraction of damage healed to caster (e.g. 0.25)
@@ -147,15 +153,17 @@ type SlotSwapEvent struct {
 // Python: add_object(template, position) → (ident, (1556, body))
 // Object IDs use (kind<<26)|serial; kind=4 or 5 for scene objects.
 type ObjectEvent struct {
-	Remove          bool   // true = remove (send via 1564 expired_bullets)
-	DestroyOnExpire bool   // true = remove via 1564 m_delVec to play SceneItem remove FX
-	ObjectKind      uint8  // 0 = auto-resolve (4=SceneItem, 5=AINpc), 4 = SceneItem, 5 = AINpc
-	Template        uint32 // m_tplId (e.g., 310302, 310304, 310305 for Wukong space)
+	Remove          bool               // true = remove (send via 1564 expired_bullets or m_delVec)
+	DestroyOnExpire bool               // true = remove via 1564 m_delVec to play SceneItem remove FX
+	ObjectKind      uint8              // 0 = auto-resolve (4=SceneItem, 5=AINpc), 4 = SceneItem, 5 = AINpc
+	ObjectID        uint32             // optional spawned object ID for explicit early removal
+	Template        uint32             // m_tplId (e.g., 310302, 310304, 310305 for Wukong space)
 	PosX            int16
 	PosY            int16
 	Camp            uint8
 	OwnerID         uint32
-	LifeMS          int // auto-remove after this many ms (0 = no auto-remove)
+	LifeMS          int                // auto-remove after this many ms (0 = no auto-remove)
+	OnSpawned       func(objID uint32) // optional callback invoked with the allocated scene object ID
 }
 
 // ShieldEvent adds shield HP to a target actor (fixed Amount or fraction MaxHPPct of MaxHP).
@@ -296,6 +304,7 @@ type ActorContext struct {
 	AttackerAttack  float64            // optional attacker physical Attack snapshot for OnTakeDamage reflect
 	NonTankTarget   bool               // true if OnBulletHit target is a non-tank NPC/creep
 	ShieldBlocked   bool               // true if OnBulletHit dealt 0 HP loss (100% absorbed by shield)
+	ShieldBroken    bool               // true if this hit broke the target's shield in BattleState
 	Rescued       bool               // true if lethal damage was just prevented by BuffEffectRescue (58)
 	Killed     bool               // true if this hit reduced target HP to 0 without rescue
 	Controlled bool               // true if actor currently has Stun (30), BanSkills (35), or BanActions (66)
@@ -359,6 +368,12 @@ type ActorBehavior interface {
 // can be re-aimed mid-cast (e.g., Zhao Yun R 342401).
 type AimUpdatable interface {
 	UpdateChannelAim(destX, destY int16) bool
+}
+
+// MoveLockable is an optional interface for behaviors that lock tank movement
+// on the server during a stationary windup or channel.
+type MoveLockable interface {
+	IsMoveLocked(nowMS int64) bool
 }
 
 // BehaviorFactory creates a fresh per-match instance of an ActorBehavior.

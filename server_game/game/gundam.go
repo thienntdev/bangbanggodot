@@ -57,8 +57,8 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	defer g.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if now < g.readyUntil {
-		return ActionResult{} // locked while charging Space laser
+	if now < g.readyUntil || ctx.SlotOnCD {
+		return ActionResult{} // locked while charging Space laser or slot on cooldown
 	}
 	if slotNo != 1 && destX == ctx.PosX && destY == ctx.PosY {
 		return ActionResult{} // Python: start == dest
@@ -152,6 +152,7 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 								DestX:      dx,
 								DestY:      dy,
 								Speed:      857, // XML 302701: FlyRange 600 / LifeTime 700ms ≈ 857 px/s
+								LifeMS:     700,
 								DamageMult: missileMult,
 								School:     "energy",
 								Basic:      true,
@@ -252,10 +253,11 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 									StartY:     startY,
 									DestX:      beamDestX,
 									DestY:      beamDestY,
-									Radius:     float64(beamLen),
-									HalfWidth:  36,
-									School:     "energy",
-									DamageMult: beamMult,
+									Radius:           float64(beamLen),
+									HalfWidth:        36,
+									School:           "energy",
+									DamageMult:       beamMult,
+									StructureDmgMult: 0.5, // XML EffectTemplate 302801 nBuildingAmend = 50
 								},
 							},
 						}
@@ -293,7 +295,7 @@ func (g *GundamBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					StartY:     ctx.PosY,
 					DestX:      shotDestX,
 					DestY:      shotDestY,
-					Speed:      300,
+					Speed:      1840, // XML 302911: FlyRange 552 / LifeTime 300ms = 1840 px/s
 					DamageMult: rMult,
 					School:     "energy",
 					Basic:      true,
@@ -373,7 +375,8 @@ func (g *GundamBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 			StartY:     ctx.PosY,
 			DestX:      ctx.TargetX,
 			DestY:      ctx.TargetY,
-			Speed:      900,
+			Speed:      857,
+			LifeMS:     700,
 			DamageMult: GetEffectAddVal(302701, 0.90),
 			School:     "energy",
 			Basic:      true,
@@ -381,6 +384,12 @@ func (g *GundamBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 		})
 	}
 	return res
+}
+
+func (g *GundamBehavior) IsMoveLocked(nowMS int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.readyUntil > 0 && nowMS < g.readyUntil
 }
 
 func (g *GundamBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
@@ -405,16 +414,13 @@ func (g *GundamBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 		}
 	}
 
-	if g.readyUntil > 0 && nowMS < g.readyUntil && ctx.Controlled {
+	if g.readyUntil > 0 && nowMS < g.readyUntil && ctx != nil && ctx.Controlled {
 		g.readySerial++
 		g.readyUntil = 0
 		return ActionResult{
 			SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: 302801}},
 			Cooldowns:  []CooldownEvent{{SlotNo: 2, SkillID: 302801, CooldownMS: 10000}},
 		}
-	}
-	if g.readyUntil > 0 && nowMS >= g.readyUntil {
-		g.readyUntil = 0
 	}
 	return ActionResult{}
 }

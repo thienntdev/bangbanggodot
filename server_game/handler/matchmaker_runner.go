@@ -140,16 +140,19 @@ func StartMatchmakerLoop(
 					for _, p := range m.Players[1:] {
 						brief := p.Brief
 						if game.IsBotID(p.CharID) && len(brief) == 0 {
+							botTankID := game.BotTankID(p.CharID)
+							botExtID := game.PickBotSkinExternalID(p.CharID, botTankID)
 							bData := protocol.PlayerBriefData{
-								AcctID:     p.CharID,
-								CharUUID:   fmt.Sprintf("bot-%d", p.CharID),
-								Name:       game.BotDisplayName(p.CharID),
-								Level:      10,
-								AvatarID:   2801001,
-								EloSection: uint8(game.EloSectionID(p.Elo)),
-								Elo:        int16(p.Elo),
+								AcctID:       p.CharID,
+								CharUUID:     fmt.Sprintf("bot-%d", p.CharID),
+								Name:         game.BotDisplayName(p.CharID),
+								Level:        10,
+								AvatarID:     2801001,
+								EloSection:   uint8(game.EloSectionID(p.Elo)),
+								Elo:          int16(p.Elo),
+								MilitaryStar: game.MaxMilitaryStar(),
 							}
-							brief = protocol.EncodeRoomCharBrief(bData, game.BotTankID(p.CharID), 1, 0, p.Camp)
+							brief = protocol.EncodeRoomCharBrief(bData, botTankID, 6, botExtID, p.Camp)
 						}
 						roomMgr.AddMember(room.ID, p.CharID, brief, p.Camp)
 					}
