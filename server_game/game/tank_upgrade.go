@@ -16,11 +16,13 @@ type ItemCost struct {
 	Count  int32
 }
 
-// TankUpEntry holds per-level stats, external skin, and upgrade costs from TankUpTemplate_table.xml.
+// TankUpEntry holds per-level stats, external skin, level-up awards, and upgrade costs from TankUpTemplate_table.xml.
 type TankUpEntry struct {
 	TankID     uint32
 	Level      uint8
 	ExternalID uint32
+	AwardType  uint32
+	AwardParam uint32
 	Stats      TankBaseStats
 	Costs      []ItemCost
 }
@@ -94,6 +96,8 @@ func parseTankUpXML(path string) map[uint32]map[uint8]*TankUpEntry {
 			TankID:     tid,
 			Level:      lvl,
 			ExternalID: parseU32(m["nExternal"]),
+			AwardType:  parseU32(m["nAwardType1"]),
+			AwardParam: parseU32(m["nAwardParam1"]),
 			Stats: TankBaseStats{
 				HP:         parseI32(m["iHp"]),
 				Armor:      parseI32(m["iArmor"]),

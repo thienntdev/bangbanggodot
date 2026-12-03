@@ -50,7 +50,9 @@ var _pruned: bool = false
 var _live: Timer
 
 func _ready() -> void :
-	page = page_from(str(ProjectSettings.get_setting("bangbang/android_page", PAGE)))
+	var cfg: Variant = load("res://client_config.gd").new()
+	var fallback_page: String = cfg.update_page() if cfg != null and cfg.has_method("update_page") else PAGE
+	page = page_from(fallback_page)
 	_http = HTTPRequest.new()
 	_http.use_threads = true
 	_http.accept_gzip = false
@@ -147,7 +149,8 @@ static func page_from(raw: String) -> String:
 		text += "/"
 	if text == PAGE:
 		return text
-	if RegEx.create_from_string("^http://127\\.0\\.0\\.1:[0-9]{2,5}/([A-Za-z0-9_-]+/)?$").search(text) != null:
+	var ok_re: RegEx = RegEx.create_from_string("^(https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^\r\n?# ]*)?|http://(127\\.0\\.0\\.1|localhost|10\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(1[6-9]|2[0-9]|3[0-1])\\.[0-9.]+)(:[0-9]{2,5})?(/[^\r\n?# ]*)?)$")
+	if ok_re != null and ok_re.search(text) != null:
 		return text
 	return PAGE
 

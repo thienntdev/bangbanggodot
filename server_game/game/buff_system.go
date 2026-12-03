@@ -14,7 +14,9 @@ const (
 	BuffEffectConfuse     int32 = 39  // Confuse / Disorient (client-side reverse controls)
 	BuffEffectUnstoppable int32 = 54  // Unstoppable / CC immunity against harmful hard CC
 	BuffEffectRescue      int32 = 58  // Death prevention / rescue window (Deadpool R 344101)
+	BuffEffectCharm       int32 = 62  // Charm / forced pull lock (blocked by Unstoppable)
 	BuffEffectBanActions  int32 = 66  // Ban actions including basic attack (masked by EffectValB)
+	BuffEffectTaunt       int32 = 88  // Taunt / fear (blocked by Unstoppable)
 	BuffEffectMPRecover   int32 = 82  // Periodic MP recovery every CoolTime ms
 	BuffEffectAttrMod     int32 = 201 // Attribute modifier (TypeParam selects attribute)
 )
@@ -29,24 +31,26 @@ const (
 
 // Attribute TypeParam constants for EffectType == 201 (matching battle_runtime.py).
 const (
-	AttrAllAtk        int32 = 1
-	AttrAllArmor      int32 = 2
-	AttrAllPierce     int32 = 3
-	AttrPhysAtk       int32 = 4
-	AttrEnergyAtk     int32 = 5
-	AttrPhysArmor     int32 = 6
-	AttrEnergyArmor   int32 = 7
-	AttrPhysPierce    int32 = 8
-	AttrEnergyPierce  int32 = 9
-	AttrAttackSpeed   int32 = 10
-	AttrMoveSpeed     int32 = 11
-	AttrDmgTaken      int32 = 19
-	AttrSkillDmgTaken int32 = 20
-	AttrHealMod       int32 = 21
-	AttrCritChance    int32 = 27
+	AttrAllAtk             int32 = 1
+	AttrAllArmor           int32 = 2
+	AttrAllPierce          int32 = 3
+	AttrPhysAtk            int32 = 4
+	AttrEnergyAtk          int32 = 5
+	AttrPhysArmor          int32 = 6
+	AttrEnergyArmor        int32 = 7
+	AttrPhysPierce         int32 = 8
+	AttrEnergyPierce       int32 = 9
+	AttrAttackSpeed        int32 = 10
+	AttrMoveSpeed          int32 = 11
+	AttrDmgTaken           int32 = 19
+	AttrSkillDmgTaken      int32 = 20
+	AttrHealMod            int32 = 21
+	AttrCCResist           int32 = 24
+	AttrCritChance         int32 = 27
 	AttrLifesteal          int32 = 28
 	AttrCritDamage         int32 = 31
 	AttrPhysArmorIgnorePct int32 = 33
+	AttrBasicDmgTaken      int32 = 35
 )
 
 // ----- Per-school Immunity Buff Templates -----
@@ -55,7 +59,7 @@ var schoolImmunePhysical = map[uint32]bool{332205: true} // immune physical only
 var schoolImmuneEnergy = map[uint32]bool{333301: true}   // immune energy only
 var schoolImmuneTrue = map[uint32]bool{330305: true}     // immune true only
 var schoolImmuneAll = map[uint32]bool{                   // immune all damage
-	323401: true, 382121: true, 334212: true, 341401: true, 318402: true,
+	382121: true, 334212: true, 341401: true, 318402: true,
 	351401: true, // Saitama block
 }
 
@@ -188,10 +192,98 @@ func isTempDefenseBuffLocked(tpl BuffTemplateData) bool {
 // isHardCC returns true for control effects blocked by Unstoppable (EffectType 54).
 func isHardCC(effectType int32) bool {
 	switch effectType {
-	case BuffEffectStun, BuffEffectSilence, BuffEffectBanSkills, BuffEffectRoot, BuffEffectConfuse, BuffEffectBanActions:
+	case BuffEffectStun, BuffEffectSilence, BuffEffectBanSkills, BuffEffectRoot, BuffEffectConfuse, BuffEffectCharm, BuffEffectBanActions, BuffEffectTaunt:
 		return true
 	}
 	return false
+}
+
+// isHardCCLocked includes special hard-CC template IDs (e.g. Dr. Strange R exile 357402) alongside effectType checks.
+func isHardCCLocked(templateID uint32, tpl BuffTemplateData) bool {
+	return isHardCC(tpl.EffectType) || templateID == 357402 || templateID == 487402 || templateID == 488402
+}
+
+// isCCImmuneLocked returns true if s has active Unstoppable (54), CC-immune (21), or DamageImmuneUntil.
+func isCCImmuneLocked(s *MemberState, nowMS int64) bool {
+	if s == nil {
+		return false
+	}
+	if s.DamageImmuneUntil > nowMS {
+		return true
+	}
+	for _, b := range s.ActiveBuffs {
+		if (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) && (b.EffectType == BuffEffectUnstoppable || b.EffectType == 21) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsCCImmune returns true if charID is currently immune to hard CC and forced displacement.
+func (bs *BattleState) IsCCImmune(charID uint32, nowMS int64) bool {
+	if bs == nil {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	return isCCImmuneLocked(bs.States[charID], nowMS)
+}
+
+// ShouldBlockDisplacement returns true when an enemy forced MoveEvent against targetID must be blocked by CC/damage immunity.
+func (bs *BattleState) ShouldBlockDisplacement(casterID, targetID uint32, nowMS int64) bool {
+	if bs == nil || targetID == 0 || targetID == casterID {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	target := bs.States[targetID]
+	if target == nil {
+		return false
+	}
+	if caster := bs.States[casterID]; caster != nil && caster.Camp != 0 && caster.Camp == target.Camp {
+		return false
+	}
+	return isCCImmuneLocked(target, nowMS)
+}
+
+// isCCForResistLocked matches Python battle_runtime.py is_cc check (hard CC + slow).
+func isCCForResistLocked(templateID uint32, tpl BuffTemplateData) bool {
+	if isHardCCLocked(templateID, tpl) {
+		return true
+	}
+	if templateID == 381203 {
+		return true
+	}
+	return tpl.EffectType == BuffEffectAttrMod && tpl.TypeParam == AttrMoveSpeed && tpl.EffectValA < 0
+}
+
+// ClearCaptainShieldBuffsLocked removes 323302 (Miễn CC) and 323303 (+50% tốc chạy) when Captain Space shield 323301 breaks/ends.
+func ClearCaptainShieldBuffsLocked(s *MemberState, charID uint32) []BuffEvent {
+	if s == nil || s.ActiveBuffs == nil {
+		return nil
+	}
+	if _, ok := s.ActiveBuffs[323301]; !ok {
+		return nil
+	}
+	var removed []BuffEvent
+	for _, tid := range []uint32{323301, 323302, 323303} {
+		if b, exists := s.ActiveBuffs[tid]; exists {
+			delete(s.ActiveBuffs, tid)
+			removed = append(removed, BuffEvent{Remove: true, TargetID: charID, TemplateID: tid, InstID: b.InstID})
+		}
+	}
+	return removed
+}
+
+// ClearZeroShieldBuffs removes Captain Space shield-dependent buffs if charID's shield reached 0.
+func (bs *BattleState) ClearZeroShieldBuffs(charID uint32) []BuffEvent {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s, ok := bs.States[charID]
+	if !ok || s.Shield > 0 {
+		return nil
+	}
+	return ClearCaptainShieldBuffsLocked(s, charID)
 }
 
 // ApplyBuff registers, stacks, or removes a buff/debuff on a member using BuffTemplateData.
@@ -243,14 +335,24 @@ func (bs *BattleState) applyBuffLocked(ev BuffEvent, casterID uint32, nowMS int6
 		}
 	}
 
-	// Check Unstoppable (EffectType 54) against harmful hard CC from enemies.
-	if hasTpl && isHardCC(tpl.EffectType) {
+	// Check Unstoppable (EffectType 54) against harmful hard CC and Captain R (323402 -50% CC duration).
+	if hasTpl {
 		var casterCamp uint8
 		if caster, ok := bs.States[casterID]; ok {
 			casterCamp = caster.Camp
 		}
-		if casterCamp != 0 && casterCamp != s.Camp && hasActiveEffectLocked(s, BuffEffectUnstoppable, nowMS) {
-			return false, 0, 0
+		if casterCamp != 0 && casterCamp != s.Camp {
+			if isHardCCLocked(ev.TemplateID, tpl) && hasActiveEffectLocked(s, BuffEffectUnstoppable, nowMS) {
+				return false, 0, 0
+			}
+			if dur > 0 && isCCForResistLocked(ev.TemplateID, tpl) {
+				if rb, ok := s.ActiveBuffs[323402]; ok && (rb.ExpiresAt == 0 || nowMS < rb.ExpiresAt) {
+					dur = int64(math.Round(float64(dur) * 0.5))
+					if dur < 1 {
+						dur = 1
+					}
+				}
+			}
 		}
 	}
 
@@ -695,8 +797,8 @@ func DamageModifiersLocked(target *MemberState, isBasic bool, nowMS int64) (redu
 				reductions = append(reductions, r)
 			}
 		case BuffEffectAttrMod:
-			if b.TypeParam == AttrDmgTaken || (b.TypeParam == AttrSkillDmgTaken && !isBasic) {
-				// Negative EffectValA (e.g. -0.5) means 50% reduced skill damage taken.
+			if b.TypeParam == AttrDmgTaken || (b.TypeParam == AttrSkillDmgTaken && !isBasic) || (isBasic && b.TemplateID == 323122) {
+				// Negative EffectValA (e.g. -0.5) means 50% reduced damage taken.
 				v := buffEffectiveVal(b, nowMS)
 				if v < 0 {
 					r := -v
@@ -888,6 +990,8 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 		state.HP = 0
 	}
 	hpLoss := hpBefore - state.HP
+	state.DamageIn += shieldAbsorbed + hpLoss
+	bs.recordAssistDamageLocked(memberID, b.CasterID, hpLoss, now)
 	if caster, ok := bs.States[b.CasterID]; ok {
 		caster.DamageOut += shieldAbsorbed + hpLoss
 	}
@@ -901,32 +1005,7 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 	}
 
 	if state.HP <= 0 && !checkDeathRescueLocked(state, memberID, now, result) {
-		state.Alive = false
-		state.Deaths++
-		elapsed := now - bs.StartTime
-		state.RespawnAt = now + RespawnDelay(elapsed)
-		ClearBuffsOnDeathLocked(state, memberID, result)
-
-		var killerCamp uint8
-		if caster, ok := bs.States[b.CasterID]; ok {
-			caster.Kills++
-			killerCamp = caster.Camp
-			if bs.ModeType != 1 && bs.ModeType != 2 {
-				bs.Scores[killerCamp]++
-			}
-		}
-		result.Deaths = append(result.Deaths, DeathEvent{
-			VictimID: memberID,
-			KillerID: b.CasterID,
-		})
-		if bs.ModeType != 1 && bs.ModeType != 2 && bs.WinTarget > 0 && killerCamp > 0 && bs.Scores[killerCamp] >= bs.WinTarget {
-			bs.Finished = true
-			bs.Winner = killerCamp
-			result.GameOver = true
-			result.Winner = killerCamp
-			result.Scores = bs.Scores
-			result.ElapsedMS = int32(elapsed)
-		}
+		bs.handlePlayerKillDeathLocked(memberID, b.CasterID, b.TemplateID, 0, 0, now, false, result)
 	}
 }
 

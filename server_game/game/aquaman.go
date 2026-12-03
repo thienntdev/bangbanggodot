@@ -46,6 +46,14 @@ const (
 	aquaBuffRPhase2    = 385412
 	aquaBuffRWindow    = 385408
 	aquaBuffRStun      = 385423
+
+	// Space charge tuning:
+	// Python gốc dùng 1.145 * (1 + ratio) để max tụ lực đạt 2.29 (229%).
+	// Đặt 1.145 * 2 = 2.29 làm mốc base ngay sau 750ms cấm dùng, và vận max 3000ms nhân thêm aquaSpaceXDame (x2 -> 4.58).
+	aquaSpaceBaseMult    = 1.145 * 2.0
+	aquaSpaceXDame       = 2.0
+	aquaSpaceLockoutMS   = 750
+	aquaSpaceMaxChargeMS = 3000
 )
 
 var aquamanChargeBuffs = []uint32{
@@ -385,7 +393,7 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 			MaxHPPct: 1.0,
 		}}
 		// Do NOT attach 15000ms Cooldowns when starting Space charge: Msg 1572 would overwrite Msg 1579 SlotSwap (385321) on client!
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpaceRel, CooldownMS: 750}}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpaceRel, CooldownMS: aquaSpaceLockoutMS}}
 		res.Moves = []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
 		res.Skills = []SkillEvent{{
 			Template: aquaSkillSpace,
@@ -398,9 +406,9 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 		return res
 	}
 
-	// Recast while charging: allow manual release only after >= 750ms
+	// Recast while charging: allow manual release only after >= aquaSpaceLockoutMS
 	elapsed := now - a.chargeStartMS
-	if elapsed < 750 {
+	if elapsed < aquaSpaceLockoutMS {
 		return ActionResult{BypassCooldown: true, BypassMPCost: true}
 	}
 	res := a.releaseChargeLocked(ctx, now)
@@ -414,12 +422,12 @@ func (a *AquamanBehavior) releaseChargeLocked(ctx *ActorContext, now int64) Acti
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	if elapsed > 3000 {
-		elapsed = 3000
+	if elapsed > aquaSpaceMaxChargeMS {
+		elapsed = aquaSpaceMaxChargeMS
 	}
-	ratio := float64(elapsed) / 3000.0
+	ratio := float64(elapsed) / float64(aquaSpaceMaxChargeMS)
 	radius := 120.0 + 240.0*ratio
-	dmgMult := 1.145 * (1.0 + ratio)
+	dmgMult := chargedDamageMult(elapsed, aquaSpaceLockoutMS, aquaSpaceMaxChargeMS, aquaSpaceBaseMult, aquaSpaceXDame)
 
 	a.charging = false
 	a.chargeStartMS = 0

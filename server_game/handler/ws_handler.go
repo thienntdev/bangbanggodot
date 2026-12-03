@@ -274,6 +274,7 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		frames := [][]byte{
 			c.encodeItemList(2, 1),
 			c.encodeItemList(3, 1),
+			c.encodeItemList(6, 1),
 			protocol.EncodeUpdateTankInstance(toProtocolTank(tank), 2),
 			protocol.EncodeNotifyUpdateCharMilitaryStar(c.store.GetMilitaryStar(c.session.CharID)),
 		}
@@ -1789,12 +1790,14 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		r := protocol.NewReader(body)
 		tankUUID, _ := r.GetUTF8()
 		skinUUID, _ := r.GetUTF8()
+		_, _ = r.GetU8() // m_contType
 		var externalID uint32
 		if strings.HasPrefix(skinUUID, "level-look:") {
 			var lvlExt uint32
-			if _, err := fmt.Sscanf(strings.TrimPrefix(skinUUID, "level-look:"), "%d", &lvlExt); err == nil {
-				externalID = lvlExt
+			if _, err := fmt.Sscanf(strings.TrimPrefix(skinUUID, "level-look:"), "%d", &lvlExt); err != nil || lvlExt == 0 {
+				return c.Send(protocol.EncodeSystemTip("Ngoại hình theo cấp không hợp lệ."))
 			}
+			externalID = lvlExt
 		} else if skinUUID != "" {
 			var foundItem bool
 			for _, it := range c.store.GetPlayerItems(c.session.CharID, 6) {
@@ -1811,27 +1814,32 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				return c.Send(protocol.EncodeSystemTip("Không tìm thấy ngoại trang trong túi."))
 			}
 		}
-		if t := c.store.ChangeTankSkinOrHalo(c.session.CharID, tankUUID, &externalID, nil); t != nil {
-			if err := c.Send(protocol.EncodeUpdateTankInstance(toProtocolTank(t), 8)); err != nil {
-				return err
-			}
-			if room := c.roomMgr.FindRoomByMember(c.session.CharID); room != nil &&
-				(t.ExtFlag&2 != 0 || c.roomMgr.GetMemberTank(room.ID, c.session.CharID) == t.TankID) {
-				c.notifyRoomTankChange(room, c.session.Character, t, 0)
-			}
+		t := c.store.ChangeTankSkinOrHalo(c.session.CharID, tankUUID, &externalID, nil)
+		if t == nil {
+			return c.Send(protocol.EncodeSystemTip("Không tìm thấy xe tăng để đổi ngoại hình."))
 		}
+		// Client expects MsgNotifyTankUpdate (1151) with m_opType = 10 for skin equip updates.
+		if err := c.Send(protocol.EncodeUpdateTankInstance(toProtocolTank(t), 10)); err != nil {
+			return err
+		}
+		c.syncRoomTankAppearance(t)
 		return nil
 
 	case protocol.MsgRequestUseTankHalo: // 210
-		if c.session == nil {
+		if c.session == nil || c.session.Character == nil {
 			return nil
 		}
 		r := protocol.NewReader(body)
 		tankUUID, _ := r.GetUTF8()
 		haloID, _ := r.GetU32()
-		if t := c.store.ChangeTankSkinOrHalo(c.session.CharID, tankUUID, nil, &haloID); t != nil {
-			return c.Send(protocol.EncodeUpdateTankInstance(toProtocolTank(t), 8))
+		t := c.store.ChangeTankSkinOrHalo(c.session.CharID, tankUUID, nil, &haloID)
+		if t == nil {
+			return c.Send(protocol.EncodeNotifyUseTankHaloResult(0, tankUUID, haloID))
 		}
+		if err := c.Send(protocol.EncodeNotifyUseTankHaloResult(1, tankUUID, haloID)); err != nil {
+			return err
+		}
+		c.syncRoomTankAppearance(t)
 		return nil
 
 	case protocol.MsgRequestBuySkinChip: // 212
@@ -4218,6 +4226,9 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 	// 1150: Tank roster with full stats and levels (chunked to stay under 65KB)
 	tankFrames := c.encodeTankListFrames(1, 0)
 
+	// Ensure existing Lv4/Lv5+ tanks have their unlocked level skins in container 6.
+	c.store.EnsureTankLevelSkins(p.CharID)
+
 	// 1100: Bags (cont 2: VP, cont 3: Nguyên liệu, cont 4: Thời trang, cont 5: Trợ thủ, cont 6: Skin, cont 7: Decor)
 	var bagFrames [][]byte
 	for _, ct := range []uint32{2, 3, 4, 5, 6, 7} {
@@ -4751,6 +4762,16 @@ func (c *WSConn) notifyRoomTankChange(room *game.Room, p *game.Character, tank *
 	tankFrame := protocol.EncodeNotifyTankSelected(p.CharID, tankID, tankCont, extID, uint32(tank.SkinFrameType), brief.ActiveGuildSkill)
 	c.broadcast.SendToAll(members, 0, changeFrame)
 	c.broadcast.SendToAll(members, 0, tankFrame)
+}
+
+func (c *WSConn) syncRoomTankAppearance(t *game.PlayerTank) {
+	if c.session == nil || c.session.Character == nil || t == nil || c.roomMgr == nil {
+		return
+	}
+	if room := c.roomMgr.FindRoomByMember(c.session.CharID); room != nil &&
+		(t.ExtFlag&2 != 0 || c.roomMgr.GetMemberTank(room.ID, c.session.CharID) == t.TankID) {
+		c.notifyRoomTankChange(room, c.session.Character, t, 0)
+	}
 }
 
 func (c *WSConn) beginTankSelectPhase(room *game.Room) {

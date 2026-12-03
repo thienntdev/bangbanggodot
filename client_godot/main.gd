@@ -197,7 +197,10 @@ func _ready() -> void :
 	_pack.map_progress.connect( func(id: int, _fraction: float) -> void :
 		if client.map_fetch and client.battle.map_id == id:
 			_report_load())
-	_pack.configure()
+	if OS.has_feature("web"):
+		_pack.configure()
+	else:
+		_pack.configure(client.config.asset_root())
 	_audio = Sound.new()
 	_audio.pack = _pack
 	add_child(_audio)
