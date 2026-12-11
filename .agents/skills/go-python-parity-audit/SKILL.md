@@ -13,14 +13,20 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
 > [!IMPORTANT]
 > **Nguyên tắc & Luật Bắt Buộc Khi Audit:**
 > 0. **Phạm vi Project (`BangBang_Offline` chỉ để tham khảo):** Server Python (`BangBang_Offline/`) **không thuộc runtime project của người dùng**, chỉ dùng làm tài liệu tham khảo logic/XML. **Tuyệt đối không sửa `BangBang_Offline/`** và không sửa `client_godot/` chỉ để tương thích riêng cho server Python; mọi bản sửa chỉ áp dụng cho project chính (`server_game/`, `client_godot/`, `tank_notes/`).
-> 1. **Logic giống Python — Chỉ số giống XML:** Luôn đối chiếu đủ **3 nguồn** (**Python `*_actions.py`** | **XML `SkillTemplate`/`EffectTemplate`/`BuffTemplate` + mô tả `garage.json`** | **Go `server_game`**). Phải đọc kỹ **từng dòng** Python (`cast`, `_event`, `on_damage`, `damage`, `interrupt`, `on_control`, `blocked`, `handle`, `_cooldown`) — không bỏ sót nhánh nào.
+> 1. **Logic Python (Chức năng + Phi chức năng) & Ưu tiên Mô tả Chiêu:**
+>    - Luôn đối chiếu đủ **3 nguồn**: **Python `*_actions.py`** (bao gồm cả **logic chức năng** kỹ năng lẫn **logic phi chức năng** đảm bảo game chạy đúng & mượt như lifecycle, `lifeGen`/`epoch`, `Ready: 1->0->1583`, `PreserveCooldown`, dọn `SlotSwap` khi chết/CC, va chạm mượt) | **Mô tả chiêu (`server/public/godot/a/i/tips.json`, `garage.json`, `SkillTemplate_table.xml` `szDesc`)** | **Go `server_game`**.
+>    - **Nếu Mô tả Chiêu lệch so với Python → LÀM THEO MÔ TẢ CHIÊU.**
+>    - **Số liệu lấy từ Mô tả Chiêu:** Các thông số số học (%, sát thương, thời lượng, phạm vi, CD, stack, hồi máu...) lấy theo **Mô tả Chiêu** (chỉ fallback sang XML/Python đối với thông số kỹ thuật ẩn mô tả không ghi).
+>    - **Ngưỡng lệch ~50% → Tạm gác chuyển tank khác:** Nếu kết quả đối chiếu cho thấy tank lệch **~50% trở lên**, **tạm gác tank đó lại** (note rõ `Tạm gác (lệch ~XX%)` + bảng chênh lệch vào `tank_notes/`) và báo chuyển sang tank khác.
 > 2. **Ghi FULL TEXT mô tả chiêu:** Khi lập bảng hoặc báo cáo cho người dùng, **bắt buộc trích dẫn đầy đủ nguyên văn** mô tả từ `server/public/godot/a/l/garage.json` (`skills[id]`) và `SkillTemplate_table.xml` (`szDesc`), tuyệt đối không tóm tắt hay cắt bớt.
 > 3. **Soi kỹ cả Visual, Timing & Lifecycle:** Ngoài sát thương/phạm vi/CD, phải kiểm tra **thứ tự & thời điểm phát `SkillEvent` vs `SkillStops (1583)`**, cặp `Ready: 1 -> 0 -> 1583`, `HasCount/Count/NextChargeMS`, `mu sync.Mutex`, `epoch` guard trong `DelayedAction`, và xử lý ngắt (`interrupt` / CC / chết).
 > 4. **Mọi `BuffID`, `SkillID`, `ObjectID` dạng số** khi ghi chú hoặc lập bảng phải mở ngoặc đơn `(...)` giải thích ý nghĩa ngay đằng sau (ví dụ: `331212 (Xuất huyết E2 Quan Vũ)`).
 > 5. **Trung thực & Parity Score:** Nếu Go đang xấp xỉ (cửa sổ thời gian, thiếu xoay tia `514`, thiếu `1583` giữa các nhịp, hay chưa test tầng `handler`), **bắt buộc đánh dấu `Lệch / Xấp xỉ`** và chấm **Parity Score (`%`)** rõ ràng.
-> 6. **Tự sửa khi Mô tả + Python đồng nhất; chỉ Review phần mâu thuẫn:** Nếu **tài liệu mô tả chiêu (`garage.json` / `SkillTemplate_table.xml`) và code Python (`*_actions.py`) giống nhau**, thì **tự động sửa luôn phần giống đó trong Go (`server_game`)** (và đồng bộ `tank_notes/`) ngay khi audit mà không cần chờ hỏi. **Chỉ dừng để người dùng review chốt phương án** cho các phần mà giữa XML/mô tả và Python **mâu thuẫn / lệch nhau nhiều** (hoặc cả hai đều chưa cài).
-> 7. **Ưu tiên tài liệu mô tả chiêu cho các ràng buộc/lưu ý đặc biệt:** Các quy định phụ, giới hạn hoặc điều kiện đặc biệt ghi trong mô tả chiêu (`garage.json` / `szDesc` — thường nằm ở phần lưu ý/chữ đỏ như *không gây sát thương lên công trình*, *giảm X% sát thương lên công trình*, *không kích hoạt tán xạ/liên xạ*, *bị khống chế sẽ ngắt*, *không xuyên tường*...) thì **ưu tiên làm theo tài liệu mô tả chiêu** ngay cả khi Python thiếu hoặc bỏ sót.
-> 8. **Không được để logic Go khác cả Python lẫn XML / Tài liệu chiêu:** Tuyệt đối không tự ý chế logic riêng hoặc giữ bản xấp xỉ sai lệch khi có thể làm chuẩn theo Python và XML/`garage.json`; mọi sai khác so với Python hoặc tài liệu chiêu đều phải được sửa chuẩn (hoặc báo rõ để người dùng chốt nếu hai nguồn mâu thuẫn).
+> 6. **Tự sửa theo Mô tả Chiêu & Python; Chia nhỏ đầu mục để không sót:**
+>    - Nếu **Mô tả chiêu và code Python giống nhau**, hoặc **Mô tả chiêu khác Python nhưng có mô tả rõ ràng**: **tự động sửa luôn trong Go theo Mô tả chiêu + logic phi chức năng Python** (và đồng bộ `tank_notes/`) mà không cần chờ hỏi. Chỉ hỏi lại nếu bản thân Mô tả chiêu bị mơ hồ/thiếu thông số nghiêm trọng hoặc tank lệch **~50% trở lên** (khi đó tạm gác chuyển tank khác).
+>    - Khi triển khai sửa/migrate, **chia nhỏ từng đầu mục** (`Chỉ số & Assets` → `Đánh thường` → `Nội tại/Spawn` → `E` → `Space` → `R` → `Phi chức năng & Bot AI` → `Test xuyên tầng`), làm xong mục nào note/đánh dấu `[x]` lại rồi **recheck tiến độ** cuối cùng.
+> 7. **Ưu tiên tài liệu mô tả chiêu cho cả số liệu lẫn ràng buộc đặc biệt:** Các số liệu (%, dmg, thời lượng, phạm vi, CD) và quy định phụ (*không gây sát thương lên công trình*, *giảm X% sát thương lên công trình*, *không kích hoạt tán xạ/liên xạ*, *bị khống chế sẽ ngắt*, *không xuyên tường*...) trong `tips.json` / `garage.json` / `szDesc` luôn được **ưu tiên số 1** ngay cả khi Python khác hoặc bỏ sót.
+> 8. **Không được để logic Go khác cả Mô tả chiêu lẫn Python:** Tuyệt đối không tự ý chế logic riêng hoặc giữ bản xấp xỉ sai lệch; mọi sai khác đều phải được sửa chuẩn (hoặc đánh dấu tạm gác nếu lệch ~50%).
 
 ---
 
@@ -93,14 +99,13 @@ Khi xuất báo cáo hoặc ghi vào `tank_notes/<tank_id>_<slug>/` (`python_log
 
 ---
 
-### Bước 4: Quy tắc Review trước khi Dev & Triển khai sửa lỗi
+### Bước 4: Quy tắc Chia nhỏ Đầu mục, Tạm gác (~50%) & Triển khai sửa lỗi
 
-- **Quy tắc Tự sửa vs Review trước khi Dev:**
-  - Nếu **tài liệu mô tả chiêu (`garage.json` / `szDesc`) + code Python (`*_actions.py`) giống nhau** ở hạng mục nào thì **tự sửa luôn hạng mục đó trong Go** (không cần dừng hỏi).
-  - Các **ràng buộc/lưu ý đặc biệt trong mô tả chiêu** (`garage.json` / `szDesc`, ví dụ: *không gây sát thương hoặc giảm X% sát thương lên công trình*, *không kích hoạt tán xạ/liên xạ*, *bị khống chế sẽ ngắt*...) thì **ưu tiên theo tài liệu mô tả chiêu** và tự sửa luôn trong Go.
-  - Các **ràng buộc/lưu ý đặc biệt trong mô tả chiêu** (`garage.json` / `szDesc`, ví dụ: *không gây sát thương hoặc giảm X% sát thương lên công trình*, *không kích hoạt tán xạ/liên xạ*, *bị khống chế sẽ ngắt*...) thì **ưu tiên theo tài liệu mô tả chiêu** và tự sửa luôn trong Go.
-  - Chỉ dừng tổng hợp bảng chênh lệch + Parity Score để người dùng review chốt phương án đối với những phần mà **XML/mô tả và Python mâu thuẫn / lệch nhau** (hoặc cùng thiếu).
-- **Khi triển khai sửa lỗi (tự sửa phần đồng nhất hoặc sau khi người dùng chốt phần mâu thuẫn):**
+- **Quy tắc Tự sửa vs Tạm gác (~50%):**
+  - Nếu tank lệch **~50% trở lên**: **tạm gác lại** (ghi `Tạm gác (lệch ~XX%)` vào `tank_notes/README.md` và `go_implementation.md`), chuyển sang tank tiếp theo.
+  - Nếu dưới ngưỡng tạm gác: **tự sửa luôn trong Go theo Mô tả chiêu (`tips.json`/`garage.json`/`szDesc`) + logic phi chức năng Python** (ưu tiên Mô tả chiêu nếu có lệch với Python).
+- **Chia nhỏ đầu mục & Recheck tiến độ khi triển khai sửa lỗi:**
+  - Chia rõ checklist 8 đầu mục (`1. Chỉ số & Assets` → `2. Đánh thường` → `3. Nội tại/Spawn` → `4. E` → `5. Space` → `6. R` → `7. Phi chức năng & Bot AI` → `8. Dual-layer Test`). Làm xong mục nào đánh dấu `[x]` + ghi note ngay vào `go_implementation.md`, sau đó **recheck lại toàn bộ 8/8 mục** để đảm bảo không sót logic.
   - Sửa đúng phần chênh lệch ở `server_game` (ưu tiên tái sử dụng helper sẵn có như `ClipTankMotion`, `ClearTankLanding`, `ApplyBuff`, `HealMaxHPPct`, `HealMissingHPPct`, `Cleanse`, `NearestEnemy`, `ResolveObjectKind`).
   - Khi lỗi nằm ở tầng chung (`handler_battle.go`, `battle_aoe.go`, `battle_tick.go`, `buff_system.go`, `skin_catalog.go`), kiểm tra tác động lên các tank khác đang dùng chung cơ chế.
   - Đồng bộ kết quả và Parity Score vào `tank_notes/<tank_id>_<slug>/go_implementation.md` (và `tank_notes/README.md`).

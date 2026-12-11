@@ -13,10 +13,14 @@ Khi làm hoặc kiểm tra logic một Tank (tướng) từ Python (`BangBang_Of
 > [!IMPORTANT]
 > **Quy tắc tối thượng khi viết/sửa Tank:**
 > 0. **Phạm vi Project (`BangBang_Offline` chỉ để tham khảo):** Server Python (`BangBang_Offline/`) **không thuộc runtime project của người dùng**, chỉ dùng để đọc tham khảo logic/XML. **Tuyệt đối không sửa `BangBang_Offline/`** và không sửa `client_godot/` chỉ để phục vụ riêng server Python.
-> 1. **Nguyên tắc Nguồn Chuẩn ("Logic giống Python — Chỉ số giống XML"):**
->    - **Logic & Luồng cơ chế** (cách chiêu hoạt động, pha tụ lực/ra đòn, tích đạn, điều kiện kích hoạt, di chuyển/đẩy/kéo, dọn state, gói tin `1572`/`1579`/`1583`): lấy chuẩn theo **Python (`BangBang_Offline/server/*_actions.py`)**.
->    - **Chỉ số & Thông số số học** (HP, Công, Giáp, Xuyên, Tốc chạy, Tốc bắn, Tầm bắn, `CoolTime`, `MpCost`, `FlyRange`, kích thước vùng `iRange`/`iSRangeParam`, thời lượng buff `iPersistTime`, stack tối đa `iStackCount`, hệ số sát thương `fAddVal`, giá trị buff `fEffectValA`/`iStackAdd`): lấy chuẩn theo **XML (`BangBang_Offline/data/xmlpack/*.xml` / `bangbang.sqlite3`)**.
->    - **Đối chiếu Mô tả Chiêu & Buff (`szDesc`, `szDesc2`, `szBuffDesc`):** Khi Python `*_actions.py`, XML số liệu (`EffectTemplate`/`BuffTemplate`), và Mô tả chiêu có chỗ vênh nhau (ví dụ Python sửa balance chỉ số khác XML, hoặc Python+`szDesc` bỏ hẳn phần sát thương còn `EffectTemplate` XML vẫn giữ `fAddVal`), **bắt buộc liệt kê rõ cả 3 nguồn (Python vs Go vs XML + Mô tả)** để xử lý chuẩn và không ghi nhầm.
+> 1. **Nguyên tắc Nguồn Chuẩn ("Logic Python [Chức năng + Phi chức năng] — Mô tả Chiêu ưu tiên số 1"):**
+>    - **Logic Python gồm 2 lớp bắt buộc:**
+>      - **Logic chức năng (Kỹ năng Tank):** cách chiêu hoạt động, pha tụ lực/ra đòn, tích đạn, điều kiện kích hoạt, vùng ảnh hưởng, đẩy/kéo, nội tại.
+>      - **Logic phi chức năng (Đảm bảo game chơi đúng & mượt mà):** dọn state khi chết/CC, `lifeGen`/`epoch` guard trong `DelayedAction`, cặp `Ready: 1 -> 0 -> 1583`, `PreserveCooldown`, trả `SlotSwap` khi chết giữa combo, chống cộng dồn 2 lần, `NoDamage: true` cho AOE chỉ đẩy/kéo, đồng bộ vị trí/va chạm mượt mà.
+>    - **Nếu Mô tả Chiêu lệch so với Python → LÀM THEO MÔ TẢ CHIÊU:** Khi mô tả chiêu (`server/public/godot/a/i/tips.json`, `server/public/godot/a/l/garage.json`, `SkillTemplate_table.xml` `szDesc`) khác với code Python (`*_actions.py`), **ưu tiên làm theo Mô tả Chiêu**.
+>    - **Số liệu lấy từ Mô tả Chiêu:** Các thông số số học (%, sát thương, thời lượng, phạm vi, stack, hồi máu, CD...) lấy chuẩn theo **Mô tả Chiêu** (chỉ fallback sang XML `EffectTemplate`/`BuffTemplate` hoặc Python đối với các thông số kỹ thuật ẩn mà mô tả chiêu không ghi).
+>    - **Quy tắc Tạm gác khi lệch ~50%:** Nếu khi phân tích/audit thấy tank lệch **~50% trở lên** (sai lệch/mâu thuẫn quá lớn), **tạm gác tank đó lại**, ghi rõ trạng thái `Tạm gác (lệch ~XX%)` + bảng điểm lệch vào `tank_notes/`, rồi chuyển sang làm tank khác.
+>    - **Chia nhỏ từng đầu mục khi migrate:** Phải chia nhỏ thành checklist từng đầu mục (`Chỉ số & Assets` → `Đánh thường` → `Nội tại/Spawn` → `E` → `Space` → `R` → `Phi chức năng & Bot AI` → `Dual-layer Test`), **làm xong mục nào note/đánh dấu `[x]` ngay mục đó**, rồi **recheck tiến độ** trước khi kết thúc để tránh thiếu logic.
 > 2. **Quy tắc trình bày ID (Bắt buộc):** Mọi `BuffID`, `SkillID`, `SceneItem/NPC ID` dạng số trong ghi chú/bảng đối chiếu **phải mở ngoặc đơn `(...)` giải thích ý nghĩa ngay đằng sau** (tra từ `BuffTemplate_table.xml` / `buff_data.go` / logic chiêu), ví dụ: `385112 (Trói chân 250ms)`, `331212 (Xuất huyết E2 Quan Vũ)`. Không ghi trơ trọi con số.
 > 3. **Quy tắc trung thực Parity:** Tuyệt đối **không ghi "Khớp 100%"** nếu đang dùng cơ chế xấp xỉ (ví dụ: dùng cửa sổ thời gian thay vì kiểm tra điều kiện trực tiếp, thay `% HP đã mất` bằng `% MaxHP`, lướt không dừng khi chạm địch, chưa hỗ trợ xoay tia `Msg 514`, hoặc tự hồi `+5 MP/s` sai với tài nguyên riêng). Phải ghi rõ `Xấp xỉ` hoặc `Thiếu` và nêu chính xác sai khác.
 
@@ -59,7 +63,19 @@ tank_notes/
 
 ---
 
-## Bước 2: Tạo `go_implementation.md` & Triển khai Go chuẩn Engine
+## Bước 2: Tạo `go_implementation.md`, Chia Nhỏ Đầu Mục & Triển khai Go chuẩn Engine
+
+> [!TIP]
+> **Quy trình chia nhỏ & recheck tiến độ (Bắt buộc):**
+> Lập checklist 8 đầu mục ngay trong `go_implementation.md` (hoặc `update_steps`) và làm tuần tự từng mục — xong mục nào đánh dấu `[x]` và ghi note ngay:
+> 1. `[ ]` Chỉ số cấu hình, Skin & Kiểm kê Assets (`e/index.json`, `tips.json`)
+> 2. `[ ]` Đánh thường (School, FlyRange, đạn đặc biệt/tách/nảy)
+> 3. `[ ]` Nội tại chính & `OnSpawnResult` (Spawn + Respawn)
+> 4. `[ ]` Chiêu `E` (chức năng + bị động ẩn + assets)
+> 5. `[ ]` Chiêu `Space` (chức năng + bị động ẩn + assets)
+> 6. `[ ]` Chiêu `R` (chức năng + bị động ẩn + assets)
+> 7. `[ ]` Logic phi chức năng (Lifecycle/CC/Chết/SlotSwap/`1583`/`lifeGen`/Va chạm mượt) & Bot AI
+> 8. `[ ]` Dual-layer Test (`game` + `handler`) & **Recheck toàn bộ tiến độ 8/8 mục**
 
 ### 2.1. Đối chiếu chỉ số cấu hình trước khi code
 - So sánh XML/Python (`TankTemplate` / `TankUpTemplate` / `SkillTemplate` / `BuffTemplate`) với `tank_stats.go`, `tank_skills.go`, `tank_config.go`, `skill_effect_data.go`, `buff_data.go`: HP, Công VL/NL, Giáp VL/NL, Xuyên VL/NL, Tốc chạy, Tốc bắn, Tầm bắn, MP, Hồi MP, `CoolTime`, `MpCost`, `FlyRange`, `AddVal`, `EffectType`, `TypeParam`, `PersistTime` (cả bản Base lẫn Skin).
