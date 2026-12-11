@@ -265,8 +265,10 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		}
 
 		skill := icBasicZangetsu
+		speed := int16(583)
 		if ic.bankaiUntilMS > now {
 			skill = icBankaiBasic
+			speed = 816
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 408, false)
 		return ActionResult{
@@ -277,7 +279,7 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				StartY:     ctx.PosY,
 				DestX:      tx,
 				DestY:      ty,
-				Speed:      583,
+				Speed:      speed,
 				DamageMult: 1.0,
 				School:     "physical",
 				Basic:      true,
