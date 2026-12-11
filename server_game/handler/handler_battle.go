@@ -55,13 +55,14 @@ func (c *WSConn) buildActorSnapshots(room *game.Room, bs *game.BattleState, posi
 			hp, maxHP, alive = st.HP, st.MaxHP, st.Alive
 		}
 		snaps = append(snaps, game.ActorPosSnapshot{
-			ID:    mid,
-			Camp:  c.roomMgr.GetMemberCamp(room.ID, mid),
-			X:     px,
-			Y:     py,
-			HP:    hp,
-			MaxHP: maxHP,
-			Alive: alive,
+			ID:     mid,
+			TankID: c.roomMgr.GetMemberTank(room.ID, mid),
+			Camp:   c.roomMgr.GetMemberCamp(room.ID, mid),
+			X:      px,
+			Y:      py,
+			HP:     hp,
+			MaxHP:  maxHP,
+			Alive:  alive,
 		})
 	}
 	return snaps

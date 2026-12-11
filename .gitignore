@@ -1,0 +1,24 @@
+# Godot 4 generated cache & web export
+client_godot/.godot/
+client_godot/web_dist/
+web_dist/
+client_godot/*.log
+
+# Go compiled binaries & test artifacts
+server_game/*.exe
+server_game/*.exe~
+*.test
+*.out
+
+# Local runtime DB / logs / temp files
+server_game/*.db
+server_game/*.db-journal
+server_game/*.sqlite*
+*.log
+*.tmp
+*.bak
+*~
+
+# OS noise
+.DS_Store
+Thumbs.db

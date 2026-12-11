@@ -1024,26 +1024,39 @@ func checkDeathRescueLocked(state *MemberState, memberID uint32, now int64, resu
 		return false
 	}
 	hasIceCD := false
+	hasKakashiCD := false
 	for _, b := range state.ActiveBuffs {
-		if b.TemplateID == 353124 && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
-			hasIceCD = true
-			break
+		if b.ExpiresAt == 0 || now < b.ExpiresAt {
+			if b.TemplateID == 353124 {
+				hasIceCD = true
+			}
+			if b.TemplateID == 330105 {
+				hasKakashiCD = true
+			}
 		}
 	}
 	for id, b := range state.ActiveBuffs {
 		isPassiveIce := b.TemplateID == 353111 && !hasIceCD
-		if b.EffectType != BuffEffectRescue && !isPassiveIce {
+		isPassiveKakashi := b.TemplateID == 330103 && !hasKakashiCD
+		if b.EffectType != BuffEffectRescue && !isPassiveIce && !isPassiveKakashi {
 			continue
 		}
 		if b.ExpiresAt > 0 && now >= b.ExpiresAt {
 			continue
 		}
-		if !isPassiveIce {
+		if isPassiveKakashi {
+			state.ActiveBuffs[330105] = ActiveBuff{
+				TemplateID: 330105,
+				InstID:     330105,
+				Stacks:     1,
+				ExpiresAt:  now + 30000,
+			}
+		} else if !isPassiveIce {
 			delete(state.ActiveBuffs, id)
 		}
 		state.HP = 1
 		if result != nil {
-			if !isPassiveIce {
+			if !isPassiveIce && !isPassiveKakashi {
 				result.Buffs = append(result.Buffs, BuffEvent{
 					Remove:     true,
 					TargetID:   memberID,

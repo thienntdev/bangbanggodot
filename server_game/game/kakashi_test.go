@@ -65,29 +65,102 @@ func TestKakashiRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("expected thunder 120px true-dmg AOE after 500ms, got %+v", thHit.AreaHits)
 	}
 
-	// Space Kamui field -> ends at +3000ms with 3.39x blast
+	// Space Kamui field -> 250ms ticks apply OnHitBuffs + AllyBuffs, ends at +3000ms with 3.39x energy + 0.50x true
 	spRes := b.OnUseSkill(ctx, 2, 0, 500, 500)
 	if len(spRes.SlotSwaps) != 2 || spRes.SlotSwaps[1].SkillID != kkSkillSpClose {
 		t.Fatalf("expected Kamui slot swap to %d, got %+v", kkSkillSpClose, spRes.SlotSwaps)
 	}
-	spEnd := b.OnTick(ctx, time.Now().UnixMilli()+3100)
-	foundBlast := false
+	now := time.Now().UnixMilli()
+	spTick := b.OnTick(ctx, now+300)
+	if len(spTick.AreaHits) != 1 || !spTick.AreaHits[0].NoDamage || len(spTick.AreaHits[0].AllyBuffs) != 2 {
+		t.Fatalf("expected 250ms Kamui field tick with AllyBuffs, got %+v", spTick.AreaHits)
+	}
+	// Outside 192px -> no heal at +1000ms
+	farCtx := newKakashiTestCtx()
+	farCtx.PosX = 900
+	farTick := b.OnTick(farCtx, now+1050)
+	if farTick.HealSelfMaxPct != 0 {
+		t.Fatalf("expected 0 heal when outside 192px Kamui radius, got %v", farTick.HealSelfMaxPct)
+	}
+	spEnd := b.OnTick(ctx, now+3100)
+	foundBlast, foundTrue, foundPreserve := false, false, false
 	for _, ah := range spEnd.AreaHits {
-		if ah.DamageMult == 3.39 && ah.Radius == 192 {
+		if ah.DamageMult == 3.39 && ah.School == "energy" && ah.Radius == 192 {
 			foundBlast = true
 		}
+		if ah.DamageMult == 0.50 && ah.School == "true" && ah.Radius == 192 {
+			foundTrue = true
+		}
 	}
-	if !foundBlast {
-		t.Fatalf("expected 3.39x Kamui blast at +3000ms, got %+v", spEnd.AreaHits)
+	for _, sw := range spEnd.SlotSwaps {
+		if sw.SlotNo == 2 && sw.SkillID == kkSkillSpace && sw.PreserveCooldown {
+			foundPreserve = true
+		}
+	}
+	if !foundBlast || !foundTrue || !foundPreserve {
+		t.Fatalf("expected 3.39x energy + 0.50x true + PreserveCooldown on Kamui end, got hits=%+v swaps=%+v", spEnd.AreaHits, spEnd.SlotSwaps)
 	}
 
-	// R dash + counter substitute on skill damage
-	rRes := b.OnUseSkill(ctx, 10, 0, 900, 500)
-	if len(rRes.AreaHits) != 1 || rRes.AreaHits[0].DamageMult != 1.75 {
-		t.Fatalf("unexpected R dash result: %+v", rRes)
+	// R dash stops on first enemy contact + counter substitute on skill damage + stealth break
+	ctxWithEnemy := newKakashiTestCtx()
+	ctxWithEnemy.Actors = []ActorPosSnapshot{{ID: 205, TankID: 10000001, Camp: 2, X: 650, Y: 500, Alive: true}}
+	rRes := b.OnUseSkill(ctxWithEnemy, 10, 0, 950, 500)
+	if len(rRes.Moves) != 1 || rRes.Moves[0].DestX != 650 {
+		t.Fatalf("expected R dash to stop at first enemy X=650, got %+v", rRes.Moves)
+	}
+	if len(rRes.AreaHits) != 2 || rRes.AreaHits[0].DamageMult != 1.75 || rRes.AreaHits[1].DamageMult != 0.50 || rRes.AreaHits[1].School != "true" {
+		t.Fatalf("expected R 1.75x energy + 0.50x true AOE, got %+v", rRes.AreaHits)
 	}
 	sub := b.OnTakeDamage(ctx, 205, 100, true)
 	if sub.ImmuneMS != 500 || len(sub.Objects) != 1 || sub.Objects[0].Template != kkObjWood {
 		t.Fatalf("expected substitute wood and 500ms immunity on skill damage, got %+v", sub)
+	}
+	// Attacking breaks stealth (330131)
+	breakRes := b.OnUseSkill(ctx, 0, 0, 800, 500)
+	brokeStealth := false
+	for _, bf := range breakRes.Buffs {
+		if bf.Remove && bf.InstID == kkBuffStealth {
+			brokeStealth = true
+		}
+	}
+	if !brokeStealth {
+		t.Fatalf("expected basic attack to remove stealth buff 330131, got %+v", breakRes.Buffs)
+	}
+}
+
+func TestKakashiBorrowEAndEarlyCloseKamui(t *testing.T) {
+	b := NewTankBehavior(10000055)
+	ctx := newKakashiTestCtx()
+	ctx.Actors = []ActorPosSnapshot{
+		{ID: 105, TankID: 10000055, Camp: 1, X: 500, Y: 500, Alive: true},
+		{ID: 205, TankID: 10000001, Camp: 2, X: 700, Y: 500, Alive: true},
+	}
+	b.OnSpawn(ctx)
+
+	// Copy Iron Man E (363201)
+	copyRes := b.OnUseSkill(ctx, 1, 205, 700, 500)
+	copiedSlot1 := false
+	for _, sw := range copyRes.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == 363201 {
+			copiedSlot1 = true
+		}
+	}
+	if !copiedSlot1 {
+		t.Fatalf("expected E to swap slot 1 to Iron Man E (363201), got %+v", copyRes.SlotSwaps)
+	}
+
+	// Execute borrowed E -> fires Iron Man E and restores slot 1 to 330201
+	castBorrowed := b.OnUseSkill(ctx, 1, 205, 700, 500)
+	if !castBorrowed.BypassMPCost || !castBorrowed.BypassCooldown || !castBorrowed.HasEffects() {
+		t.Fatalf("expected borrowed E execution with BypassMPCost & BypassCooldown, got %+v", castBorrowed)
+	}
+	restoredE := false
+	for _, sw := range castBorrowed.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE && sw.CooldownMS > 0 {
+			restoredE = true
+		}
+	}
+	if !restoredE {
+		t.Fatalf("expected slot 1 to restore to 330201 with remaining cooldown, got %+v", castBorrowed.SlotSwaps)
 	}
 }

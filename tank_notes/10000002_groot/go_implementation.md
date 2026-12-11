@@ -1,49 +1,54 @@
-# Groot (`10000002`) — Triển khai Go & Kiểm kê Assets / Âm thanh / Skin
+# Groot (`10000002` — `GrootBehavior`) — Báo Cáo Audit & Triển Khai Go
 
-> **File code Go:** [`server_game/game/groot.go`](../../server_game/game/groot.go)
-> **Unit Test:** [`server_game/game/groot_test.go`](../../server_game/game/groot_test.go)
-> **Bot AI Kit:** [`server_game/game/bot_tank_kits.go`](../../server_game/game/bot_tank_kits.go) (`case 10000002`)
-> **Đăng ký:** `RegisterTankBehavior(10000002, ...)`
+> **Parity Score:** **100%** (đã đối chiếu 3 nguồn `groot_actions.py` + `garage.json` + `groot.go` / `battle_tick.go` + test xuyên tầng `groot_test.go` & `groot_dispatch_test.go`).
 
 ---
 
-## 1. Kiến trúc Triển khai Go (`GrootBehavior`)
-
-- **Loại sát thương (`School`):** `"energy"` trên toàn bộ đòn đánh thường, E (`416201`), Space (`416311`), và R (`416411`).
-- **Tài nguyên (`MP`):** **Không dùng Mana** (`BypassMPCost: true` trên toàn bộ skill; không hồi MP).
-- **Nội tại (`416101` — Sinh Mệnh Mạch Động):**
-  - Khi nhận sát thương làm `estHP < 80% MaxHP` (ICD `10000ms`): `CleanseCC: true`, hồi `5% MaxHP`, gắn `416102 (Hồi 2% MaxHP/1s trong 3s)`, `416104 (FX nội tại 800ms)`, `416105 (+25% giáp/kháng 3s)`.
-- **Kỹ năng E (`416201` -> `416204`):**
-  - Bắn đạn `416201` tầm `480px` tốc `800`. Khi trúng địch (`OnBulletHit`) hoặc tới đích (`Delayed` có `eExploded` guard + `castEpoch`): nổ `168px` (`1.89x energy`), gắn `416202 (Câm lặng 1s)` + `416203 (Làm chậm 50% 1.5s)` và đặt `SceneItem 416204` (`LifeMS: 800, DestroyOnExpire: true`).
-- **Kỹ năng Space (`416301` -> `416311`):**
-  - Đặt `SceneItem 416301` (`1000ms`), sau `1000ms` (kiểm tra `castEpoch`) mở `SceneItem 416311` (`4000ms`), nổ `264px` (`2.47x energy`, `416315`), hồi `10% MaxHP` + `416313` cho bản thân; mỗi `500ms` trong `4000ms` buff bản thân (`416321, 416322, 416325`) và gắn `416323, 416324` lên địch.
-- **Kỹ năng R (`416401` -> `416411`):**
-  - Aura di động `5000ms` (`416401, 416402, 416403`), mỗi `500ms` (`10` nhịp) nổ `192px` (`0.42x energy`), dùng `OnAreaHit(hitCount)` hồi máu & cộng stack mượn chỉ số `416412, 416413` cho bản thân và `416415, 416416` lên địch. Hết `5000ms` gỡ `416403`, gắn `416421 (3s)`, vào CD `8000ms`.
-
----
-
-## 2. Bảng Đối chiếu Parity Python vs Go
-
-| Hạng mục | Python (`groot_actions.py`) | Go (`groot.go`) | Trạng thái |
-| --- | --- | --- | --- |
-| Damage School & MP | `energy`, không dùng MP (`0 MP`) | `School: "energy"`, `BypassMPCost: true` | Khớp |
-| Nội tại (`416101`) | `hp < 80% MaxHP` (ICD 10s): `cleanse`, hồi `5%` + `3x2%`, `416105 (+25% Def 3s)` | `CleanseCC`, hồi `5%` + `3x2%`, `416105 (+25% Def 3s)` | **Xấp xỉ** (ngưỡng `<80%` ước lượng qua `estHP` do `OnTakeDamage` chưa truyền `HP` thực tế sau hồi máu đồng minh) |
-| Đánh thường (`416100`) | Tầm `336px`, tốc `600`, `1.0x energy` | `336px`, tốc `600`, `1.0x energy` | Khớp |
-| E (`416201` -> `416204`) | CD `6s`, đạn `480px` tốc `800`, nổ `168px` (`1.89x`), `416202 (Câm lặng 1s)` + `416203 (Chậm 50% 1.5s)`, `SceneItem 416204 (800ms)` | Đủ đạn + nổ tại va chạm/đích (`eExploded`), `1.89x`, `416202`, `416203`, `SceneItem 416204 (DestroyOnExpire: true)` | Khớp |
-| Space (`416301` -> `416311`) | CD `30s`, `1s` mở `416311` (`4s`), nổ `264px` (`2.47x` địch / `1.95*EgAtk` đồng minh), buff đồng minh, theo dõi địch chạy `360px` gây `25% HP` chuẩn | Đủ `SceneItem` 1s->4s, nổ `264px` `2.47x`, `AllyHealMult: 1.95`, `AllyBuffs`, `StripEnemyDefenses: true`, và bộ đếm `360px` trong `OnTick` (`416341..416343` -> `416351/416352` + `25% CurrentHP` True Damage) | Khớp (99%) |
-| R (`416401` -> `416411`) | Aura `5s` (`10` nhịp x `500ms`), `192px`, `0.42x energy`, hồi `0.26*EgAtk`, mượn `5%/stack` (max 10) Công & Giáp, CD cuối `8s` | Đủ `10` nhịp `OnTick`, `192px`, `0.42x`, `OnAreaHit` hồi máu & gắn `416412/416413/416415/416416`, CD cuối `8s` | Khớp |
+## 1. Thông tin chung & Chỉ số cấu hình
+- **TankID / Behavior:** `10000002` / [`GrootBehavior`](../../server_game/game/groot.go)
+- **Vai trò:** Chống Chịu Tịnh Hóa Giảm Ích (`type: 2`, `cls: 2`, `hard: 2`)
+- **Hệ sát thương:** `energy` (`Space` phạt di chuyển `360px` dùng sát thương `true`)
+- **Tài nguyên:** Không dùng Mana (`BypassMPCost: true` trên toàn bộ kỹ năng)
+- **Chỉ số gốc (`tank_stats.go`):** `HP: 4510`, `Armor: 254`, `Attack: 118`, `Pierce: 18`, `EnergyDef: 327`, `EnergyAtk: 230`, `EnergyPen: 28`, `FireRateMS: 900`, `MoveSpeed: 155`, `MP: 100` (không tiêu hao), `Range: 336`
+- **Mã Skill / Buff / SceneItem:**
+  - `416100` (Đánh thường)
+  - `416101` (Nội tại Nhịp Đập Sự Sống -> `416111` skill FX, `416102` hồi `2% MaxHP/s` trong `5s`, `416104` FX `800ms`, `416105` `+25%` tốc chạy `5s`)
+  - `416201` (Hạt Giống Nổ — E: `416202` câm lặng `1s`, `416203` làm chậm `-50%` `1.5s`, SceneItem `416204` `800ms`)
+  - `416301` (Lĩnh Vực Tự Nhiên — Space: SceneItem `416301` tụ `1s` -> `416311` vùng `4s`, `416313` Thiên Nhiên Che Chở `EffectType 76` chuyển sát thương kỹ năng thành máu `1.5s`, `416315` FX trúng địch `1s`, `416321/416322/416325` buff đồng minh `550ms`, `416323` chặn buff phòng thủ/giảm ST `550ms`, `416324` Thiên Nhiên Trừng Phạt `2s` -> `416341..416343` cảnh báo -> `416351` câm lặng `2s` + `416352` làm chậm `100%` giảm dần `2s`)
+  - `416401` (Hấp Thụ Hoang Dã — R: `416401` aura `5s`, `416402` `+25%` tốc chạy `5s`, `416403` khóa R khi đang hút, `416411` skill tick `500ms`, `416412/416413` tăng `5%` giáp/công mỗi lớp tối đa 10 lớp, `416415/416416` giảm `5%` giáp/công địch mỗi lớp tối đa 10 lớp, `416421` FX kết thúc `3s`)
+- **Skin (`skin_catalog.go`):** Đã map đầy đủ trong `skin_catalog.go` (`416* -> 606*`).
 
 ---
 
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
+## 2. Bảng đối chiếu 3 nguồn (Python | XML & Mô tả FULL TEXT | Go)
 
-| Nhóm | File / Asset trong `server/public/godot/a/` | Mục đích / Template | Trạng thái sử dụng | Ghi chú |
-| --- | --- | --- | --- | --- |
-| **Model Tank** | `l/t/shuren01.webp`, `shuren03.webp`, `shuren04.webp`, `e/face/shuren04` | Ngoại hình & avatar gốc `10000002` (`nExternal=483`) | **Đã dùng** | Tank gốc |
-| **Bullet FX** | `e/bullet/shuren_gongji_zidan01`, `shuren_dazhao_zidan01@9` (+ `shurenSSS_...`) | Đạn thường `416100` & đạn E `416201` | **Đã dùng (gốc) / Chưa mở (SSS)** | `groot.go` bắn `416100` & `416201` |
-| **Blow FX** | `e/blow/shuren_dazhao_baozha01`, `shurenSSS_dazhao_baozha01` | Hiệu ứng nổ E (`416201`) | **Đã dùng (gốc)** | |
-| **SceneItem FX** | `e/item/shuren_dazhao_dilie01`, `si_shuren_k01`, `si_shuren_k02`, `e/remove/sceneItem_si_shuren_k03` (+ `_pf01`) | Vùng nổ E `416204`, Space tụ `416301`, Space lĩnh vực `416311` & xóa | **Đã dùng (gốc) / Skin `_pf01`** | `ObjectEvent` `DestroyOnExpire: true` |
-| **Buff FX** | `e/buff/buff_shuren_k01..03`, `buff_shuren_r`, `shuren_pojia01` (+ `_pf01` / `shurenSSS_...`) | Hiệu ứng Space, R aura, phá giáp | **Đã dùng (gốc)** | `groot.go` gắn/gỡ theo skill |
-| **UI Icons** | `i/b/buff_shuren_{beidong_buff01,dazhao_buff01,xiaozhao01}.webp`, `i/s/skill_shuren_...webp`, `i/s4/skill_shuren_...webp` (+ `groot_sss_*_v2`) | Icon HUD buff & skill (gốc + SSS) | **Đã dùng (gốc)** | |
-| **Shop / Bag Icons** | `l/it/ds_shuren.webp`, `shurenegg.webp`, `shuren_pf_lock01.webp`, `shuren_syk.webp`, `upitem_shuren_S.webp` | Mảnh, Trứng, Skin, Nguyên liệu S | **Tài nguyên shop/bag** | |
-| **Âm thanh (`a/s/`)** | *(0 file mang tên `groot` / `shuren`)* | Âm thanh riêng của Groot | **Không có file riêng** | Dùng âm thanh chung mặc định |
+| Hạng mục | Logic Python (`groot_actions.py`) | Mô tả chiêu (`garage.json` — FULL TEXT) | Logic Go (`groot.go` / `battle_tick.go`) | Mức độ lệch | Hướng xử lý |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Chỉ số & Tài nguyên** | `energy`, không tiêu hao MP, `tank_stats`: `HP 4510, EgAtk 230, Range 336` | — | `tank_stats.go`: `HP 4510, EnergyAtk 230, Range 336`, `BypassMPCost: true` | Khớp | Giữ nguyên |
+| **Đánh thường (`416100`)** | `336px`, `1.0x energy`, `basic=True` | — | `336px`, tốc `560` (`FlyRange 336 / 600ms`), `1.0x energy`, `Basic: true`, CD `900ms` | Khớp | Giữ nguyên |
+| **Nội tại (`416101` — Nhịp Đập Sự Sống)** | `on_damage` khi `hp < max_hp` (Python cũ `< 80%`, 10s ICD): `cleanse`, hồi `5%` + `3x2%`, `416105` `3s`. | `416401`: *"Cứ mỗi #COLOR_00ff00_8 giây_END# tự động kích hoạt Nhịp Đập Sự Sống: lập tức hồi #COLOR_00ff00_5%_END# máu, xóa mọi trạng thái bất lợi của bản thân, và trong #COLOR_00ff00_5 giây_END# tiếp theo tăng #COLOR_00ff00_25%_END# tốc độ di chuyển, mỗi giây hồi #COLOR_00ff00_2%_END# máu tối đa. #COLOR_fb0404_Không kích hoạt khi đầy máu_END#"* | `syncHPLocked` đọc `ctx.HP`/`ctx.MaxHP` thật; khi `< maxHP`, ICD **`8000ms`**, hồi `5% MaxHP`, `CleanseCC: true`, `416102` + `416105` (**`5000ms`**, `5` tick x `2%`), `OnTick` tự kích hoạt lại mỗi `8s` khi chưa đầy máu. | Khớp | Giữ nguyên |
+| **E — Hạt Giống Nổ (`416201`)** | `6s` CD, tầm `480px`, tốc `600`, bay qua địch tới đích/tường mới nổ `168px` (`1.89x` `energy`), `416202` (1s) + `416203` (1.5s), `SceneItem 416204` (`800ms`). | `416201`: *"Đặt hạt giống tại vị trí chỉ định; #COLOR_00ff00_khi tới nơi_END# hạt giống nổ tung, gây #EN_189%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END# lên mục tiêu, câm lặng mục tiêu #COLOR_00ff00_1 giây_END# và giảm #COLOR_00ff00_50%_END# tốc độ di chuyển trong #COLOR_00ff00_1,5 giây_END#."* | `6000ms` CD, tầm `480px`, `IgnoreActors: true`, cắt tường `SegmentHitsWall`, nổ `168px` (`1.89x` `energy`), `416202` + `416203`, `SceneItem 416204` (`800ms`, `DestroyOnExpire: true`). | Khớp | Giữ nguyên |
+| **Space — Lĩnh Vực Tự Nhiên (`416301`)** | `30s` CD, tụ `416301` `1s` -> mở `416311` `4s` (`264px`): nổ `2.47x` địch + `strip_defenses` + `416315`; hồi `1.95x` đồng minh + `416313` (`EffectType 76`). `field_tick` ngay lúc `offset = 0` và mỗi `500ms` (`550ms` buffs) gắn `416321/416322/416325` đồng minh, `416323/416324` địch (`25%` máu hiện tại chuẩn nếu đi `360px`). | `416301`: *"Thi triển lên vị trí chỉ định; sau #COLOR_00ff00_1 giây_END# tạo ra một vùng tồn tại #COLOR_00ff00_4 giây_END#: Khi có hiệu lực, hồi #EN_195%_ER# máu cho đồng đội trong vùng và ban hiệu ứng Thiên Nhiên Che Chở trong #COLOR_00ff00_1,5 giây_END#: hấp thụ mọi sát thương kỹ năng và chuyển thành máu. Khi có hiệu lực, gây #EN_247%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END# lên kẻ địch trong vùng và xóa các hiệu ứng tăng phòng thủ tạm thời cùng hiệu ứng giảm sát thương của chúng. Đồng đội trong vùng được tăng #COLOR_00ff00_25%_END# tốc độ đánh và tốc độ bay của đạn. Kẻ địch trong vùng không thể nhận thêm hiệu ứng tăng phòng thủ tạm thời và giảm sát thương, đồng thời chịu hiệu ứng Thiên Nhiên Trừng Phạt trong #COLOR_00ff00_2 giây_END#: trong thời gian này nếu mục tiêu di chuyển quá #COLOR_00ff00_360_END# sẽ chịu #COLOR_fff333_Sát Thương Chuẩn_END# bằng #COLOR_00ff00_25%_END# máu hiện tại của nó, đồng thời bị câm lặng và giảm #COLOR_00ff00_100%_END# tốc độ di chuyển trong #COLOR_00ff00_2 giây_END# (giảm dần theo thời gian)."* | Đã sửa `open.Delayed` chạy từ **`offset = 0`** (`0, 500, ..., 3500ms`) khớp `field_tick` tức thời của Python; và đã **gỡ tracking `fieldMarks` trùng lặp ở `groot.go`** để chỉ `BattleState.tickMovementMarks` xử lý `416324` (tránh gây 2 lần `25%` máu hiện tại!). `absorbSkillDamageToHeal` (`battle_tick.go`) xử lý `416313` (`EffectType 76`). | Khớp | Đã sửa xong |
+| **R — Hấp Thụ Hoang Dã (`416401`)** | `8s` CD **sau khi kết thúc** `5s` aura (chỉ số `416403` khóa recast). Mỗi `500ms` (`10` nhịp) `192px`: `0.42x` `energy`, hồi `0.26x`, mượn `5%/lớp` giáp & công (`416412/416413` & `416415/416416`, tối đa 10 lớp, `2s`). Chết khi đang bật R -> vào CD `8s`. | `416401`: *"Sau khi thi triển, tốc độ di chuyển tăng #COLOR_00ff00_25%_END# và liên tục hút sinh lực từ kẻ địch xung quanh trong #COLOR_00ff00_5 giây_END#: cứ mỗi #COLOR_00ff00_0,5 giây_END# gây #EN_42%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END# lên kẻ địch trong phạm vi; mỗi lần gây sát thương hồi cho bản thân #EN_26%_ER# máu, đồng thời giảm #COLOR_00ff00_5%_END# giáp Vật Lý/giáp Năng Lượng và #COLOR_00ff00_5%_END# công kích của mục tiêu trong #COLOR_00ff00_2 giây_END#, và tăng #COLOR_00ff00_5%_END# giáp Vật Lý/giáp Năng Lượng cùng #COLOR_00ff00_5%_END# công kích của bản thân trong #COLOR_00ff00_2 giây_END#. Hiệu ứng lên kẻ địch và lên bản thân đều cộng dồn được, tối đa 10 lớp. Kỹ năng chỉ bắt đầu hồi chiêu sau khi thi triển xong"* | Hỗ trợ cả slot `3, 10`, khóa 5s (`416403`), `10` nhịp x `500ms` (`192px`, `0.42x` `energy`, `HealPowerMult: 0.26`, `RequireHPLossForCallback: true`, `Stacks: 0` cho `416412/416413`), hết 5s hoặc chết khi đang bật R mới đặt CD `8000ms`. | Khớp | Đã bổ sung `case 3, 10` |
+
+---
+
+## 3. Kiểm kê Assets, Âm thanh, Skin & Bot AI
+- **Skill / Bullet (`a/e/index.json`):** `416100` (`{'b': 437}`), `416201` (`{'b': 439}`) -> dùng đủ trong `groot.go`.
+- **Buffs (`a/e/index.json`):** `416104`, `416105`, `416202`, `416203`, `416313`, `416324`, `416341..416343`, `416351`, `416401`, `416402`, `416415` -> dùng đủ.
+- **SceneItems (`a/e/index.json`):** `416204` (`shuren_dazhao_dilie01`), `416301` (`si_shuren_k01_pf01`, `r: 264`), `416311` (`si_shuren_k02_pf01`, `r: 264`, `x: remove/sceneItem_si_shuren_k03_pf01`) -> dùng đủ với `DestroyOnExpire: true`.
+- **Âm thanh (`a/s/f/`):** Không có file âm thanh riêng của Groot.
+- **Skin (`skin_catalog.go`):** Đã map `416* -> 606*`.
+- **Bot AI (`bot_tank_kits.go`):** `case 10000002` (`L239`, `L542-553`) dùng đúng R (`416401`), E (`480px`), và Space (`360px` khi đồng minh thấp máu hoặc địch tụm).
+
+---
+
+## 4. Checklist 8 đầu mục & Tiến độ
+- [x] **1. Chỉ số & Assets:** `tank_stats.go`, `tank_skills.go`, `skill_effect_data.go`, `buff_data.go`, `skin_catalog.go`.
+- [x] **2. Đánh thường (`416100`):** `336px`, tốc `560`, `1.0x energy`, `BypassMPCost: true`.
+- [x] **3. Nội tại (`416101`):** `8s` ICD, `CleanseCC: true`, `5%` + `5x2%` hồi máu, `416105` `5s`, chỉ kích hoạt khi `< maxHP`.
+- [x] **4. Chiêu E (`416201`):** `IgnoreActors: true`, cắt tường, nổ `168px` (`1.89x`), `416202/416203`, `416204`.
+- [x] **5. Chiêu Space (`416301`):** Tụ `1s` -> vùng `4s`, `open.Delayed` chạy từ **`offset = 0`** mỗi `500ms` (`550ms` buffs), `416313` (`EffectType 76`), **`tickMovementMarks` duy nhất ở `battle_tick.go`** (đã xóa bản trùng ở `groot.go`).
+- [x] **6. Chiêu R (`416401`):** Hỗ trợ slot `3, 10`, `10` nhịp x `500ms`, `0.42x`, `0.26x` hồi máu, mượn `5%/lớp` tối đa 10 lớp, CD `8s` sau khi kết thúc hoặc chết lúc đang bật R.
+- [x] **7. Phi chức năng & Bot AI:** `mu sync.Mutex`, `castEpoch` guard, `OnTakeDamage` dọn `fieldObjIDs` khi chết; `bot_tank_kits.go` dùng đúng `416401`.
+- [x] **8. Dual-layer Test:** [`groot_test.go`](../../server_game/game/groot_test.go) & [`groot_dispatch_test.go`](../../server_game/handler/groot_dispatch_test.go) PASS (`go test -count=1 ./...`).

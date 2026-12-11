@@ -35,7 +35,7 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
 
 ### Bước 1: Xác định phạm vi & tìm file đối ứng
 1. Tìm toàn bộ file liên quan ở cả 4 phía:
-   - **Python (tham chiếu gốc):** `BangBang_Offline/server/*.py` + XML `BangBang_Offline/data/xmlpack/*.xml`.
+   - **Python (tham chiếu gốc):** `BangBang_Offline/server/*.py` + XML `BangBang_Offline/data/xmlpack/*.xml`. **Bắt buộc truy và đọc hết toàn bộ class cha / mixin / module phụ được `import` trong `*_actions.py`** (ví dụ `kakashi_borrowing.py`, `melee_common.py`, `strange_actions.py`, `transform_actions.py`...).
    - **Go Logic & Engine:** `server_game/game/*.go` (`actor_behavior.go`, `battle_aoe.go`, `battle_tick.go`, `buff_system.go`, `skin_catalog.go`, `object_kind_data.go`, `bot_tank_kits.go`).
    - **Go Handler & Protocol (BẮT BUỘC ĐỌC):** `server_game/handler/handler_battle.go`, `server_game/protocol/messages.go`.
    - **Client & Assets (khi kiểm tra hình chiêu/skin/gói tin):** `client_godot/battle/*.gd`, `server/public/godot/a/e/index.json`, `l/ainpc.json`, `a/index.json`.
@@ -72,6 +72,7 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
      - **Chết hoặc bị CC khi đang gồng (`readySkill`):** Chặn cast chiêu khác trong lúc `readySkill != 0`, tăng `castEpoch` hủy `DelayedAction`, và gửi `SkillStopEvent (1583)`.
      - **Chết khi khiên nội tại vỡ trên đòn chí mạng (VD: Iron Man):** Kiểm tra hiệu ứng nổ vỡ khiên có chạy trước khi `return` theo `ctx.Killed` không.
    - `ApplyBuff`: `Stacks: 0` (tăng +1 stack, **bắt buộc dùng cho buff cộng dồn nhiều lớp**) vs `Stacks >= 1` (ghi đè stack về 1); `CasterID` để dịch skin buff từ tick/AOE đúng người tung; các `EffectType` đặc thù (`40/41/60`, `44`, `49`, `58`, `74`, `76`...).
+   - **Kiểm tra khoảng hở Aura / `OnTick` (`tick_interval <= buff_duration`):** Với mọi vùng/aura/trạng thái gia hạn buff theo chu kỳ (`OnTick`), bắt buộc đối chiếu chu kỳ `tick_interval` với `PersistTime` (`DurationMS`) của buff (tránh lỗi tick `1000ms` nhưng buff chỉ dài `300ms`) và kiểm tra phạm vi mục tiêu (`OnHitBuffs` vs `AllyBuffs`).
    - `DelayedAction`: mọi tầng lồng nhau có check `generation`/`epoch` khi chết hoặc bị ngắt chưa?
    - Hết giờ / CC / Chết: gỡ buff tạm, trả `SlotSwap`, xóa `SceneItem` (`DestroyOnExpire: true` -> `1564`), gửi `SkillStops` (`1583`), hỗ trợ xoay hướng `Msg 514` (nếu có).
 5. **Giao thức mạng, ObjectKind & Client Visual (`client_godot/` + `e/index.json`):**
@@ -87,7 +88,7 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
 
 ### Bước 3: Lập bảng chênh lệch (Gap Report), Thông tin chung, Assets & Parity Score
 
-Khi xuất báo cáo hoặc ghi vào `tank_notes/<tank_id>_<slug>/` (`python_logic.md` / `go_implementation.md`), phải có đủ:
+Khi xuất báo cáo hoặc ghi vào `tank_notes/<tank_id>_<slug>/` (`python_logic.md` / `go_implementation.md`), **cấm viết bản rút gọn chỉ có checklist ngắn**; bắt buộc phải có đủ cả 4 phần sau mới được tính là hoàn tất:
 1. **Thông tin chung & Chỉ số cấu hình:** `TankID`, Tên/Vai trò, Hệ sát thương (`physical`/`energy`), Hệ tài nguyên/MP, Bảng chỉ số gốc, Bảng mã `SkillID`/`BuffID`/`SceneItemID` (có giải thích trong ngoặc đơn), và Danh sách Skin.
 2. **Bảng đối chiếu 3 nguồn** (cột **XML & Mô tả** và phần báo cáo cho người dùng **bắt buộc ghi FULL TEXT mô tả chiêu** từ `garage.json` / `SkillTemplate_table.xml`, không rút gọn):
 
@@ -107,6 +108,12 @@ Khi xuất báo cáo hoặc ghi vào `tank_notes/<tank_id>_<slug>/` (`python_log
   - Nếu dưới ngưỡng tạm gác: **tự sửa luôn trong Go theo Mô tả chiêu (`tips.json`/`garage.json`/`szDesc`) + logic phi chức năng Python** (ưu tiên Mô tả chiêu nếu có lệch với Python).
 - **Chia nhỏ đầu mục & Recheck tiến độ khi triển khai sửa lỗi:**
   - Chia rõ checklist 8 đầu mục (`1. Chỉ số & Assets` → `2. Đánh thường` → `3. Nội tại/Spawn` → `4. E` → `5. Space` → `6. R` → `7. Phi chức năng & Bot AI` → `8. Dual-layer Test`). Làm xong mục nào đánh dấu `[x]` + ghi note ngay vào `go_implementation.md`, sau đó **recheck lại toàn bộ 8/8 mục** để đảm bảo không sót logic.
+  - **Với mỗi chiêu (`Đánh thường`, `Nội tại`, `E`, `Space`, `R`), bắt buộc tách đủ 5 mục con để bám theo và không bỏ sót:**
+    1. *Thông số & Hệ sát thương:* `% dmg`, `physical`/`energy`/`true`, tầm, `MP`, `CD`, quy định công trình (`SkipStructures`/`StructureDmgMult`).
+    2. *Đủ `BuffID` & `SceneItemID`:* đối chiếu toàn bộ ID phát ra trong `*_actions.py` (kể cả buff phụ/hiệu ứng ngắn và `DestroyOnExpire`).
+    3. *Timing & `OnTick`:* `ready` delay, `PreserveCooldown`, và kiểm tra `tick_interval <= buff_duration`.
+    4. *Cơ chế đặc biệt & Ngắt/Chết:* copy chiêu, phá tàng hình, dừng khi chạm địch đầu tiên, cứu tử qua `BattleState` thật (`checkDeathRescueLocked`).
+    5. *Test xuyên tầng:* viết case `*_dispatch_test.go` kiểm chứng đúng cơ chế của chiêu đó.
   - Sửa đúng phần chênh lệch ở `server_game` (ưu tiên tái sử dụng helper sẵn có như `ClipTankMotion`, `ClearTankLanding`, `ApplyBuff`, `HealMaxHPPct`, `HealMissingHPPct`, `Cleanse`, `NearestEnemy`, `ResolveObjectKind`).
   - Khi lỗi nằm ở tầng chung (`handler_battle.go`, `battle_aoe.go`, `battle_tick.go`, `buff_system.go`, `skin_catalog.go`), kiểm tra tác động lên các tank khác đang dùng chung cơ chế.
   - Đồng bộ kết quả và Parity Score vào `tank_notes/<tank_id>_<slug>/go_implementation.md` (và `tank_notes/README.md`).
@@ -115,7 +122,7 @@ Khi xuất báo cáo hoặc ghi vào `tank_notes/<tank_id>_<slug>/` (`python_log
 
 ### Bước 5: Xác nhận (Verification) — Không dùng cache
 
-1. **Test xuyên tầng:** Nếu sửa hành vi gắn với `handler_battle.go`, `OnKill`, `OnSpawnResult`, `ExecuteMaxHPPct`, cooldown/slot swap hoặc skin dispatch, **bắt buộc có test tầng `handler` (`WSConn.executeActorSkill` / `processTick` / `BattleState`)** bên cạnh unit test trong `game`.
+1. **Test xuyên tầng:** Nếu sửa hành vi gắn với `handler_battle.go`, `OnKill`, `OnSpawnResult`, `ExecuteMaxHPPct`, cooldown/slot swap hoặc skin dispatch, **bắt buộc có test tầng `handler` (`WSConn.executeActorSkill` / `processTick` / `BattleState`)** bên cạnh unit test trong `game`. Test tầng `handler` phải kiểm tra **đủ từng cơ chế tương tác engine cốt lõi của tank đó** (cứu tử/miễn tử qua `BattleState` thật, aura `AllyBuffs`, sao chép/biến hình, v.v.), không chỉ test 1 chiêu tượng trưng.
 2. Chạy trong `server_game`:
    - `go build ./...`
    - `go test -count=1 ./...`

@@ -115,13 +115,23 @@ func TestSpiderManSpaceFieldAndRegen(t *testing.T) {
 	}
 	open.Objects[0].OnSpawned(9002)
 
-	// OnTick inside field -> +5 MP regen + 20 MP field bonus + 0.6x energy AOE (SkipStructures) + CD reduction
+	// OnTick immediately after open -> presence tick (500ms interval) applies 303303/303305 with NoDamage=true
+	beh.mu.Lock()
+	pTick := beh.fields[0].nextPresenceMS
+	beh.lastMPRegenMS = pTick
+	beh.mu.Unlock()
+	ptk := beh.OnTick(ctx, pTick)
+	if len(ptk.AreaHits) != 1 || !ptk.AreaHits[0].NoDamage || !ptk.AreaHits[0].SkipStructures {
+		t.Fatalf("expected Space presence NoDamage tick on open, got %+v", ptk.AreaHits)
+	}
+
+	// OnTick at +1000ms inside field -> +5 MP regen + 10 MP field bonus + 0.30x energy AOE (SkipStructures) + CD reduction
 	beh.mu.Lock()
 	tTick := beh.fields[0].nextTick
 	beh.lastMPRegenMS = tTick - 1000
 	beh.mu.Unlock()
 	tk := beh.OnTick(ctx, tTick)
-	if tk.MPGain != 15 || len(tk.AreaHits) != 1 || tk.AreaHits[0].DamageMult != 0.30 || !tk.AreaHits[0].SkipStructures || len(tk.CooldownPcts) != 2 {
+	if tk.MPGain != 15 || len(tk.AreaHits) < 1 || tk.AreaHits[len(tk.AreaHits)-1].DamageMult != 0.30 || !tk.AreaHits[len(tk.AreaHits)-1].SkipStructures || len(tk.CooldownPcts) != 2 {
 		t.Fatalf("unexpected Space field tick inside radius: %+v", tk)
 	}
 

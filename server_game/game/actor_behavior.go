@@ -282,13 +282,14 @@ func (r ActionResult) HasEffects() bool {
 
 // ActorPosSnapshot captures a lightweight snapshot of a living/dead actor in the arena.
 type ActorPosSnapshot struct {
-	ID    uint32
-	Camp  uint8
-	X     int16
-	Y     int16
-	HP    int32
-	MaxHP int32
-	Alive bool
+	ID     uint32
+	TankID uint32
+	Camp   uint8
+	X      int16
+	Y      int16
+	HP     int32
+	MaxHP  int32
+	Alive  bool
 }
 
 // ActorContext provides an actor's current state and config when executing combat hooks.
