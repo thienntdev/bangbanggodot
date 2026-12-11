@@ -684,12 +684,19 @@ func (bs *BattleState) SetSlotCooldown(charID uint32, slotNo uint8, cooldownMS u
 		return
 	}
 	effCD := cooldownMS
-	if s.BonusCDRPct > 0 {
-		scaled := uint32(float64(cooldownMS) * (1.0 - s.BonusCDRPct))
-		if scaled < 500 {
-			scaled = 500
+	if slotNo != 0 {
+		var levelRate float64
+		if bs.ModeType == 1 && s.BattleLevel >= 1 && s.BattleLevel <= 20 {
+			levelRate = baseModeLevelTable[s.BattleLevel].CdrRate
 		}
-		effCD = scaled
+		cdr := levelRate + s.BonusCDRPct
+		if cdr > 0 {
+			factor := 1.0 - cdr
+			if factor < 0 {
+				factor = 0
+			}
+			effCD = uint32(math.Round(float64(cooldownMS) * factor))
+		}
 	}
 	if s.Cooldowns == nil {
 		s.Cooldowns = make(map[uint8]int64)
@@ -1006,18 +1013,16 @@ func (bs *BattleState) ApplyHealLocked(targetID uint32, rawHeal int32, casterID 
 			}
 		}
 	}
-	var wounds []float64
-	if IsWoundedLocked(target, now) {
-		wounds = []float64{0.30}
-	}
+	inBonus = AttrBonusLocked(target, now, AttrHealMod)
+	wounds := WoundReductionsLocked(target, now)
 	finalHeal := int32(CalculateHeal(HealParams{
 		Raw:             float64(rawHeal),
 		OutgoingBonus:   outBonus,
 		IncomingBonus:   inBonus,
 		WoundReductions: wounds,
 	}))
-	if finalHeal < 1 {
-		finalHeal = 1
+	if finalHeal <= 0 {
+		return 0
 	}
 	before := target.HP
 	target.HP += finalHeal
@@ -1383,7 +1388,14 @@ func (bs *BattleState) handlePlayerKillDeathLocked(victimID, killerID, skillTpl 
 	state.Alive = false
 	state.Deaths++
 	elapsed := nowMS - bs.StartTime
-	state.RespawnAt = nowMS + RespawnDelay(elapsed)
+	switch {
+	case bs.ModeType == 4 || bs.MapID == 30 || bs.MapID == 40:
+		state.RespawnAt = 0 // Death mode: no respawn
+	case bs.ModeType == 1 || bs.MapID == 12 || bs.MapID == 14 || bs.MapID == 50 || bs.MapID == 70 || bs.MapID == 169:
+		state.RespawnAt = nowMS + RespawnDelay(elapsed)
+	default:
+		state.RespawnAt = nowMS + 5000
+	}
 	ClearBuffsOnDeathLocked(state, victimID, result)
 	if spawnDrop {
 		bs.SpawnDropAtLocked(px, py, 0.30, result)
@@ -1548,15 +1560,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 		if s.Alive && s.HPRegenPer5S > 0 && now >= s.NextHPRegenAt {
 			s.NextHPRegenAt = now + 5000
 			if s.HP < s.MaxHP {
-				before := s.HP
-				s.HP += s.HPRegenPer5S
-				if s.HP > s.MaxHP {
-					s.HP = s.MaxHP
-				}
-				if delta := s.HP - before; delta > 0 {
-					result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: id, HP: s.HP})
-					result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: id, Delta: delta, CasterID: id})
-				}
+				bs.ApplyHealLocked(id, s.HPRegenPer5S, id, now, &result)
 			}
 		}
 	}
@@ -1995,6 +1999,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 								Pierce:     bullet.Pierce,
 								DamageMult: bullet.DamageMult,
 								Basic:      bullet.Basic,
+								Reflected:  true,
 							}
 							bs.Bullets[refBullet.ID] = refBullet
 						}
@@ -2068,20 +2073,14 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 					// Lifesteal: heal attacker based on actual HP loss (not shield, not overkill)
 					ls := bullet.Lifesteal
 					if bullet.Basic {
-						ls += AttrBonusLocked(attacker, now, AttrLifesteal)
+						ls += attacker.BasicLifesteal + AttrBonusLocked(attacker, now, AttrLifesteal)
+					} else {
+						ls += attacker.SkillLifesteal
 					}
 					if ls > 0 && hpLoss > 0 && attacker.Alive {
 						vampHeal := LifestealAmount(hpLoss, ls)
 						if vampHeal > 0 {
-							atkHPBefore := attacker.HP
-							attacker.HP += vampHeal
-							if attacker.HP > attacker.MaxHP {
-								attacker.HP = attacker.MaxHP
-							}
-							actualVamp := attacker.HP - atkHPBefore
-							if actualVamp > 0 {
-								result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: bullet.OwnerID, HP: attacker.HP})
-								result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: bullet.OwnerID, Delta: actualVamp, CasterID: bullet.OwnerID})
+							if actualVamp := bs.ApplyHealLocked(bullet.OwnerID, vampHeal, bullet.OwnerID, now, &result); actualVamp > 0 {
 								if attacker.TankID == 10000067 {
 									bf := BuffEvent{TargetID: bullet.OwnerID, CasterID: bullet.OwnerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
 									bs.applyBuffLocked(bf, bullet.OwnerID, now)
@@ -2167,11 +2166,12 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 			npc := bs.NPCs[npcHit.NpcID]
 			isStructure := npc != nil && (npc.Template == 20006 || npc.Template == 20017 || npc.Template == 353201 || (bs.Mode.PveState == nil && (npc.Type == 3 || npc.Type == 4)))
 			if npc != nil && !(bullet.SkipStructures && isStructure) {
-				// Check crit for NPC hits (same logic as player hits)
-				npcCrit := bullet.ForceCrit || (bullet.Basic && bullet.School != "true" && rand.Float64() < 0.15)
+				// Check crit for NPC hits (0 base, crystal/buff bonus only)
+				npcCritChance := attackerCritChanceLocked(bs.States[bullet.OwnerID], now)
+				npcCrit := bullet.ForceCrit || (!bullet.Reflected && bullet.Basic && bullet.School != "true" && npcCritChance > 0 && rand.Float64() < npcCritChance)
 				var damage int32
 				if npc.Type == 3 || npc.Type == 4 || npc.Type == 6 {
-					// Base (3), Turret (4), or Repair Box (6): real attack damage
+					// Base (3), Turret (4), or Repair Box (6): real attack damage with structure armor (iBdArmor)
 					mult := bullet.DamageMult
 					if mult <= 0 {
 						mult = 1.0
@@ -2182,24 +2182,18 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 					if bullet.StructureDmgMult > 0 && isStructure {
 						mult *= bullet.StructureDmgMult
 					}
-					damage = int32(bullet.Power * mult)
-					if npcCrit {
-						cm := bullet.CritMultiplier
-						if cm < 1 {
-							cm = DefaultCritMultiplier
-						}
-						damage = int32(float64(damage) * cm)
-					}
+					dmgF := CalculateDamage(DamageParams{
+						Raw:            bullet.Power * mult,
+						School:         bullet.School,
+						Pierce:         bullet.Pierce,
+						TargetArmor:    float64(npc.Armor),
+						Critical:       npcCrit,
+						CritMultiplier: bullet.CritMultiplier,
+					})
+					damage = int32(math.Round(dmgF))
 				} else {
-					// Ordinary destructible obstacle: max_hp / 4 per hit
+					// Ordinary destructible obstacle (Type == 1): always max_hp / 4 per hit (no crit)
 					damage = npc.MaxHP / 4
-					if npcCrit {
-						cm := bullet.CritMultiplier
-						if cm < 1 {
-							cm = DefaultCritMultiplier
-						}
-						damage = int32(float64(damage) * cm)
-					}
 				}
 				if damage < 1 {
 					damage = 1
@@ -2252,7 +2246,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 					ObjID: npc.ID,
 					HP:    npc.HP,
 				})
-				if npc.Type != 1 && npc.Type != 6 {
+				if npc.Type != 1 && npc.Type != 5 && npc.Type != 6 {
 					result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
 						ObjID:    npc.ID,
 						Delta:    -damage,
@@ -2642,6 +2636,21 @@ func calculatePhysicalRawDamageLocked(attacker, target *MemberState, raw float64
 	return applyDefenseModifiers(target, dmg, now, "physical")
 }
 
+// attackerCritChanceLocked returns the attacker's effective basic-attack crit chance (0 base + crystal/buff bonuses, clamped [0, 1]).
+func attackerCritChanceLocked(attacker *MemberState, now int64) float64 {
+	if attacker == nil {
+		return 0
+	}
+	chance := attacker.CritRateBonus + AttrBonusLocked(attacker, now, AttrCritChance)
+	if chance < 0 {
+		return 0
+	}
+	if chance > 1.0 {
+		return 1.0
+	}
+	return chance
+}
+
 // calculateDamageEx computes damage from a bullet hit on a target, returning (damage, isCrit).
 func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, now int64) (int32, bool) {
 	raw := bullet.Power
@@ -2651,7 +2660,7 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 
 	// Apply attacker ATK buffs/debuffs + pre-battle build bonuses
 	pierce := bullet.Pierce
-	var critBonus, critDmgMod, armorReduction float64
+	var critBonus, critDmgMod, armorReduction, penetrationPct float64
 	var inverseArmor bool
 	if attacker, ok := bs.States[bullet.OwnerID]; ok {
 		inverseArmor = attacker.TankID == 10000078 && bullet.School == "physical"
@@ -2667,8 +2676,9 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 		}
 		raw = (raw+flatBuildATK)*(1+attacker.BonusPctATK+AttrBonusLocked(attacker, now, AttrAllAtk, atkParam)) + AttrFlatBonusLocked(attacker, now, AttrAllAtk, atkParam)
 		pierce = (pierce+flatBuildPierce)*(1+AttrBonusLocked(attacker, now, AttrAllPierce, pierceParam)) + AttrFlatBonusLocked(attacker, now, AttrAllPierce, pierceParam)
-		critBonus = attacker.CritRateBonus + AttrBonusLocked(attacker, now, AttrCritChance)
+		critBonus = attackerCritChanceLocked(attacker, now)
 		critDmgMod = AttrBonusLocked(attacker, now, AttrCritDamage)
+		penetrationPct = math.Max(0, math.Min(1, AttrBonusLocked(attacker, now, AttrArmorPenPct)))
 		if bullet.School != "energy" && bullet.School != "true" {
 			armorReduction = math.Max(0, math.Min(1, AttrBonusLocked(attacker, now, AttrPhysArmorIgnorePct)))
 		}
@@ -2722,11 +2732,14 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 		reductions, incomingBonus = DamageModifiersLocked(target, bullet.Basic, now)
 	}
 
-	critChance := 0.15 + critBonus
-	if critChance > 0.75 {
-		critChance = 0.75
+	critChance := critBonus
+	if critChance < 0 {
+		critChance = 0
 	}
-	isCrit := bullet.ForceCrit || (bullet.Basic && bullet.School != "true" && rand.Float64() < critChance)
+	if critChance > 1.0 {
+		critChance = 1.0
+	}
+	isCrit := bullet.ForceCrit || (!bullet.Reflected && bullet.Basic && bullet.School != "true" && critChance > 0 && rand.Float64() < critChance)
 
 	critMult := bullet.CritMultiplier
 	if critMult <= 0 {
@@ -2739,6 +2752,7 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 		Raw:            raw,
 		School:         bullet.School,
 		Pierce:         pierce,
+		PenetrationPct: penetrationPct,
 		TargetArmor:    targetArmor,
 		DefBonusPct:    defBonusPct,
 		DefBonusFlat:   defBonusFlat,

@@ -8,7 +8,7 @@ import (
 
 func init() {
 	RegisterTankBehavior(10000033, func() ActorBehavior {
-		return &PeaShooterBehavior{}
+		return &PeaShooterBehavior{eCount: 2}
 	})
 }
 
@@ -105,6 +105,17 @@ func (p *PeaShooterBehavior) OnSpawn(ctx *ActorContext) {
 	p.bombs = nil
 }
 
+func (p *PeaShooterBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Cooldowns: []CooldownEvent{{
+			SlotNo:   1,
+			SkillID:  peaSkillE,
+			HasCount: true,
+			Count:    2,
+		}},
+	}
+}
+
 func (p *PeaShooterBehavior) clearPhotoLocked(actorID uint32, now int64) ActionResult {
 	p.stationarySinceMS = now
 	if !p.photosynthesis {
@@ -176,6 +187,12 @@ func (p *PeaShooterBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID
 
 func (p *PeaShooterBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
 	if p.gatling {
+		if ctx.HasMP && ctx.MP < 10 {
+			res := p.endGatlingLocked(ctx.ActorID)
+			res.BypassMPCost = true
+			res.BypassCooldown = true
+			return res
+		}
 		destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 720, true)
 		return ActionResult{
 			MPGain: -10,
@@ -238,7 +255,14 @@ func (p *PeaShooterBehavior) useSkillE(ctx *ActorContext, now int64, aimX, aimY 
 	trapRef := trap
 	return ActionResult{
 		BypassMPCost: true,
-		Cooldowns:    []CooldownEvent{{SlotNo: 1, SkillID: peaSkillE, CooldownMS: cdMS}},
+		Cooldowns: []CooldownEvent{{
+			SlotNo:       1,
+			SkillID:      peaSkillE,
+			CooldownMS:   cdMS,
+			HasCount:     true,
+			Count:        int8(p.eCount),
+			NextChargeMS: uint64(p.eNextChargeMS),
+		}},
 		Skills: []SkillEvent{{
 			Template: peaSkillE,
 			StartX:   ctx.PosX,
@@ -269,6 +293,9 @@ func (p *PeaShooterBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 		res.BypassCooldown = true
 		res.BypassMPCost = true
 		return res
+	}
+	if ctx.HasMP && ctx.MP < 10 {
+		return ActionResult{}
 	}
 
 	p.gatling = true
@@ -403,6 +430,7 @@ func (p *PeaShooterBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult
 
 	// 2. E charge recharge
 	if p.eNextChargeMS > 0 && nowMS >= p.eNextChargeMS {
+		prev := p.eCount
 		for p.eCount < 2 && nowMS >= p.eNextChargeMS {
 			p.eCount++
 			p.eNextChargeMS += 8000
@@ -410,6 +438,24 @@ func (p *PeaShooterBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult
 		if p.eCount >= 2 {
 			p.eNextChargeMS = 0
 		}
+		if p.eCount != prev {
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+				SlotNo:       1,
+				SkillID:      peaSkillE,
+				CooldownMS:   0,
+				HasCount:     true,
+				Count:        int8(p.eCount),
+				NextChargeMS: uint64(p.eNextChargeMS),
+			})
+		}
+	}
+
+	// 2b. Auto-exit Gatling when MP reaches 0
+	if p.gatling && ctx.HasMP && ctx.MP <= 0 {
+		gRes := p.endGatlingLocked(ctx.ActorID)
+		res.ClearDamageReduce = gRes.ClearDamageReduce
+		res.Buffs = append(res.Buffs, gRes.Buffs...)
+		res.SlotSwaps = append(res.SlotSwaps, gRes.SlotSwaps...)
 	}
 
 	// 3. Photosynthesis stationary check (2500ms)

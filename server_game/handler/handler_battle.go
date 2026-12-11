@@ -37,6 +37,7 @@ func (c *WSConn) buildActorSnapshots(room *game.Room, bs *game.BattleState, posi
 		return nil
 	}
 	members := c.roomMgr.GetMembers(room.ID)
+	nowMS := time.Now().UnixMilli()
 	snaps := make([]game.ActorPosSnapshot, 0, len(members))
 	for _, mid := range members {
 		var px, py int16
@@ -55,14 +56,15 @@ func (c *WSConn) buildActorSnapshots(room *game.Room, bs *game.BattleState, posi
 			hp, maxHP, alive = st.HP, st.MaxHP, st.Alive
 		}
 		snaps = append(snaps, game.ActorPosSnapshot{
-			ID:     mid,
-			TankID: c.roomMgr.GetMemberTank(room.ID, mid),
-			Camp:   c.roomMgr.GetMemberCamp(room.ID, mid),
-			X:      px,
-			Y:      py,
-			HP:     hp,
-			MaxHP:  maxHP,
-			Alive:  alive,
+			ID:       mid,
+			TankID:   c.roomMgr.GetMemberTank(room.ID, mid),
+			Camp:     c.roomMgr.GetMemberCamp(room.ID, mid),
+			X:        px,
+			Y:        py,
+			HP:       hp,
+			MaxHP:    maxHP,
+			Alive:    alive,
+			Airborne: alive && bs.HasActiveEffect(mid, game.BuffEffectStun, nowMS),
 		})
 	}
 	return snaps
@@ -106,11 +108,17 @@ func (c *WSConn) executeActorSkill(room *game.Room, charID, tankID uint32, slotN
 	var bounds game.ArenaBounds
 	var actors []game.ActorPosSnapshot
 	var physAtk float64
+	var mp int32
+	var hasMP bool
 	if room.Battle != nil {
 		walls = room.Battle.MoveWalls
 		bounds = room.Battle.MapBounds
 		actors = c.buildActorSnapshots(room, room.Battle, nil)
 		physAtk = room.Battle.GetEffectivePhysAttack(charID, nowMS)
+		if ms := room.Battle.GetMemberState(charID); ms != nil {
+			mp = ms.MP
+			hasMP = true
+		}
 	}
 	aimX, aimY := destX, destY
 	if aimX == 0 && aimY == 0 && targetID != 0 {
@@ -128,6 +136,8 @@ func (c *WSConn) executeActorSkill(room *game.Room, charID, tankID uint32, slotN
 		Config:     cfg,
 		Walls:      walls,
 		Bounds:     bounds,
+		MP:         mp,
+		HasMP:      hasMP,
 		SlotOnCD:   slotOnCD,
 		PhysAttack: physAtk,
 		Actors:     actors,
@@ -179,6 +189,7 @@ func (c *WSConn) executeActorSkill(room *game.Room, charID, tankID uint32, slotN
 		if cfg != nil && cfg.FireRateMS > 0 {
 			fireCD = uint32(cfg.FireRateMS)
 		}
+		fireCD = game.GetGamePace().ScaleFireRateMS(fireCD)
 		room.Battle.SetSlotCooldown(charID, 0, fireCD, nowMS)
 	}
 	return hasAction
@@ -220,9 +231,14 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 		}
 		bulletID := c.roomMgr.NextBulletID(room.ID)
 		visTemplate := game.TranslateSkinSkill(extID, ev.Template)
-		fireFrame := protocol.EncodeSyncSceneFire(bulletID, charID, ev.StartX, ev.StartY, visDestX, visDestY, ev.Speed, visTemplate)
+		pace := game.GetGamePace()
+		fireSpeed := pace.ScaleSkillBulletSpeed(ev.Speed)
+		if slotNo == 0 || ev.Basic {
+			fireSpeed = pace.ScaleBasicBulletSpeed(ev.Speed)
+		}
+		fireFrame := protocol.EncodeSyncSceneFire(bulletID, charID, ev.StartX, ev.StartY, visDestX, visDestY, fireSpeed, visTemplate)
 		c.broadcast.SendToAll(room.Members, 0, fireFrame)
-		log.Printf("[%s] player %d (tank=%d) fired bullet %d (slot=%d, template=%d, speed=%d) from (%d,%d) to (%d,%d)", c.role, charID, tankID, bulletID, slotNo, ev.Template, ev.Speed, ev.StartX, ev.StartY, destX, destY)
+		log.Printf("[%s] player %d (tank=%d) fired bullet %d (slot=%d, template=%d, speed=%d) from (%d,%d) to (%d,%d)", c.role, charID, tankID, bulletID, slotNo, ev.Template, fireSpeed, ev.StartX, ev.StartY, destX, destY)
 
 		// Register bullet for collision tracking
 		if room.Battle != nil {
@@ -230,7 +246,7 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 			dx := float64(destX - ev.StartX)
 			dy := float64(destY - ev.StartY)
 			dist := math.Hypot(dx, dy)
-			speedPPS := float64(ev.Speed) // pixels per second
+			speedPPS := float64(fireSpeed) // pixels per second
 			var lifeMS int64 = 3000       // default 3s max life
 			if ev.LifeMS > 0 {
 				lifeMS = ev.LifeMS
@@ -338,7 +354,7 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 					endMS = uint64(existingEnd)
 				}
 			}
-		} else {
+		} else if !sw.KeepServerCooldown {
 			// CooldownMS == 0 → reset server-side cooldown for this slot (e.g. E recast bypass)
 			if room.Battle != nil {
 				room.Battle.ClearSlotCooldown(charID, sw.SlotNo)
@@ -353,6 +369,9 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 	}
 	for _, cd := range res.Cooldowns {
 		effCD := cd.CooldownMS
+		if !cd.ExactCooldown && effCD > 0 && cd.SlotNo == 0 {
+			effCD = game.GetGamePace().ScaleFireRateMS(effCD)
+		}
 		if room.Battle != nil {
 			if !cd.ExactCooldown {
 				cdrPct, _, _ := room.Battle.GetBuildCombatMods(charID)
@@ -534,7 +553,8 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 		if mv.Speed > 0 || mv.MoveType == 5 {
 			c.roomMgr.SetMemberPos(room.ID, mvTarget, mv.DestX, mv.DestY)
 		}
-		moveFrame := protocol.EncodeSyncSceneMove(mvTarget, mv.DestX, mv.DestY, mv.Speed, 0, mv.MoveType)
+		mvSpeed := game.GetGamePace().ScaleDashSpeed(mv.Speed)
+		moveFrame := protocol.EncodeSyncSceneMove(mvTarget, mv.DestX, mv.DestY, mvSpeed, 0, mv.MoveType)
 		c.broadcast.SendToAll(room.Members, 0, moveFrame)
 	}
 	for _, w := range res.AbsorbWaves {
@@ -776,13 +796,17 @@ func (c *WSConn) startBattle(room *game.Room) {
 		if finalMP < 0 {
 			finalMP = tankCfg.MP
 		}
-		finalMoveSpeed := int16(float64(tankCfg.MoveSpeed) * (1.0 + build.PctMoveSpeed))
+		pace := game.GetGamePace()
+		finalMoveSpeed := pace.ScaleMoveSpeed(int16(float64(tankCfg.MoveSpeed) * (1.0 + build.PctMoveSpeed)))
 		finalFireRate := tankCfg.FireRateMS
 		if build.PctFireRate > 0 && finalFireRate > 150 {
 			finalFireRate = int16(float64(finalFireRate) / (1.0 + build.PctFireRate))
 			if finalFireRate < 150 {
 				finalFireRate = 150
 			}
+		}
+		if finalFireRate > 0 {
+			finalFireRate = int16(pace.ScaleFireRateMS(uint32(finalFireRate)))
 		}
 		tankSkills := tankCfg.SkillArray()
 		c.roomMgr.SetMemberTank(room.ID, mid, activeTankID)
@@ -1036,8 +1060,8 @@ func (c *WSConn) rejoinBattle(room *game.Room, charID uint32) {
 			MP:               mp,
 			MaxMP:            maxMP,
 			Shield:           shield,
-			FireRate:         tankCfg.FireRateMS,
-			MoveSpeed:        tankCfg.MoveSpeed,
+			FireRate:         int16(game.GetGamePace().ScaleFireRateMS(uint32(tankCfg.FireRateMS))),
+			MoveSpeed:        game.GetGamePace().ScaleMoveSpeed(tankCfg.MoveSpeed),
 			NormalBullet:     game.TranslateSkinSkill(extID, tankCfg.NormalBullet.Template),
 			Skills:           translateTankSkills(extID, tankSkills),
 			ActiveGuildSkill: guildSkillID,
@@ -1235,6 +1259,10 @@ func (c *WSConn) processTick(room *game.Room) {
 			tickCfg = game.GetTankConfig(tankID)
 		}
 		mx, my := c.roomMgr.GetMemberPos(room.ID, mid)
+		var tickMP int32
+		if ms := bs.GetMemberState(mid); ms != nil {
+			tickMP = ms.MP
+		}
 		ctx := &game.ActorContext{
 			RoomID:     room.ID,
 			ActorID:    mid,
@@ -1245,6 +1273,8 @@ func (c *WSConn) processTick(room *game.Room) {
 			Config:     tickCfg,
 			Walls:      bs.MoveWalls,
 			Bounds:     bs.MapBounds,
+			MP:         tickMP,
+			HasMP:      true,
 			Controlled: bs.HasHardControl(mid, nowMS),
 			PhysAttack: bs.GetEffectivePhysAttack(mid, nowMS),
 			Actors:     tickActors,

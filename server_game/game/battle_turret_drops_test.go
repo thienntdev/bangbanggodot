@@ -127,7 +127,22 @@ func TestAreaHitsDestructibleNPCAndRemovesOnDeath(t *testing.T) {
 		1: {X: 100, Y: 100},
 	}
 
-	// 1. Wukong cone empowered attack hitting the box
+	// 0. Non-basic AOE skill must NOT damage destructible map props (Type == 1)
+	resSkill, _ := bs.ApplyAreaHit(1, 1, AreaHitEvent{
+		Shape:      "circle",
+		Template:   310401,
+		StartX:     100,
+		StartY:     100,
+		DestX:      100,
+		DestY:      100,
+		Radius:     216,
+		DamageMult: 1.0,
+	}, positions, 500)
+	if len(resSkill.HpChanges) != 0 || bs.NPCs[234881024].HP != 50 {
+		t.Fatalf("expected non-basic AOE skill to skip Type==1 obstacle, got hp=%d changes=%+v", bs.NPCs[234881024].HP, resSkill.HpChanges)
+	}
+
+	// 1. Wukong cone empowered basic attack hitting the box
 	res, _ := bs.ApplyAreaHit(1, 1, AreaHitEvent{
 		Shape:      "cone",
 		Template:   310121,
@@ -138,6 +153,7 @@ func TestAreaHitsDestructibleNPCAndRemovesOnDeath(t *testing.T) {
 		Radius:     192,
 		AngleDeg:   180,
 		DamageMult: 1.0,
+		Basic:      true,
 	}, positions, 1000)
 
 	npc := bs.NPCs[234881024]
@@ -148,16 +164,18 @@ func TestAreaHitsDestructibleNPCAndRemovesOnDeath(t *testing.T) {
 		t.Fatalf("expected NPC HP 25 (50 - 100/4), got %d", npc.HP)
 	}
 
-	// 2. Second hit destroys the box
+	// 2. Second basic AOE hit destroys the box
 	res2, _ := bs.ApplyAreaHit(1, 1, AreaHitEvent{
-		Shape:      "circle",
-		Template:   310401,
+		Shape:      "cone",
+		Template:   310121,
 		StartX:     100,
 		StartY:     100,
-		DestX:      100,
+		DestX:      200,
 		DestY:      100,
-		Radius:     216,
+		Radius:     192,
+		AngleDeg:   180,
 		DamageMult: 1.0,
+		Basic:      true,
 	}, positions, 2000)
 
 	if npc.Alive {
@@ -228,5 +246,33 @@ func TestBulletTickHitsDestructibleNPCAndDeductsHP(t *testing.T) {
 	// ExpiredIDs is only for bullets that reach max lifetime without hitting anything.
 	if _, ok := bs.Bullets[999]; ok {
 		t.Fatalf("expected bullet 999 to be removed from bs.Bullets")
+	}
+}
+
+func TestBasicAttackZeroBaseCrit(t *testing.T) {
+	bs := NewBattleState(100)
+	bs.AddMember(1, 1000, 1, 10000036, 100, 100)
+	bs.AddMember(2, 2000, 2, 10000036, 160, 100)
+	now := int64(10000)
+
+	bullet := &BulletFlight{
+		ID:      1,
+		OwnerID: 1,
+		Camp:    1,
+		Power:   100,
+		Basic:   true,
+		School:  "physical",
+	}
+	for i := 0; i < 50; i++ {
+		_, isCrit := bs.calculateDamageEx(bullet, 2, now)
+		if isCrit {
+			t.Fatalf("expected 0%% base crit when CritRateBonus==0, got crit on iteration %d", i)
+		}
+	}
+
+	bs.States[1].CritRateBonus = 1.0
+	_, isCrit := bs.calculateDamageEx(bullet, 2, now)
+	if !isCrit {
+		t.Fatalf("expected guaranteed crit when CritRateBonus==1.0")
 	}
 }

@@ -32,6 +32,7 @@ type MapNPC struct {
 	// Turret AI state for iType=4
 	Attack           int32
 	EnergyAtk        int32
+	Armor            int32
 	FireIntervalMS   int32
 	AlertRange       int32
 	TurretSkill      uint32
@@ -82,6 +83,7 @@ func LoadMapNPCs(staticDir string, mapID uint32) map[uint32]*MapNPC {
 		Type         int
 		Attack       int32
 		EnergyAtk    int32
+		Armor        int32
 		FireInterval int32
 		AlertRange   int32
 		PropsID      uint32
@@ -114,6 +116,9 @@ func LoadMapNPCs(staticDir string, mapID uint32) map[uint32]*MapNPC {
 		}
 		if v, ok := row["iEgAtk"]; ok {
 			tpl.EnergyAtk = parseInt32(v)
+		}
+		if v, ok := row["iBdArmor"]; ok {
+			tpl.Armor = parseInt32(v)
 		}
 		if v, ok := row["nInterval"]; ok {
 			tpl.FireInterval = parseInt32(v)
@@ -175,6 +180,7 @@ func LoadMapNPCs(staticDir string, mapID uint32) map[uint32]*MapNPC {
 				Alive:          true,
 				Attack:         tpl.Attack,
 				EnergyAtk:      tpl.EnergyAtk,
+				Armor:          tpl.Armor,
 				FireIntervalMS: fireInterval,
 				AlertRange:     alertRange,
 				TurretSkill:    tpl.PropsID,

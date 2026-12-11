@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -14,8 +15,11 @@ const (
 	icBuffStackDR    = uint32(339114) // -10% ST kỹ năng nhận/tầng (tối đa 5, 5s)
 	icSkillSlash     = uint32(339121) // Kiếm Áp (408x72)
 	icBuffSlashTip   = uint32(339122) // Hất tung cuối vùng Kiếm Áp (0.25s)
+	icBuffSlashFX    = uint32(339127) // Hiệu ứng trúng Kiếm Áp (350ms)
 	icSkillE         = uint32(339201) // Quỷ Ảnh Bộ (1.25x physical)
 	icBuffEDR        = uint32(339204) // Giảm 25% sát thương nhận (2s)
+	icBuffESpd       = uint32(339205) // Tăng tốc chạy E (2s)
+	icBuffEFX        = uint32(339206) // Hiệu ứng E (2s)
 	icBuffEMark      = uint32(339210) // Dấu Tử Thần (6s)
 	icSkillSpace     = uint32(339301) // Vạn Giải (Bankai)
 	icBuffBkR        = uint32(339302) // Đổi R thành 339305
@@ -48,19 +52,22 @@ type IchigoBehavior struct {
 	spUpgraded       bool
 	nextStackAtMS    int64
 
-	stepPending bool
-	stepAtMS    int64
-	stepDestX   int16
-	stepDestY   int16
+	stepPending    bool
+	stepAtMS       int64
+	stepTargetID   uint32
+	stepDestX      int16
+	stepDestY      int16
+	eMarkedUntilMS map[uint32]int64
 
 	formPending bool
 	formAtMS    int64
 
-	cutActive bool
-	cutNextMS int64
-	cutCount  int
-	cutX      int16
-	cutY      int16
+	cutActive   bool
+	cutNextMS   int64
+	cutCount    int
+	cutTargetID uint32
+	cutX        int16
+	cutY        int16
 }
 
 func init() {
@@ -82,8 +89,11 @@ func (ic *IchigoBehavior) OnSpawn(ctx *ActorContext) {
 	ic.spUpgraded = false
 	ic.nextStackAtMS = 0
 	ic.stepPending = false
+	ic.stepTargetID = 0
+	ic.eMarkedUntilMS = make(map[uint32]int64)
 	ic.formPending = false
 	ic.cutActive = false
+	ic.cutTargetID = 0
 }
 
 func (ic *IchigoBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
@@ -134,8 +144,11 @@ func (ic *IchigoBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	ic.rUpgraded = false
 	ic.spUpgraded = false
 	ic.stepPending = false
+	ic.stepTargetID = 0
+	ic.eMarkedUntilMS = make(map[uint32]int64)
 	ic.formPending = false
 	ic.cutActive = false
+	ic.cutTargetID = 0
 	ic.mu.Unlock()
 
 	var res ActionResult
@@ -180,6 +193,24 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				basicID = icBankaiBasic
 			}
 			actorID := ctx.ActorID
+			slashHitSet := make(map[uint32]bool)
+			slashed := false
+			onSlashHit := func(hitCount int) ActionResult {
+				if hitCount <= 0 {
+					return ActionResult{}
+				}
+				ic.mu.Lock()
+				for hid := range slashHitSet {
+					delete(ic.eMarkedUntilMS, hid)
+				}
+				already := slashed
+				slashed = true
+				ic.mu.Unlock()
+				if already {
+					return ActionResult{}
+				}
+				return ActionResult{MPGain: 15, HealSelfMaxPct: healPct}
+			}
 			return ActionResult{
 				BypassMPCost: true,
 				SlotSwaps:    []SlotSwapEvent{{SlotNo: 0, SkillID: basicID}},
@@ -194,43 +225,40 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				}},
 				AreaHits: []AreaHitEvent{
 					{
-						Shape:      "rect",
-						Template:   icSkillSlash,
-						StartX:     ctx.PosX,
-						StartY:     ctx.PosY,
-						DestX:      midX,
-						DestY:      midY,
-						Radius:     240,
-						HalfWidth:  36,
-						School:     "physical",
-						DamageMult: 1.0,
-						Basic:      true,
-						OnAreaHit: func(hitCount int) ActionResult {
-							if hitCount <= 0 {
-								return ActionResult{}
-							}
-							return ActionResult{MPGain: 15, HealSelfMaxPct: healPct}
-						},
+						Shape:            "rect",
+						Template:         icSkillSlash,
+						StartX:           ctx.PosX,
+						StartY:           ctx.PosY,
+						DestX:            midX,
+						DestY:            midY,
+						Radius:           240,
+						HalfWidth:        36,
+						School:           "physical",
+						DamageMult:       1.0,
+						Basic:            true,
+						SkipNPCs:         true,
+						HitSet:           slashHitSet,
+						OnHitBuffs:       []uint32{icBuffSlashFX},
+						RemoveOnHitBuffs: []uint32{icBuffEMark},
+						OnAreaHit:        onSlashHit,
 					},
 					{
-						Shape:      "rect",
-						Template:   icSkillSlash,
-						StartX:     midX,
-						StartY:     midY,
-						DestX:      tx,
-						DestY:      ty,
-						Radius:     168,
-						HalfWidth:  36,
-						School:     "physical",
-						DamageMult: 1.5, // Distal tip +50% damage + 0.25s knockup (339122)
-						Basic:      true,
-						OnHitBuffs: []uint32{icBuffSlashTip},
-						OnAreaHit: func(hitCount int) ActionResult {
-							if hitCount <= 0 {
-								return ActionResult{}
-							}
-							return ActionResult{MPGain: 15, HealSelfMaxPct: healPct}
-						},
+						Shape:            "rect",
+						Template:         icSkillSlash,
+						StartX:           midX,
+						StartY:           midY,
+						DestX:            tx,
+						DestY:            ty,
+						Radius:           168,
+						HalfWidth:        36,
+						School:           "physical",
+						DamageMult:       1.5, // Distal tip +50% damage + 0.25s knockup (339122)
+						Basic:            true,
+						SkipNPCs:         true,
+						HitSet:           slashHitSet,
+						OnHitBuffs:       []uint32{icBuffSlashTip, icBuffSlashFX},
+						RemoveOnHitBuffs: []uint32{icBuffEMark},
+						OnAreaHit:        onSlashHit,
 					},
 				},
 			}
@@ -260,6 +288,27 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		if ic.eCount <= 0 {
 			return ActionResult{}
 		}
+		if targetID != 0 && ic.eMarkedUntilMS != nil && ic.eMarkedUntilMS[targetID] > now {
+			return ActionResult{}
+		}
+		if len(ctx.Actors) > 0 {
+			if targetID == 0 {
+				return ActionResult{}
+			}
+			validTarget := false
+			for _, a := range ctx.Actors {
+				if a.ID == targetID && a.Alive && a.ID != ctx.ActorID {
+					if math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) <= 432 {
+						validTarget = true
+						destX, destY = a.X, a.Y
+					}
+					break
+				}
+			}
+			if !validTarget {
+				return ActionResult{}
+			}
+		}
 		ic.eCount--
 		if ic.eNextChargeMS == 0 {
 			ic.eNextChargeMS = now + 6000
@@ -268,6 +317,7 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
 		ic.stepPending = true
 		ic.stepAtMS = now + 50
+		ic.stepTargetID = targetID
 		ic.stepDestX = lx
 		ic.stepDestY = ly
 		return ActionResult{
@@ -291,16 +341,34 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 
 	case 2:
 		if isBkSp {
+			var bestTargetID uint32
+			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
+			if len(ctx.Actors) > 0 {
+				bestDist := math.MaxFloat64
+				found := false
+				for _, a := range ctx.Actors {
+					if !a.Alive || a.ID == ctx.ActorID || a.Camp == ctx.Camp || !a.Airborne {
+						continue
+					}
+					d := math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY))
+					if d <= 600 && (!found || d < bestDist || (d == bestDist && a.ID < bestTargetID)) {
+						bestDist = d
+						bestTargetID = a.ID
+						tx, ty = a.X, a.Y
+						found = true
+					}
+				}
+				if !found {
+					return ActionResult{}
+				}
+			}
 			ic.spUpgraded = false
 			ic.empoweredUntilMS = now + 3000
-			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
-			if _, nx, ny, ok := ctx.NearestEnemy(ctx.PosX, ctx.PosY, 600); ok {
-				tx, ty = nx, ny
-			}
 			lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
 			ic.cutActive = true
 			ic.cutNextMS = now + 375
 			ic.cutCount = 0
+			ic.cutTargetID = bestTargetID
 			ic.cutX = lx
 			ic.cutY = ly
 			res := ActionResult{
@@ -498,30 +566,63 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		ic.stepPending = false
 		ic.empoweredUntilMS = nowMs + 3000
 		actorID := ctx.ActorID
+		stepDestX, stepDestY := ic.stepDestX, ic.stepDestY
+		stepAimX, stepAimY := ic.stepDestX, ic.stepDestY
+		if ic.stepTargetID != 0 {
+			for _, a := range ctx.Actors {
+				if a.ID == ic.stepTargetID && a.Alive {
+					stepAimX, stepAimY = a.X, a.Y
+					stepDestX, stepDestY = ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, a.X, a.Y, ctx.Bounds)
+					break
+				}
+			}
+			if ic.eMarkedUntilMS == nil {
+				ic.eMarkedUntilMS = make(map[uint32]int64)
+			}
+			ic.eMarkedUntilMS[ic.stepTargetID] = nowMs + 6000
+		}
 		res.DamageReducePct = 0.25
 		res.DamageReduceMS = 2000
 		res.Moves = append(res.Moves, MoveEvent{
 			TargetID: 0,
-			DestX:    ic.stepDestX,
-			DestY:    ic.stepDestY,
+			DestX:    stepDestX,
+			DestY:    stepDestY,
 			Speed:    0,
 			MoveType: 5,
+		})
+		hookDist := math.Hypot(float64(stepAimX-ctx.PosX), float64(stepAimY-ctx.PosY))
+		hookSpeed := int16(math.Max(1, math.Round(hookDist*1000.0/500.0)))
+		res.Fires = append(res.Fires, FireEvent{
+			Template:     icSkillE,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        stepAimX,
+			DestY:        stepAimY,
+			Speed:        hookSpeed,
+			LifeMS:       500,
+			DamageMult:   0,
+			School:       "physical",
+			IgnoreActors: true,
+			ThroughWalls: true,
 		})
 		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icSkillSlash})
 		res.Buffs = append(res.Buffs,
 			BuffEvent{TargetID: actorID, TemplateID: icBuffEDR, InstID: icBuffEDR, Stacks: 1, DurationMS: 2000},
+			BuffEvent{TargetID: actorID, TemplateID: icBuffESpd, InstID: icBuffESpd, Stacks: 1, DurationMS: 2000},
+			BuffEvent{TargetID: actorID, TemplateID: icBuffEFX, InstID: icBuffEFX, Stacks: 1, DurationMS: 2000},
 			BuffEvent{TargetID: actorID, TemplateID: icBuffEmpower, InstID: icBuffEmpower, Stacks: 1, DurationMS: 3000},
 		)
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape:      "circle",
 			Template:   icSkillE,
-			StartX:     ic.stepDestX,
-			StartY:     ic.stepDestY,
-			DestX:      ic.stepDestX,
-			DestY:      ic.stepDestY,
+			StartX:     stepDestX,
+			StartY:     stepDestY,
+			DestX:      stepDestX,
+			DestY:      stepDestY,
 			Radius:     72,
 			School:     "physical",
 			DamageMult: 1.25,
+			SkipNPCs:   true,
 			OnHitBuffs: []uint32{icBuffEMark},
 			OnAreaHit: func(hitCount int) ActionResult {
 				if hitCount <= 0 {
@@ -550,7 +651,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 		res.SlotSwaps = append(res.SlotSwaps,
 			SlotSwapEvent{SlotNo: 0, SkillID: icSkillSlash},
-			SlotSwapEvent{SlotNo: 2, SkillID: icSkillBkSp},
+			SlotSwapEvent{SlotNo: 2, SkillID: icSkillBkSp, KeepServerCooldown: true},
 			SlotSwapEvent{SlotNo: 10, SkillID: icSkillBkR},
 		)
 		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, InstID: icBuffEmpower, Stacks: 1, DurationMS: 3000})
@@ -572,6 +673,14 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	if ic.cutActive && nowMs >= ic.cutNextMS {
 		ic.cutCount++
 		ic.cutNextMS += 375
+		if ic.cutTargetID != 0 {
+			for _, a := range ctx.Actors {
+				if a.ID == ic.cutTargetID && a.Alive {
+					ic.cutX, ic.cutY = a.X, a.Y
+					break
+				}
+			}
+		}
 		actorID := ctx.ActorID
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape:      "circle",
@@ -584,6 +693,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			School:     "physical",
 			DamageMult: 0.75, // In-game text: "4 lần 75% STVL + chí mạng" -> 0.75 * 2.0 = 1.5x per hit
 			ForceCrit:  true,
+			SkipNPCs:   true,
 			OnHitBuffs: []uint32{icBuffBkSlowStun},
 			OnAreaHit: func(hitCount int) ActionResult {
 				if hitCount <= 0 {

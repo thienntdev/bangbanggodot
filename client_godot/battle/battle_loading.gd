@@ -510,7 +510,7 @@ func _draw() -> void :
 	if client == null or hud == null:
 		return
 	var battle = client.battle
-	_s = hud.layout_scale()
+	_s = hud.layout_scale() * 0.8
 	var c: Vector2 = size / 2
 	var map_type: int = int(Text.map_info(battle.map_id).get("type", 0))
 	_pve = map_type in PVE_TYPES

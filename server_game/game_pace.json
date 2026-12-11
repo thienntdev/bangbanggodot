@@ -1,0 +1,7 @@
+{
+  "move_speed_scale": 0.9,
+  "basic_bullet_speed_scale": 0.9,
+  "skill_bullet_speed_scale": 0.8,
+  "dash_speed_scale": 0.9,
+  "fire_rate_scale": 0.9
+}

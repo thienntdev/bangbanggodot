@@ -70,8 +70,22 @@ func TestPeaShooterPhotoTrapGatlingAndBomb(t *testing.T) {
 		t.Fatalf("expected 0 MP gain on gatling hit, got %+v", gHit)
 	}
 	spOff := beh.OnUseSkill(ctx, 2, peaSkillSpaceOff, 500, 500)
-	if beh.gatling || !spOff.ClearDamageReduce || !spOff.BypassCooldown {
-		t.Fatalf("unexpected Gatling off: %+v", spOff)
+	if beh.gatling || !spOff.ClearDamageReduce || !spOff.BypassCooldown || len(spOff.SlotSwaps) != 2 || !spOff.SlotSwaps[1].PreserveCooldown {
+		t.Fatalf("unexpected Gatling off (expected PreserveCooldown on slot 2): %+v", spOff)
+	}
+
+	// Auto-exit Gatling when MP < 10
+	lowMP := newPeaShooterTestCtx()
+	lowMP.MP = 20
+	lowMP.HasMP = true
+	_ = beh.OnUseSkill(lowMP, 2, peaSkillSpace, 500, 500)
+	if !beh.gatling {
+		t.Fatal("expected Gatling to turn on at 20 MP")
+	}
+	lowMP.MP = 0
+	autoOff := beh.OnTick(lowMP, startStat+3500)
+	if beh.gatling || !autoOff.ClearDamageReduce || len(autoOff.SlotSwaps) != 2 {
+		t.Fatalf("expected Gatling to auto-exit when MP hits 0, got %+v", autoOff)
 	}
 
 	// 3. E trap arm & trigger

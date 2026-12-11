@@ -616,12 +616,12 @@ func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentM
 		}
 	}
 
-	// Clamp total CDR from build to 40%
-	if out.PctCDR > 0.40 {
-		out.PctCDR = 0.40
+	// Clamp total CDR from build to 50% (matches Python combat_math.py)
+	if out.PctCDR > 0.50 {
+		out.PctCDR = 0.50
 	}
-	if out.GuildCDRPct > 0.40 {
-		out.GuildCDRPct = 0.40
+	if out.GuildCDRPct > 0.50 {
+		out.GuildCDRPct = 0.50
 	}
 	return out
 }

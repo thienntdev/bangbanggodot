@@ -66,6 +66,7 @@ type AreaHitEvent struct {
 	NoDamage           bool     // true = utility/CC/mark only; deals 0 damage instead of defaulting to 1.0
 	SkipStructures     bool     // true = do not damage structures/turrets/bases (e.g. Aquaman Space 385301)
 	StructureDmgMult   float64  // if > 0, multiply damage against structures/turrets/bases by this factor (e.g. 0.5)
+	SkipNPCs           bool     // if true, skip destructible NPCs/map props (bs.NPCs) and only hit tank actors
 	MinionDmgMult      float64  // if > 0, multiply damage against minions (npc.Type == 6) by this factor (e.g. 1.5 for Chopper R)
 	Basic              bool     // true = eligible for crit
 	ForceCrit          bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
@@ -82,6 +83,7 @@ type AreaHitEvent struct {
 	OnHitBuffs               []uint32 // buff template IDs applied to each hit enemy
 	MarkBuff           uint32   // if target has this active buff, multiply raw damage by MarkBonusMult
 	MarkBonusMult      float64
+	MarkBonusPerStack  float64  // if > 0, multiply raw damage by 1 + MarkBonusPerStack*stacks
 	LowHPThreshold     float64  // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
 	LowHPBonusMult     float64
 	ExecuteMaxHPPct    float64  // if > 0 and target.HP <= target.MaxHP*ExecuteMaxHPPct, bypass shield/armor & execute target
@@ -99,6 +101,7 @@ type AreaHitEvent struct {
 	WallSlamDelayed    bool                            // if true, wall slam damage+buff trigger after target slides to wall (Python saitama_wall)
 	OnAreaHit          func(hitCount int) ActionResult // optional callback invoked with number of hit players
 	ConditionalBuffs   []BuffEvent                     // buffs applied per hit target (supports RequireBuff)
+	RemoveOnHitBuffs   []uint32                        // optional buff template IDs to remove from hit enemy targets
 	HitSet             map[uint32]bool                 // optional shared per-cast hit deduplication across segments
 }
 
@@ -147,13 +150,14 @@ type BuffEvent struct {
 
 // SlotSwapEvent replaces a skill slot's active template on client (msg 1579).
 type SlotSwapEvent struct {
-	SlotNo           uint8
-	SkillID          uint32
-	CooldownMS       uint32
-	PreserveCooldown bool // if true and CooldownMS == 0, keep existing slot cooldown instead of clearing it
-	HasCount         bool
-	Count            int8
-	NextChargeMS     uint64
+	SlotNo             uint8
+	SkillID            uint32
+	CooldownMS         uint32
+	PreserveCooldown   bool // if true and CooldownMS == 0, keep existing slot cooldown instead of clearing it
+	KeepServerCooldown bool // if true and CooldownMS == 0, keep server-side cooldown intact while client shows 0
+	HasCount           bool
+	Count              int8
+	NextChargeMS       uint64
 }
 
 // ObjectEvent adds (1556) or removes (via expired_bullets in 1564) a scene object.
@@ -282,14 +286,15 @@ func (r ActionResult) HasEffects() bool {
 
 // ActorPosSnapshot captures a lightweight snapshot of a living/dead actor in the arena.
 type ActorPosSnapshot struct {
-	ID     uint32
-	TankID uint32
-	Camp   uint8
-	X      int16
-	Y      int16
-	HP     int32
-	MaxHP  int32
-	Alive  bool
+	ID       uint32
+	TankID   uint32
+	Camp     uint8
+	X        int16
+	Y        int16
+	HP       int32
+	MaxHP    int32
+	Alive    bool
+	Airborne bool
 }
 
 // ActorContext provides an actor's current state and config when executing combat hooks.
@@ -307,6 +312,8 @@ type ActorContext struct {
 	Bounds     ArenaBounds
 	HP              int32              // optional live HP (for %MaxHP passive triggers)
 	MaxHP           int32              // optional live MaxHP (for %MaxHP passive triggers)
+	MP              int32              // optional live MP
+	HasMP           bool               // true when MP is populated from BattleState
 	DamageSchool    string             // optional damage school in OnTakeDamage ("physical", "energy", "true")
 	DamageReflected bool               // true if incoming hit in OnTakeDamage was reflected
 	AttackerAttack  float64            // optional attacker physical Attack snapshot for OnTakeDamage reflect

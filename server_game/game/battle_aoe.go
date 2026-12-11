@@ -139,10 +139,18 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		} else if ev.TargetCurrentPct > 0 {
 			hitRaw = float64(state.HP) * ev.TargetCurrentPct
 		}
-		if ev.MarkBuff != 0 && ev.MarkBonusMult > 0 {
+		if ev.MarkBuff != 0 && (ev.MarkBonusMult > 0 || ev.MarkBonusPerStack > 0) {
 			for _, b := range state.ActiveBuffs {
 				if b.TemplateID == ev.MarkBuff && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
-					hitRaw *= ev.MarkBonusMult
+					if ev.MarkBonusPerStack > 0 {
+						st := b.Stacks
+						if st < 1 {
+							st = 1
+						}
+						hitRaw *= 1.0 + ev.MarkBonusPerStack*float64(st)
+					} else {
+						hitRaw *= ev.MarkBonusMult
+					}
 					break
 				}
 			}
@@ -152,7 +160,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		}
 		executeNow := ev.ExecuteMaxHPPct > 0 && (ev.ExecuteTargetID == 0 || ev.ExecuteTargetID == memberID) && state.MaxHP > 0 && float64(state.HP) <= float64(state.MaxHP)*ev.ExecuteMaxHPPct
 		hitPierce := pierce
-		var critBonus, armorReduction float64
+		var critBonus, critDmgMod, armorReduction, penetrationPct float64
 		if hasAttacker {
 			pierceParam := AttrPhysPierce
 			flatBuildPierce := float64(attacker.BonusPierce)
@@ -161,7 +169,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				flatBuildPierce = float64(attacker.BonusEnergyPierce)
 			}
 			hitPierce = (hitPierce+flatBuildPierce)*(1+AttrBonusLocked(attacker, now, AttrAllPierce, pierceParam)) + AttrFlatBonusLocked(attacker, now, AttrAllPierce, pierceParam)
-			critBonus = attacker.CritRateBonus
+			critBonus = attackerCritChanceLocked(attacker, now)
+			critDmgMod = AttrBonusLocked(attacker, now, AttrCritDamage)
+			penetrationPct = math.Max(0, math.Min(1, AttrBonusLocked(attacker, now, AttrArmorPenPct)))
 			if ev.School != "energy" && ev.School != "true" {
 				armorReduction = math.Max(0, math.Min(1, AttrBonusLocked(attacker, now, AttrPhysArmorIgnorePct)))
 			}
@@ -174,9 +184,16 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			defBonusFlat += float64(state.BonusArmor)
 		}
 		reductions, incomingBonus := DamageModifiersLocked(state, ev.Basic, now)
-		critChance := 0.15 + critBonus
-		if critChance > 0.75 {
-			critChance = 0.75
+		critChance := critBonus
+		if critChance > 1.0 {
+			critChance = 1.0
+		}
+		critMult := ev.CritMultiplier
+		if critMult <= 0 {
+			critMult = DefaultCritMultiplier + critDmgMod
+			if critMult < 1.0 {
+				critMult = 1.0
+			}
 		}
 		var damage int32
 		var isCrit bool
@@ -184,11 +201,12 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if ev.NoDamage {
 			immune = state.DamageImmuneUntil > now
 		} else {
-			isCrit = ev.ForceCrit || (ev.Basic && ev.School != "true" && rand.Float64() < critChance)
+			isCrit = ev.ForceCrit || (ev.Basic && ev.School != "true" && critChance > 0 && rand.Float64() < critChance)
 			dmgF := CalculateDamage(DamageParams{
 				Raw:            hitRaw,
 				School:         ev.School,
 				Pierce:         hitPierce,
+				PenetrationPct: penetrationPct,
 				TargetArmor:    targetArmor,
 				DefBonusPct:    defBonusPct,
 				DefBonusFlat:   defBonusFlat,
@@ -197,7 +215,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				IncomingBonus:  incomingBonus,
 				Reductions:     reductions,
 				Critical:       isCrit,
-				CritMultiplier: ev.CritMultiplier,
+				CritMultiplier: critMult,
 			})
 			damage = int32(dmgF)
 			if damage < 1 {
@@ -223,6 +241,14 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				if isDefBuff {
 					delete(state.ActiveBuffs, id)
 					result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: memberID, InstID: b.InstID})
+				}
+			}
+		}
+		if len(ev.RemoveOnHitBuffs) > 0 && state.ActiveBuffs != nil {
+			for _, rid := range ev.RemoveOnHitBuffs {
+				if b, ok := state.ActiveBuffs[rid]; ok {
+					delete(state.ActiveBuffs, rid)
+					result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: memberID, TemplateID: b.TemplateID, InstID: b.InstID})
 				}
 			}
 		}
@@ -403,18 +429,10 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				if hpLoss > 0 && attacker.Alive {
 					vampPct := attacker.SkillLifesteal
 					if ev.Basic {
-						vampPct = attacker.BasicLifesteal
+						vampPct = attacker.BasicLifesteal + AttrBonusLocked(attacker, now, AttrLifesteal)
 					}
 					if vampHeal := LifestealAmount(hpLoss, vampPct); vampHeal > 0 {
-						atkBefore := attacker.HP
-						attacker.HP += vampHeal
-						if attacker.HP > attacker.MaxHP {
-							attacker.HP = attacker.MaxHP
-						}
-						if actualVamp := attacker.HP - atkBefore; actualVamp > 0 {
-							result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: ownerID, HP: attacker.HP})
-							result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: ownerID, Delta: actualVamp, CasterID: ownerID})
-						}
+						bs.ApplyHealLocked(ownerID, vampHeal, ownerID, now, &result)
 					}
 				}
 			}
@@ -457,17 +475,22 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 	}
 
 	// 2. Check destructible NPCs
-	npcCrit := ev.ForceCrit || (ev.Basic && ev.School != "true" && rand.Float64() < 0.15)
-	npcRaw := raw
-	if npcCrit {
-		cm := ev.CritMultiplier
-		if cm <= 0 {
-			cm = DefaultCritMultiplier
+	if !ev.SkipNPCs {
+		npcCritChance := attackerCritChanceLocked(bs.States[ownerID], now)
+		npcCrit := ev.ForceCrit || (ev.Basic && ev.School != "true" && npcCritChance > 0 && rand.Float64() < npcCritChance)
+		npcRaw := raw
+		if npcCrit {
+			cm := ev.CritMultiplier
+			if cm <= 0 {
+				cm = DefaultCritMultiplier
+			}
+			npcRaw *= cm
 		}
-		npcRaw *= cm
-	}
-	for npcID, npc := range bs.NPCs {
+		for npcID, npc := range bs.NPCs {
 		if !npc.Alive || (npc.Camp != 0 && npc.Camp == ownerCamp) {
+			continue
+		}
+		if !ev.Basic && !bs.Mode.IsPve && bs.Mode.PveState == nil && (npc.Type == 1 || npc.Type == 5 || npc.Type == 6) {
 			continue
 		}
 		isStructure := npc.Template == 20006 || npc.Template == 20017 || npc.Template == 353201 || (bs.Mode.PveState == nil && (npc.Type == 3 || npc.Type == 4))
@@ -495,7 +518,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			if ev.MinionDmgMult > 0 && npc.Type == 6 {
 				dmgF *= ev.MinionDmgMult
 			}
-			npcDmg = int32(dmgF)
+			if ev.School != "true" && npc.Armor > 0 {
+				ea := EffectiveArmorEx(float64(npc.Armor), 0, 0, 0, 0, pierce)
+				dmgF *= ArmorMultiplier(ea)
+			}
+			npcDmg = int32(math.Round(dmgF))
 		} else {
 			npcDmg = npc.MaxHP / 4
 		}
@@ -522,8 +549,8 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			ObjID: npc.ID,
 			HP:    npc.HP,
 		})
-		// Fly text for base/turret/repair box — skip destructible items (type 1)
-		if npc.Type != 1 && npc.Type != 6 {
+		// Fly text for base/turret — skip destructible items (type 1, 5, 6)
+		if npc.Type != 1 && npc.Type != 5 && npc.Type != 6 {
 			result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
 				ObjID:    npc.ID,
 				Delta:    -npcDmg,
@@ -562,29 +589,14 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				result.Scores = bs.Scores
 				result.ElapsedMS = int32(now - bs.StartTime)
 			}
+			}
 		}
 	}
 
 	// 3. Apply lifesteal heal to attacker
 	if hasAttacker && attacker.Alive && totalLifesteal >= 1 {
 		heal := int32(math.Round(totalLifesteal))
-		hpBefore := attacker.HP
-		attacker.HP += heal
-		if attacker.HP > attacker.MaxHP {
-			attacker.HP = attacker.MaxHP
-		}
-		actualHeal := attacker.HP - hpBefore
-		if actualHeal > 0 {
-			result.HpChanges = append(result.HpChanges, HpChangeEvent{
-				ObjID: ownerID,
-				HP:    attacker.HP,
-			})
-			result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
-				ObjID:    ownerID,
-				Delta:    actualHeal,
-				Crit:     false,
-				CasterID: ownerID,
-			})
+		if actualHeal := bs.ApplyHealLocked(ownerID, heal, ownerID, now, &result); actualHeal > 0 {
 			if attacker.TankID == 10000067 {
 				bf := BuffEvent{TargetID: ownerID, CasterID: ownerID, TemplateID: 342120, InstID: 342120, Stacks: 1, DurationMS: 700}
 				bs.applyBuffLocked(bf, ownerID, now)
@@ -601,46 +613,16 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			healPerHit := int32(math.Round(float64(missingHP) * ev.HealMissingPct))
 			totalHeal := healPerHit * int32(len(hitPlayers))
 			if totalHeal > 0 {
-				hpBefore := attacker.HP
-				attacker.HP += totalHeal
-				if attacker.HP > attacker.MaxHP {
-					attacker.HP = attacker.MaxHP
-				}
-				actualHeal := attacker.HP - hpBefore
-				if actualHeal > 0 {
-					result.HpChanges = append(result.HpChanges, HpChangeEvent{
-						ObjID: ownerID,
-						HP:    attacker.HP,
-					})
-					result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
-						ObjID:    ownerID,
-						Delta:    actualHeal,
-						Crit:     false,
-						CasterID: ownerID,
-					})
-				}
+				bs.ApplyHealLocked(ownerID, totalHeal, ownerID, now, &result)
 			}
 		}
 	}
 
 	// 5. Apply HealPowerMult: heal caster by power * HealPowerMult per enemy that lost HP
 	if ev.HealPowerMult > 0 && hasAttacker && attacker.Alive && hpLossHits > 0 {
-		woundMult := 1.0
-		for _, r := range WoundReductionsLocked(attacker, now) {
-			woundMult *= (1.0 - r)
-		}
-		healPerHit := power * ev.HealPowerMult * woundMult
-		totalHeal := int32(math.Round(healPerHit * float64(hpLossHits)))
+		totalHeal := int32(math.Round(power * ev.HealPowerMult * float64(hpLossHits)))
 		if totalHeal > 0 {
-			hpBefore := attacker.HP
-			attacker.HP += totalHeal
-			if attacker.HP > attacker.MaxHP {
-				attacker.HP = attacker.MaxHP
-			}
-			if actualHeal := attacker.HP - hpBefore; actualHeal > 0 {
-				result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: ownerID, HP: attacker.HP})
-				result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: ownerID, Delta: actualHeal, CasterID: ownerID})
-			}
+			bs.ApplyHealLocked(ownerID, totalHeal, ownerID, now, &result)
 		}
 	}
 
@@ -658,21 +640,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				continue
 			}
 			if ev.AllyHealMult > 0 {
-				woundMult := 1.0
-				for _, r := range WoundReductionsLocked(state, now) {
-					woundMult *= (1.0 - r)
-				}
-				heal := int32(math.Round(power * ev.AllyHealMult * woundMult))
+				heal := int32(math.Round(power * ev.AllyHealMult))
 				if heal > 0 {
-					hpBefore := state.HP
-					state.HP += heal
-					if state.HP > state.MaxHP {
-						state.HP = state.MaxHP
-					}
-					if actualHeal := state.HP - hpBefore; actualHeal > 0 {
-						result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: memberID, HP: state.HP})
-						result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: memberID, Delta: actualHeal, CasterID: ownerID})
-					}
+					bs.ApplyHealLocked(memberID, heal, ownerID, now, &result)
 				}
 			}
 			for _, bid := range ev.AllyBuffs {

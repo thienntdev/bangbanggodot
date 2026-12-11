@@ -47,6 +47,7 @@ type MikasaBehavior struct {
 	spaceCharges      int
 	spaceNextChargeMS int64
 	flyUntilMS        int64
+	hookUntilMS       int64
 	readyUntilMS      int64
 	rReloadActive     bool
 	rReloadGen        uint64
@@ -62,6 +63,7 @@ func (m *MikasaBehavior) OnSpawn(ctx *ActorContext) {
 	m.spaceCharges = 3
 	m.spaceNextChargeMS = 0
 	m.flyUntilMS = 0
+	m.hookUntilMS = 0
 	m.readyUntilMS = 0
 	m.rReloadActive = false
 	m.rReloadGen = 0
@@ -119,6 +121,9 @@ func (m *MikasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	if m.readyUntilMS > now {
 		return ActionResult{}
 	}
+	if m.hookUntilMS > now && slotNo != 3 && slotNo != 10 {
+		return ActionResult{}
+	}
 
 	switch slotNo {
 	case 0:
@@ -147,6 +152,32 @@ func (m *MikasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			m.eNextChargeMS = now + 4000
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 720, false)
+		hitWall, frac := SegmentHitsWall(ctx.Walls, float64(ctx.PosX), float64(ctx.PosY), float64(tx), float64(ty))
+		hookLifeMS := int64(400)
+		var latchX, latchY, dashX, dashY int16
+		var dist float64
+		var hookDelay int
+		var dashDur uint32
+		hookRootDur := uint32(400)
+		if hitWall && frac <= 1.0 {
+			latchX = ctx.PosX + int16(math.Round(float64(tx-ctx.PosX)*frac))
+			latchY = ctx.PosY + int16(math.Round(float64(ty-ctx.PosY)*frac))
+			dashX, dashY = ClipTankMotion(ctx.Walls, ctx.PosX, ctx.PosY, latchX, latchY, ctx.Bounds)
+			hookDelay = int(math.Round(frac * 400.0))
+			if hookDelay < 20 {
+				hookDelay = 20
+			}
+			dist = math.Hypot(float64(dashX-ctx.PosX), float64(dashY-ctx.PosY))
+			dashDur = uint32(math.Round(dist * 1000.0 / 720.0))
+			if dashDur < 50 {
+				dashDur = 50
+			}
+			hookLifeMS = int64(hookDelay) + int64(dashDur)
+			hookRootDur = uint32(hookDelay)
+			m.hookUntilMS = now + int64(hookDelay)
+		} else {
+			m.hookUntilMS = now + 400
+		}
 		res := ActionResult{
 			Cooldowns: []CooldownEvent{{
 				SlotNo:       slotNo,
@@ -156,6 +187,13 @@ func (m *MikasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				Count:        int8(m.eCharges),
 				NextChargeMS: uint64(m.eNextChargeMS),
 			}},
+			Buffs: []BuffEvent{{
+				TargetID:   ctx.ActorID,
+				TemplateID: mkBuffHookRoot,
+				InstID:     mkBuffHookRoot,
+				Stacks:     1,
+				DurationMS: hookRootDur,
+			}},
 			Fires: []FireEvent{{
 				Template:     mkBulletHook,
 				StartX:       ctx.PosX,
@@ -163,27 +201,16 @@ func (m *MikasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				DestX:        tx,
 				DestY:        ty,
 				Speed:        1800,
+				LifeMS:       hookLifeMS,
 				DamageMult:   0,
 				School:       "physical",
 				IgnoreActors: true,
+				ThroughWalls: hitWall && frac <= 1.0,
 			}},
 		}
 
-		if hitWall, frac := SegmentHitsWall(ctx.Walls, float64(ctx.PosX), float64(ctx.PosY), float64(tx), float64(ty)); hitWall && frac <= 1.0 {
-			latchX := ctx.PosX + int16(math.Round(float64(tx-ctx.PosX)*frac))
-			latchY := ctx.PosY + int16(math.Round(float64(ty-ctx.PosY)*frac))
-			dashX, dashY := ClipTankMotion(ctx.Walls, ctx.PosX, ctx.PosY, latchX, latchY, ctx.Bounds)
-			hookDelay := int(math.Round(frac * 400.0))
-			if hookDelay < 20 {
-				hookDelay = 20
-			}
-			dist := math.Hypot(float64(dashX-ctx.PosX), float64(dashY-ctx.PosY))
-			dashDur := uint32(math.Round(dist * 1000.0 / 720.0))
-			if dashDur < 50 {
-				dashDur = 50
-			}
+		if hitWall && frac <= 1.0 {
 			ep := m.epoch
-			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: mkBuffHookRoot, InstID: mkBuffHookRoot, Stacks: 1, DurationMS: uint32(hookDelay)})
 			res.Delayed = append(res.Delayed, DelayedAction{
 				DelayMS: hookDelay,
 				Run: func() ActionResult {
@@ -192,6 +219,7 @@ func (m *MikasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					if m.epoch != ep {
 						return ActionResult{}
 					}
+					m.hookUntilMS = 0
 					m.flyUntilMS = time.Now().UnixMilli() + 1000
 					return ActionResult{
 						Moves: []MoveEvent{{
@@ -270,9 +298,9 @@ func (m *MikasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				ForceCrit:        flying,
 				Lifesteal:        0.50,
 				StructureDmgMult: 0.75, // In-game text: "Sát thương gây lên công trình giảm 25%."
-				MarkBuff:         mkBuffSpMark,
-				MarkBonusMult:    1.25,
-				OnHitBuffs:       []uint32{mkBuffSpMark},
+				MarkBuff:          mkBuffSpMark,
+				MarkBonusPerStack: 0.25,
+				OnHitBuffs:        []uint32{mkBuffSpMark},
 			}},
 		}
 
@@ -284,12 +312,19 @@ func (m *MikasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 		rawX, rawY := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, true)
 		dashX, dashY := ClipTankMotion(ctx.Walls, ctx.PosX, ctx.PosY, rawX, rawY, ctx.Bounds)
+		m.epoch++
+		m.hookUntilMS = 0
+		m.flyUntilMS = 0
 		m.readyUntilMS = now + 150
 		m.rSlotNo = slotNo
 		ep := m.epoch
 
 		return ActionResult{
 			CleanseCC: true,
+			Buffs: []BuffEvent{
+				{Remove: true, TargetID: ctx.ActorID, InstID: mkBuffHookRoot},
+				{Remove: true, TargetID: ctx.ActorID, InstID: mkBuffFlyCol},
+			},
 			Skills: []SkillEvent{{
 				Template: mkSkillR,
 				TargetID: ctx.ActorID,
@@ -315,6 +350,15 @@ func (m *MikasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					return ActionResult{
 						CleanseCC: true,
 						MPGain:    75,
+						Skills: []SkillEvent{{
+							Template: mkSkillR,
+							TargetID: actorID,
+							StartX:   ctx.PosX,
+							StartY:   ctx.PosY,
+							DestX:    dashX,
+							DestY:    dashY,
+							Ready:    0,
+						}},
 						Moves: []MoveEvent{{
 							TargetID: 0,
 							DestX:    dashX,
@@ -364,6 +408,7 @@ func (m *MikasaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 		wasReady := m.readyUntilMS > now
 		m.epoch++
 		m.readyUntilMS = 0
+		m.hookUntilMS = 0
 		m.flyUntilMS = 0
 		res := m.endReloadLocked(ctx.ActorID)
 		if wasReady {

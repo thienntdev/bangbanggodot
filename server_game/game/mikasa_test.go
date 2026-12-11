@@ -92,7 +92,67 @@ func TestMikasaInverseArmorPassive(t *testing.T) {
 	highArmor := CalculateDamage(DamageParams{
 		Raw: 200, School: "physical", TargetArmor: 300, InverseArmor: true,
 	})
-	if lowArmor != 200 || highArmor != 320 {
-		t.Fatalf("expected InverseArmor (300 armor -> 1+300/(200+300)=1.6x = 320, 0 armor -> 200), got low=%.1f high=%.1f", lowArmor, highArmor)
+	if lowArmor != 200 || highArmor != 300 {
+		t.Fatalf("expected InverseArmor (300 armor -> 1+300/(300+300)=1.5x = 300, 0 armor -> 200), got low=%.1f high=%.1f", lowArmor, highArmor)
+	}
+}
+
+func TestMikasaHookBlockAndSpaceStackScaling(t *testing.T) {
+	mk := NewTankBehavior(10000078)
+	ctx := &ActorContext{
+		ActorID: 101,
+		PosX:    200,
+		PosY:    200,
+		Bounds:  ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000},
+		Walls: []WallRect{
+			{Left: 450, Top: 100, Right: 500, Bottom: 300},
+		},
+	}
+	mk.OnSpawn(ctx)
+
+	// Cast E toward wall -> hookUntilMS blocks Space (slot 2), but R (slot 10) cancels hook
+	eRes := mk.OnUseSkill(ctx, 1, 0, 600, 200)
+	if len(eRes.Fires) != 1 || !eRes.Fires[0].ThroughWalls || eRes.Fires[0].LifeMS <= 0 {
+		t.Fatalf("expected E hook fire with ThroughWalls & LifeMS, got %+v", eRes.Fires)
+	}
+	spBlocked := mk.OnUseSkill(ctx, 2, 0, 200, 200)
+	if len(spBlocked.AreaHits) != 0 {
+		t.Fatalf("expected Space to be blocked while hook is flying, got %+v", spBlocked)
+	}
+	rCancel := mk.OnUseSkill(ctx, 10, 0, 100, 200)
+	if !rCancel.CleanseCC || len(rCancel.Buffs) < 2 || len(rCancel.Skills) != 1 || rCancel.Skills[0].Ready != 1 {
+		t.Fatalf("expected R to cancel active hook and start windup (Ready=1), got %+v", rCancel)
+	}
+	rExec := rCancel.Delayed[0].Run()
+	if len(rExec.Skills) != 1 || rExec.Skills[0].Ready != 0 {
+		t.Fatalf("expected R exec to emit Ready=0, got %+v", rExec.Skills)
+	}
+
+	// Verify 3-stack Space mark scaling (1.25x / 1.50x / 1.75x) via BattleState
+	bs := NewBattleState(60000)
+	bs.AddMember(101, 2850, 1, 10000078, 200, 200)
+	bs.AddMember(201, 5000, 2, 10000001, 250, 200)
+	bs.States[201].ActiveBuffs = map[uint32]ActiveBuff{
+		352302: {TemplateID: 352302, InstID: 352302, Stacks: 3, ExpiresAt: 999999},
+	}
+	pos := map[uint32]*MemberPos{101: {X: 200, Y: 200}, 201: {X: 250, Y: 200}}
+	res, _ := bs.ApplyAreaHit(101, 1, AreaHitEvent{
+		Shape: "circle", Template: 352301, StartX: 200, StartY: 200, DestX: 200, DestY: 200,
+		Radius: 144, School: "physical", DamageMult: 1.0, MarkBuff: 352302, MarkBonusPerStack: 0.25,
+	}, pos, 1000)
+	if len(res.HpChanges) != 1 {
+		t.Fatalf("expected HpChanges for 3-stack Space mark hit")
+	}
+	// Compare with 0-stack hit
+	bs.States[201].HP = 5000
+	delete(bs.States[201].ActiveBuffs, 352302)
+	res0, _ := bs.ApplyAreaHit(101, 1, AreaHitEvent{
+		Shape: "circle", Template: 352301, StartX: 200, StartY: 200, DestX: 200, DestY: 200,
+		Radius: 144, School: "physical", DamageMult: 1.0, MarkBuff: 352302, MarkBonusPerStack: 0.25,
+	}, pos, 1000)
+	dmg3 := 5000 - res.HpChanges[0].HP
+	dmg0 := 5000 - res0.HpChanges[0].HP
+	if dmg3 < int32(float64(dmg0)*1.70) {
+		t.Fatalf("expected 3-stack Space mark to deal ~1.75x dmg (dmg0=%d, dmg3=%d)", dmg0, dmg3)
 	}
 }

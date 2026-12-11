@@ -50,6 +50,7 @@ const (
 	AttrLifesteal          int32 = 28
 	AttrCritDamage         int32 = 31
 	AttrPhysArmorIgnorePct int32 = 33
+	AttrArmorPenPct        int32 = 34
 	AttrBasicDmgTaken      int32 = 35
 )
 
@@ -212,7 +213,7 @@ func isCCImmuneLocked(s *MemberState, nowMS int64) bool {
 		return true
 	}
 	for _, b := range s.ActiveBuffs {
-		if (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) && (b.EffectType == BuffEffectUnstoppable || b.EffectType == 21) {
+		if (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) && (b.EffectType == BuffEffectUnstoppable || b.EffectType == 21 || b.TemplateID == 352601) {
 			return true
 		}
 	}
@@ -227,6 +228,25 @@ func (bs *BattleState) IsCCImmune(charID uint32, nowMS int64) bool {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	return isCCImmuneLocked(bs.States[charID], nowMS)
+}
+
+// HasActiveEffect returns true if charID currently has an active buff with the given EffectType.
+func (bs *BattleState) HasActiveEffect(charID uint32, effectType int32, nowMS int64) bool {
+	if bs == nil {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s := bs.States[charID]
+	if s == nil {
+		return false
+	}
+	for _, b := range s.ActiveBuffs {
+		if b.EffectType == effectType && (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) {
+			return true
+		}
+	}
+	return false
 }
 
 // ShouldBlockDisplacement returns true when an enemy forced MoveEvent against targetID must be blocked by CC/damage immunity.

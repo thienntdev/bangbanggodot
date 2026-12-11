@@ -6,9 +6,8 @@ import "math"
 
 const (
 	// ArmorConstant K: determines how effective armor is.
-	// K=200: 200 armor => 50% damage reduction.
-	// Community formula uses 200; Python reference uses 300.
-	ArmorConstant float64 = 200
+	// Python reference uses K=300 (300 armor => 50% damage reduction).
+	ArmorConstant float64 = 300
 
 	// DefaultCritMultiplier is the damage multiplier when a critical hit lands.
 	DefaultCritMultiplier float64 = 2.0
@@ -43,40 +42,39 @@ func StatValue(base, bonusPct, bonusFlat float64) float64 {
 
 // ----- Effective Armor -----
 
-// EffectiveArmor calculates armor after buffs, reductions, and penetration.
-//
-// Formula (community):
-//   [Defense] = (DEF_base * (1 + Σ DEF_%) + Σ DEF_flat) * (1 - DEF_Reduction%)
-//   [Pierce]  = Pierce (already computed via StatValue by caller)
-//   effective = [Defense] - [Pierce], floored at 0
-//
-// Parameters:
-//   - armor:        target's base armor for this school
-//   - defBonusPct:  target's DEF % buff (from attr_bonus, skills)
-//   - defBonusFlat: target's DEF flat buff (runtime additions)
-//   - reductionPct: debuff % that reduces target's armor (0.0-1.0)
-//   - pierce:       attacker's total pierce stat (already computed with StatValue)
+// EffectiveArmor calculates armor after buffs, reductions, and flat penetration.
 func EffectiveArmor(armor, defBonusPct, defBonusFlat, reductionPct, pierce float64) float64 {
-	// Step 1: compute [Defense] = (base * (1 + DEF_%) + DEF_flat) * (1 - reduction%)
+	return EffectiveArmorEx(armor, defBonusPct, defBonusFlat, reductionPct, 0, pierce)
+}
+
+// EffectiveArmorEx calculates armor after buffs, reductions, percentage penetration, and flat penetration.
+// Matches Python combat_math.effective_armor:
+//   a = armor * (1 - reductionPct)
+//   if a < 0: return a (penetration cannot strengthen an existing negative debuff)
+//   return max(0, a * (1 - penetrationPct) - pierce)
+func EffectiveArmorEx(armor, defBonusPct, defBonusFlat, reductionPct, penetrationPct, pierce float64) float64 {
 	def := StatValue(armor, defBonusPct, defBonusFlat) * (1 - reductionPct)
-
-	// Step 2: subtract pierce
-	ea := def - pierce
-
-	// Step 3: floor at 0 (no negative armor)
+	if def < 0 {
+		return def
+	}
+	if penetrationPct < 0 {
+		penetrationPct = 0
+	}
+	if penetrationPct > 1 {
+		penetrationPct = 1
+	}
+	ea := def*(1-penetrationPct) - pierce
 	if ea < 0 {
 		ea = 0
 	}
 	return ea
 }
 
-// ArmorMultiplier returns the damage multiplier from armor.
-// Formula: K / (K + effectiveArmor)
-// When effectiveArmor = 0: returns 1.0 (full damage)
-// When effectiveArmor = K: returns 0.5 (half damage)
+// ArmorMultiplier returns the damage multiplier from armor (matches Python combat_math.armor_multiplier).
+// Formula: K / (K + a) if a >= 0 else 2 - K / (K - a).
 func ArmorMultiplier(effectiveArmor float64) float64 {
-	if effectiveArmor <= 0 {
-		return 1.0
+	if effectiveArmor < 0 {
+		return 2.0 - ArmorConstant/(ArmorConstant-effectiveArmor)
 	}
 	return ArmorConstant / (ArmorConstant + effectiveArmor)
 }
@@ -95,7 +93,8 @@ type DamageParams struct {
 	School string
 
 	// Attacker's pierce stat (already computed with StatValue if needed)
-	Pierce float64
+	Pierce         float64
+	PenetrationPct float64 // Attacker's % armor penetration (attr 34, 0.0-1.0)
 
 	// Target's armor
 	TargetArmor    float64 // Target's base armor for this school
@@ -156,7 +155,7 @@ func CalculateDamage(p DamageParams) float64 {
 			armorFactor = 1.0 + a/(ArmorConstant+a)
 		}
 	} else {
-		ea := EffectiveArmor(p.TargetArmor, p.DefBonusPct, p.DefBonusFlat, p.ArmorReduction, p.Pierce)
+		ea := EffectiveArmorEx(p.TargetArmor, p.DefBonusPct, p.DefBonusFlat, p.ArmorReduction, p.PenetrationPct, p.Pierce)
 		armorFactor = ArmorMultiplier(ea)
 	}
 
