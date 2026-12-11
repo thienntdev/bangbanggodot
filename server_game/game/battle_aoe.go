@@ -490,6 +490,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if !npc.Alive || (npc.Camp != 0 && npc.Camp == ownerCamp) {
 			continue
 		}
+		if ev.ExcludeTargetID != 0 && npcID == ev.ExcludeTargetID {
+			continue
+		}
 		if !ev.Basic && !bs.Mode.IsPve && bs.Mode.PveState == nil && (npc.Type == 1 || npc.Type == 5 || npc.Type == 6) {
 			continue
 		}

@@ -46,12 +46,18 @@ func TestIchigoDispatch_EChargesMarkSlashAndBankai(t *testing.T) {
 		t.Fatalf("expected Ichigo E to execute")
 	}
 
-	// Trigger stepPending via OnTick after 60ms -> deals 1.25x, marks 201 with 339210, grants 339204/339205/339206
+	// Trigger stepPending via OnTick after 60ms -> fires 339201 without teleporting yet; then +500ms arrival -> deals 1.25x, marks 201 with 339210, grants 339204/339205/339206
 	time.Sleep(60 * time.Millisecond)
-	stepRes := beh.OnTick(&game.ActorContext{ActorID: 101, TankID: 10000064, Camp: 1, PosX: 700, PosY: 500}, time.Now().UnixMilli())
+	tLaunch := time.Now().UnixMilli()
+	launchRes := beh.OnTick(&game.ActorContext{ActorID: 101, TankID: 10000064, Camp: 1, PosX: 500, PosY: 500}, tLaunch)
+	c.dispatchActionResult(room, 101, 10000064, 1, launchRes)
+	if len(launchRes.Moves) != 0 {
+		t.Fatalf("expected no immediate teleport while 339201 is flying, got %+v", launchRes.Moves)
+	}
+	stepRes := beh.OnTick(&game.ActorContext{ActorID: 101, TankID: 10000064, Camp: 1, PosX: 500, PosY: 500}, tLaunch+500)
 	c.dispatchActionResult(room, 101, 10000064, 1, stepRes)
 	if _, hasMark := bs.States[201].ActiveBuffs[339210]; !hasMark {
-		t.Fatalf("expected Death Mark 339210 on enemy 201 after E step")
+		t.Fatalf("expected Death Mark 339210 on enemy 201 after E arrival")
 	}
 	if _, hasSpd := bs.States[101].ActiveBuffs[339205]; !hasSpd {
 		t.Fatalf("expected E speed buff 339205 on Ichigo")

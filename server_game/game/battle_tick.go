@@ -2277,6 +2277,15 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 							})
 						}
 					}
+				} else if bullet.Template == 339106 || bullet.Template == 349100 || bullet.Template == 349121 || bullet.Template == 352100 {
+					result.BulletHits = append(result.BulletHits, BulletHitEvent{
+						AttackerID:    bullet.OwnerID,
+						TargetID:      npc.ID,
+						Template:      bullet.Template,
+						TargetX:       npc.X,
+						TargetY:       npc.Y,
+						NonTankTarget: true,
+					})
 				}
 				if !bullet.Piercing {
 					result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{

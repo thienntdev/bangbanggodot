@@ -52,11 +52,13 @@ type IchigoBehavior struct {
 	spUpgraded       bool
 	nextStackAtMS    int64
 
-	stepPending    bool
-	stepAtMS       int64
-	stepTargetID   uint32
-	stepDestX      int16
-	stepDestY      int16
+	stepPending        bool
+	stepAtMS           int64
+	stepArrivalPending bool
+	stepArrivalAtMS    int64
+	stepTargetID       uint32
+	stepDestX          int16
+	stepDestY          int16
 	eMarkedUntilMS map[uint32]int64
 
 	formPending bool
@@ -89,6 +91,7 @@ func (ic *IchigoBehavior) OnSpawn(ctx *ActorContext) {
 	ic.spUpgraded = false
 	ic.nextStackAtMS = 0
 	ic.stepPending = false
+	ic.stepArrivalPending = false
 	ic.stepTargetID = 0
 	ic.eMarkedUntilMS = make(map[uint32]int64)
 	ic.formPending = false
@@ -144,6 +147,7 @@ func (ic *IchigoBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	ic.rUpgraded = false
 	ic.spUpgraded = false
 	ic.stepPending = false
+	ic.stepArrivalPending = false
 	ic.stepTargetID = 0
 	ic.eMarkedUntilMS = make(map[uint32]int64)
 	ic.formPending = false
@@ -270,7 +274,7 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			skill = icBankaiBasic
 			speed = 816
 		}
-		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 408, false)
+		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 408, true)
 		return ActionResult{
 			BypassMPCost: true,
 			Fires: []FireEvent{{
@@ -566,14 +570,42 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 
 	if ic.stepPending && nowMs >= ic.stepAtMS {
 		ic.stepPending = false
-		ic.empoweredUntilMS = nowMs + 3000
-		actorID := ctx.ActorID
-		stepDestX, stepDestY := ic.stepDestX, ic.stepDestY
 		stepAimX, stepAimY := ic.stepDestX, ic.stepDestY
 		if ic.stepTargetID != 0 {
 			for _, a := range ctx.Actors {
 				if a.ID == ic.stepTargetID && a.Alive {
 					stepAimX, stepAimY = a.X, a.Y
+					break
+				}
+			}
+		}
+		hookDist := math.Hypot(float64(stepAimX-ctx.PosX), float64(stepAimY-ctx.PosY))
+		hookSpeed := int16(math.Max(1, math.Round(hookDist*1000.0/500.0)))
+		res.Fires = append(res.Fires, FireEvent{
+			Template:     icSkillE,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        stepAimX,
+			DestY:        stepAimY,
+			Speed:        hookSpeed,
+			LifeMS:       500,
+			DamageMult:   0,
+			School:       "physical",
+			IgnoreActors: true,
+			ThroughWalls: true,
+		})
+		ic.stepArrivalPending = true
+		ic.stepArrivalAtMS = nowMs + 500
+	}
+
+	if ic.stepArrivalPending && nowMs >= ic.stepArrivalAtMS {
+		ic.stepArrivalPending = false
+		ic.empoweredUntilMS = nowMs + 3000
+		actorID := ctx.ActorID
+		stepDestX, stepDestY := ic.stepDestX, ic.stepDestY
+		if ic.stepTargetID != 0 {
+			for _, a := range ctx.Actors {
+				if a.ID == ic.stepTargetID && a.Alive {
 					stepDestX, stepDestY = ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, a.X, a.Y, ctx.Bounds)
 					break
 				}
@@ -591,21 +623,6 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			DestY:    stepDestY,
 			Speed:    0,
 			MoveType: 5,
-		})
-		hookDist := math.Hypot(float64(stepAimX-ctx.PosX), float64(stepAimY-ctx.PosY))
-		hookSpeed := int16(math.Max(1, math.Round(hookDist*1000.0/500.0)))
-		res.Fires = append(res.Fires, FireEvent{
-			Template:     icSkillE,
-			StartX:       ctx.PosX,
-			StartY:       ctx.PosY,
-			DestX:        stepAimX,
-			DestY:        stepAimY,
-			Speed:        hookSpeed,
-			LifeMS:       500,
-			DamageMult:   0,
-			School:       "physical",
-			IgnoreActors: true,
-			ThroughWalls: true,
 		})
 		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icSkillSlash})
 		res.Buffs = append(res.Buffs,

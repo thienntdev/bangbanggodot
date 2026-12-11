@@ -52,11 +52,15 @@ func TestIchigoRegistrationAndBankai(t *testing.T) {
 		t.Fatalf("unexpected basic Zangetsu fire: %+v", basic.Fires)
 	}
 
-	// E step -> +50ms damage 1.25x + empowers basic
+	// E step -> +50ms fires 339201 projectile without teleporting yet; +500ms arrival teleports + deals 1.25x + empowers basic
 	_ = b.OnUseSkill(ctx, 1, 213, 700, 500)
-	eTick := b.OnTick(ctx, now+60)
-	if len(eTick.AreaHits) != 1 || eTick.AreaHits[0].DamageMult != 1.25 {
-		t.Fatalf("expected 1.25x Shunpo hit at +50ms, got %+v", eTick.AreaHits)
+	eLaunch := b.OnTick(ctx, now+60)
+	if len(eLaunch.Fires) != 1 || eLaunch.Fires[0].Template != icSkillE || len(eLaunch.Moves) != 0 || len(eLaunch.AreaHits) != 0 {
+		t.Fatalf("expected E launch at +60ms to fire 339201 without teleporting yet, got fires=%+v moves=%+v hits=%+v", eLaunch.Fires, eLaunch.Moves, eLaunch.AreaHits)
+	}
+	eTick := b.OnTick(ctx, now+560)
+	if len(eTick.Moves) != 1 || eTick.Moves[0].MoveType != 5 || len(eTick.AreaHits) != 1 || eTick.AreaHits[0].DamageMult != 1.25 {
+		t.Fatalf("expected 1.25x Shunpo hit + MoveType 5 on arrival at +560ms, got moves=%+v hits=%+v", eTick.Moves, eTick.AreaHits)
 	}
 	slash := b.OnUseSkill(ctx, 0, 0, 800, 500)
 	if len(slash.AreaHits) != 2 || slash.AreaHits[0].Template != icSkillSlash || slash.AreaHits[1].DamageMult != 1.5 {
