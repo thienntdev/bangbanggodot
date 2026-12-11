@@ -32,7 +32,7 @@ Thư mục lưu trữ đặc tả chi tiết logic từ Python (`BangBang_Offlin
 | `10000039` | Thor | `ThorActions` | ✓ / ✓ | `ThorBehavior` (`thor.go`) | [python_logic](10000039_thor/python_logic.md) · [go_implementation](10000039_thor/go_implementation.md) | ✅ Đã chuyển |
 | `10000040` | Người Sói | `WolfActions` | ✓ / ✓ | `WolfBehavior` (`wolf.go`) | [python_logic](10000040_wolf/python_logic.md) · [go_implementation](10000040_wolf/go_implementation.md) | ✅ Đã chuyển |
 | `10000041` | Legolas | `LegolasActions` | ✓ / ✓ | `LegolasBehavior` (`legolas.go`) | [python_logic](10000041_legolas/python_logic.md) · [go_implementation](10000041_legolas/go_implementation.md) | ✅ Đã chuyển |
-| `10000042` | Songoku | `SongokuActions` | ✓ / ✓ | `SongokuBehavior` (`songoku.go`) | [python_logic](10000042_songoku/python_logic.md) · [go_implementation](10000042_songoku/go_implementation.md) | ✅ Đã chuyển |
+| `10000042` | Songoku | `SongokuActions` | ✓ / ✓ | `SongokuBehavior` (`songoku.go`) | [python_logic](10000042_songoku/python_logic.md) · [go_implementation](10000042_songoku/go_implementation.md) | ⏸️ **Tạm gác (lệch ~85%)** |
 | `10000043` | Thánh Gióng | `GiongActions` | ✓ / ✓ | `GiongBehavior` (`giong.go`) | [python_logic](10000043_giong/python_logic.md) · [go_implementation](10000043_giong/go_implementation.md) | ✅ Đã chuyển |
 | `10000044` | Naruto | `NarutoActions` | ✓ / ✓ | `NarutoBehavior` (`naruto.go`) | [python_logic](10000044_naruto/python_logic.md) · [go_implementation](10000044_naruto/go_implementation.md) | ✅ Đã chuyển |
 | `10000045` | Bọt Biển | `SpongeActions` | ✓ / ✓ | `SpongeBehavior` (`sponge.go`) | [python_logic](10000045_sponge/python_logic.md) · [go_implementation](10000045_sponge/go_implementation.md) | ✅ Đã chuyển |

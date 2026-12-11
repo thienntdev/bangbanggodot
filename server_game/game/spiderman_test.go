@@ -65,7 +65,7 @@ func TestSpiderManRChargesEnhancedBasicAndWebReset(t *testing.T) {
 		t.Fatalf("expected slot 0 reset to 303100, got %+v", eb.SlotSwaps)
 	}
 	ebFire := eb.Delayed[0].Run()
-	if len(ebFire.Fires) != 1 || ebFire.Fires[0].DamageMult != 1.5 || ebFire.Fires[0].Speed != 686 || ebFire.Fires[0].School != "energy" {
+	if len(ebFire.Fires) != 1 || ebFire.Fires[0].DamageMult != 1.05 || ebFire.Fires[0].Speed != 686 || ebFire.Fires[0].School != "energy" {
 		t.Fatalf("unexpected enhanced basic fire: %+v", ebFire.Fires)
 	}
 	// Target at (800,500) pulled toward (500,500) across web at (800,500) -> 2 moves + 303141 root, no 303121/303122
@@ -121,7 +121,7 @@ func TestSpiderManSpaceFieldAndRegen(t *testing.T) {
 	beh.lastMPRegenMS = tTick - 1000
 	beh.mu.Unlock()
 	tk := beh.OnTick(ctx, tTick)
-	if tk.MPGain != 25 || len(tk.AreaHits) != 1 || tk.AreaHits[0].DamageMult != 0.6 || !tk.AreaHits[0].SkipStructures || len(tk.CooldownPcts) != 2 {
+	if tk.MPGain != 15 || len(tk.AreaHits) != 1 || tk.AreaHits[0].DamageMult != 0.30 || !tk.AreaHits[0].SkipStructures || len(tk.CooldownPcts) != 2 {
 		t.Fatalf("unexpected Space field tick inside radius: %+v", tk)
 	}
 

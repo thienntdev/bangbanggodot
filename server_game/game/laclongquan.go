@@ -47,7 +47,7 @@ var llqFormBuffs = []uint32{387301, 387302, 387303, 387304}
 
 func init() {
 	RegisterTankBehavior(llqTankID, func() ActorBehavior {
-		return &LacLongQuanBehavior{}
+		return &LacLongQuanBehavior{shieldActive: true}
 	})
 }
 
@@ -61,8 +61,9 @@ type LacLongQuanBehavior struct {
 	shieldHP      int32
 	shieldReadyAt int64
 
-	e2UntilMS int64
-	eGapMS    int64
+	e2UntilMS    int64
+	eGapMS       int64
+	e1CDUntilMS  int64
 
 	formUntilMS int64
 	formUsed    bool
@@ -83,20 +84,60 @@ func (l *LacLongQuanBehavior) OnSpawn(ctx *ActorContext) {
 	l.shieldReadyAt = 0
 	l.e2UntilMS = 0
 	l.eGapMS = 0
+	l.e1CDUntilMS = 0
 	l.formUntilMS = 0
 	l.formUsed = false
 	l.formStacks = 0
 	l.stackEndMS = 0
 }
 
-func (l *LacLongQuanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
-	if damage <= 0 {
-		return ActionResult{}
+func (l *LacLongQuanBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Shields: []ShieldEvent{{TargetID: ctx.ActorID, MaxHPPct: 0.15}},
+		Buffs:   []BuffEvent{{TargetID: ctx.ActorID, TemplateID: llqBuffShield, InstID: llqBuffShield, Stacks: 1}},
 	}
+}
+
+func (l *LacLongQuanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	if ctx != nil && ctx.Killed {
+		wasE2 := l.e2UntilMS > now
+		remE1 := l.e1CDUntilMS - now
+		wasForm := l.formUntilMS > now
+		l.epoch++
+		l.shieldActive = false
+		l.e2UntilMS = 0
+		l.eGapMS = 0
+		l.formUntilMS = 0
+		l.formUsed = false
+		l.formStacks = 0
+		var res ActionResult
+		if wasE2 {
+			var cd uint32
+			if remE1 > 0 {
+				cd = uint32(remE1)
+			}
+			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: llqBuffE2Win})
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 1, SkillID: llqSkillE, CooldownMS: cd})
+		}
+		if wasForm {
+			for _, bid := range llqFormBuffs {
+				res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: bid})
+			}
+			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: llqBuffWaveEnh})
+			res.SlotSwaps = append(res.SlotSwaps,
+				SlotSwapEvent{SlotNo: 0, SkillID: llqBasicNormal, CooldownMS: 0},
+				SlotSwapEvent{SlotNo: 2, SkillID: llqSkillSpace, CooldownMS: 30000},
+			)
+		}
+		return res
+	}
+	if damage <= 0 {
+		return ActionResult{}
+	}
 	if !l.shieldActive || now < l.shieldReadyAt {
 		return ActionResult{}
 	}
@@ -155,6 +196,9 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 	now := time.Now().UnixMilli()
 	epoch := l.epoch
 	inForm := l.formUntilMS > now
+	if ctx.SlotOnCD && !(slotNo == 1 && now < l.e2UntilMS) && !(slotNo == 2 && inForm) {
+		return ActionResult{}
+	}
 
 	switch slotNo {
 	case 0:
@@ -162,15 +206,16 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 			return ActionResult{
 				Fires: []FireEvent{{
-					Template:   llqBasicWater,
-					StartX:     ctx.PosX,
-					StartY:     ctx.PosY,
-					DestX:      tx,
-					DestY:      ty,
-					Speed:      500,
-					DamageMult: 1.5,
-					School:     "physical",
-					Basic:      true,
+					Template:         llqBasicWater,
+					StartX:           ctx.PosX,
+					StartY:           ctx.PosY,
+					DestX:            tx,
+					DestY:            ty,
+					Speed:            500,
+					DamageMult:       1.5,
+					School:           "physical",
+					Basic:            true,
+					StructureDmgMult: 0.5,
 				}},
 			}
 		}
@@ -211,6 +256,7 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 		} else {
 			l.e2UntilMS = now + 2000
 			l.eGapMS = now + 500
+			l.e1CDUntilMS = now + 8000
 		}
 
 		startX, startY := ctx.PosX, ctx.PosY
@@ -223,8 +269,12 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 		var cooldowns []CooldownEvent
 		var swaps []SlotSwapEvent
 		if second {
-			buffs = append(buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: llqBuffE2Win})
-			swaps = append(swaps, SlotSwapEvent{SlotNo: 1, SkillID: llqSkillE, CooldownMS: 0})
+			var remCD uint32
+			if rem := l.e1CDUntilMS - now; rem > 0 {
+				remCD = uint32(rem)
+			}
+			buffs = append(buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: llqBuffE2Win})
+			swaps = append(swaps, SlotSwapEvent{SlotNo: 1, SkillID: llqSkillE, CooldownMS: remCD})
 		} else {
 			cooldowns = append(cooldowns, CooldownEvent{SlotNo: 1, SkillID: llqSkillE, CooldownMS: 8000})
 			buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: llqBuffE2Win, Stacks: 1, DurationMS: 2000})
@@ -258,10 +308,11 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 						StartY:     ly,
 						DestX:      lx,
 						DestY:      ly,
-						Radius:     168,
-						School:     "physical",
-						DamageMult: mult,
-						OnHitBuffs: onHits,
+						Radius:           168,
+						School:           "physical",
+						DamageMult:       mult,
+						StructureDmgMult: 0.5,
+						OnHitBuffs:       onHits,
 					}},
 				}
 			},
@@ -277,7 +328,7 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 					}
 					l.e2UntilMS = 0
 					return ActionResult{
-						SlotSwaps: []SlotSwapEvent{{SlotNo: 1, SkillID: llqSkillE, CooldownMS: 0}},
+						SlotSwaps: []SlotSwapEvent{{SlotNo: 1, SkillID: llqSkillE, PreserveCooldown: true}},
 					}
 				},
 			})
@@ -349,6 +400,10 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 					},
 				})
 			}
+			var spaceCD uint32 = 30000
+			if rem := l.formUntilMS - now; rem > 0 {
+				spaceCD = uint32(rem) + 30000
+			}
 			return ActionResult{
 				BypassCooldown: true,
 				Skills:         []SkillEvent{{Template: waveSkill, StartX: ctx.PosX, StartY: ctx.PosY, DestX: px, DestY: py}},
@@ -362,10 +417,10 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 					LifeMS:          1000,
 				}},
 				Buffs: []BuffEvent{
-					{Remove: true, TargetID: ctx.ActorID, TemplateID: 387304},
-					{Remove: true, TargetID: ctx.ActorID, TemplateID: llqBuffWaveEnh},
+					{Remove: true, TargetID: ctx.ActorID, InstID: 387304},
+					{Remove: true, TargetID: ctx.ActorID, InstID: llqBuffWaveEnh},
 				},
-				SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: llqSkillSpace, CooldownMS: 30000}},
+				SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: llqSkillSpace, CooldownMS: spaceCD}},
 				Delayed:   delayed,
 			}
 		}
@@ -393,22 +448,30 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 					if l.epoch != epoch || time.Now().UnixMilli() < l.formUntilMS {
 						return ActionResult{}
 					}
+					wasUsed := l.formUsed
 					l.formUsed = false
+					spSwap := SlotSwapEvent{SlotNo: 2, SkillID: llqSkillSpace, CooldownMS: 30000}
+					if wasUsed {
+						spSwap = SlotSwapEvent{SlotNo: 2, SkillID: llqSkillSpace, PreserveCooldown: true}
+					}
 					return ActionResult{
 						SlotSwaps: []SlotSwapEvent{
 							{SlotNo: 0, SkillID: llqBasicNormal, CooldownMS: 0},
-							{SlotNo: 2, SkillID: llqSkillSpace, CooldownMS: 30000},
+							spSwap,
 						},
 					}
 				},
 			}},
 		}
 
-	case 10:
+	case 3, 10:
 		px, py := Aimed(ctx.PosX, ctx.PosY, destX, destY, 192, false)
+		if _, nx, ny, ok := ctx.NearestEnemy(ctx.PosX, ctx.PosY, 192); ok {
+			px, py = nx, ny
+		}
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: llqSkillR, TargetID: targetID, StartX: ctx.PosX, StartY: ctx.PosY, DestX: px, DestY: py}},
-			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: llqSkillR, CooldownMS: 6000}},
+			Cooldowns: []CooldownEvent{{SlotNo: slotNo, SkillID: llqSkillR, CooldownMS: 6000}},
 			Objects: []ObjectEvent{{
 				Template:        llqSkillR,
 				PosX:            px,
@@ -419,16 +482,17 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 				LifeMS:          50,
 			}},
 			AreaHits: []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   llqSkillR,
-				StartX:     px,
-				StartY:     py,
-				DestX:      px,
-				DestY:      py,
-				Radius:     168,
-				School:     "physical",
-				DamageMult: 2.04,
-				OnHitBuffs: []uint32{llqBuffRSlow, llqBuffRAtkSpd},
+				Shape:            "circle",
+				Template:         llqSkillR,
+				StartX:           px,
+				StartY:           py,
+				DestX:            px,
+				DestY:            py,
+				Radius:           168,
+				School:           "physical",
+				DamageMult:       2.04,
+				StructureDmgMult: 0.5,
+				OnHitBuffs:       []uint32{llqBuffRSlow, llqBuffRAtkSpd},
 			}},
 			Shields: []ShieldEvent{{TargetID: ctx.ActorID, MaxHPPct: 0.15}},
 			Buffs:   []BuffEvent{{TargetID: ctx.ActorID, TemplateID: llqBuffRShield, Stacks: 1, DurationMS: 2000}},
@@ -479,16 +543,19 @@ func (l *LacLongQuanBehavior) OnBulletHit(ctx *ActorContext, template uint32, ta
 	return ActionResult{
 		HealSelfMissingPct: 0.05,
 		AreaHits: []AreaHitEvent{{
-			Shape:      "circle",
-			Template:   llqBasicWater,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      ctx.PosX,
-			DestY:      ctx.PosY,
-			Radius:     144,
-			School:     "physical",
-			DamageMult: 0,
-			OnHitBuffs: []uint32{llqBuffWaterSp, llqBuffWaterHit},
+			Shape:            "circle",
+			Template:         llqBasicWater,
+			StartX:           ctx.TargetX,
+			StartY:           ctx.TargetY,
+			DestX:            ctx.TargetX,
+			DestY:            ctx.TargetY,
+			Radius:           144,
+			School:           "physical",
+			DamageMult:       1.5,
+			Basic:            true,
+			StructureDmgMult: 0.5,
+			ExcludeTargetID:  targetID,
+			OnHitBuffs:       []uint32{llqBuffWaterSp, llqBuffWaterHit},
 		}},
 		Buffs:     buffs,
 		SlotSwaps: swaps,

@@ -16,11 +16,11 @@ func init() {
 //
 // Lu Bu is a melee warrior with:
 //   - Passive: every E/Space/R cast triggers _empower → 15% max HP shield (349112)
-//     + enhanced basic buff (349111/349113/349114) + slot swap to 349121
+//   - enhanced basic buff (349111/349113/349114) + slot swap to 349121
 //   - Basic (349100): melee projectile (336 range, physical); on hit splashes 96px AOE
 //     Enhanced (349121): 2x power, 480 range, 120px splash; on hit reduces all skill CDs by 1s
 //   - E (349201): dash to aimed(240px, blink-style) → 50ms landing circle AOE 168px 1.55x
-//     + stun(349205)+slow(349203); if landed → recast buff(349204) + swap slot to 349211
+//   - stun(349205)+slow(349203); if landed → recast buff(349204) + swap slot to 349211
 //     Recast (349211): instant 180° cone 168px 1.58x + heal 15% missing HP per target
 //     CD: first=8s, recast=free (bypasses CD)
 //   - Space (349301): blink to aimed(720px, blink-style) → untargetable+immune 1s
@@ -53,6 +53,14 @@ func (lb *LuBuBehavior) OnSpawn(ctx *ActorContext) {
 	lb.nextRegenAt = 0
 }
 
+func (lb *LuBuBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: 349101, InstID: 349101, Stacks: 1},
+		},
+	}
+}
+
 func (lb *LuBuBehavior) OnDead(ctx *ActorContext) {
 	lb.mu.Lock()
 	defer lb.mu.Unlock()
@@ -62,6 +70,48 @@ func (lb *LuBuBehavior) OnDead(ctx *ActorContext) {
 	lb.lockedUntil = 0
 	lb.eRecast = false
 	lb.eRecastUntil = 0
+}
+
+func (lb *LuBuBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if ctx == nil || !ctx.Killed {
+		return ActionResult{}
+	}
+	now := time.Now().UnixMilli()
+	lb.mu.Lock()
+	wasEmp := lb.empowered
+	wasRecast := lb.eRecast
+	remCD := lb.eCooldownUntil - now
+	wasLocked := now < lb.lockedUntil
+	lb.epoch++
+	lb.empowered = false
+	lb.empowerUntil = 0
+	lb.lockedUntil = 0
+	lb.eRecast = false
+	lb.eRecastUntil = 0
+	lb.mu.Unlock()
+
+	var res ActionResult
+	if wasEmp {
+		res.Buffs = append(res.Buffs,
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: 349111},
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: 349113},
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: 349114},
+		)
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: 349100})
+	}
+	if wasRecast {
+		var revertCD uint32
+		if remCD > 0 {
+			revertCD = uint32(remCD)
+		}
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: 349204})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 1, SkillID: 349201, CooldownMS: revertCD})
+	}
+	if wasLocked {
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: 349302})
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: 349301})
+	}
+	return res
 }
 
 // empower grants the passive empower state: shield (349112, 15% max HP)
@@ -121,11 +171,17 @@ func (lb *LuBuBehavior) consumeEmpowerLocked(actorID uint32) ([]BuffEvent, []Slo
 
 func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	now := time.Now().UnixMilli()
+	lb.mu.Lock()
 	if now < lb.lockedUntil {
+		lb.mu.Unlock()
 		return ActionResult{} // locked during E dash or Space blink
 	}
+	lb.mu.Unlock()
 	switch slotNo {
 	case 0:
+		if ctx.SlotOnCD {
+			return ActionResult{}
+		}
 		// Basic attack: 349100 (normal, power*1) or 349121 (enhanced, power*2)
 		// Python: self.shoot(349121 if enhanced else 349100, start, dest, now,
 		//         power*(2 if enhanced else 1), school='physical', basic=True)
@@ -148,17 +204,18 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			return ActionResult{
 				Fires: []FireEvent{
 					{
-						Template:       349121,
-						StartX:         startX,
-						StartY:         startY,
-						DestX:          enhDestX,
-						DestY:          enhDestY,
-						Speed:          640, // FlyRange 480 / LifeTime 750ms ≈ 640
-						DamageMult:     1.0, // Base 1.0x * CritMultiplier 1.5x = 1.5x total
-						School:         "physical",
-						Basic:          true,
-						ForceCrit:      true, // In-game text: "gây chí mạng 1,5 lần"
-						CritMultiplier: 1.5,
+						Template:         349121,
+						StartX:           startX,
+						StartY:           startY,
+						DestX:            enhDestX,
+						DestY:            enhDestY,
+						Speed:            640, // FlyRange 480 / LifeTime 750ms ≈ 640
+						DamageMult:       1.0, // Base 1.0x * CritMultiplier 1.5x = 1.5x total
+						School:           "physical",
+						Basic:            true,
+						ForceCrit:        true, // In-game text: "gây chí mạng 1,5 lần"
+						CritMultiplier:   1.5,
+						StructureDmgMult: 0.5, // In-game text: "Sát thương chí mạng gây lên công trình giảm 50%"
 					},
 				},
 				Buffs:     buffs,
@@ -205,17 +262,18 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				},
 				AreaHits: []AreaHitEvent{
 					{
-						Shape:          "cone",
-						Template:       349211,
-						StartX:         startX,
-						StartY:         startY,
-						DestX:          sweepX,
-						DestY:          sweepY,
-						Radius:         168,
-						AngleDeg:       180,
-						School:         "physical",
-						DamageMult:     GetEffectAddVal(349211, 1.58),
-						HealMissingPct: 0.15, // Python/in-game: heals 15% of missing HP per target hit
+						Shape:            "cone",
+						Template:         349211,
+						StartX:           startX,
+						StartY:           startY,
+						DestX:            sweepX,
+						DestY:            sweepY,
+						Radius:           168,
+						AngleDeg:         180,
+						School:           "physical",
+						DamageMult:       GetEffectAddVal(349211, 1.58),
+						StructureDmgMult: 0.25, // In-game text: "Sát thương gây lên công trình giảm 75%"
+						HealMissingPct:   0.15, // Python/in-game: heals 15% of missing HP per target hit
 					},
 				},
 				Buffs: append(empBuffs,
@@ -229,6 +287,10 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			}
 		}
 
+		if ctx.SlotOnCD {
+			lb.mu.Unlock()
+			return ActionResult{}
+		}
 		// E first cast (349201): stop for 50ms windup, then blink_destination + 168px AOE 1.55x
 		// Python: aimed(start, dest, 240, fixed=False) -> _queue(now+50, 'lubu_arrive')
 		startX, startY := ctx.PosX, ctx.PosY
@@ -273,16 +335,17 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 						},
 						AreaHits: []AreaHitEvent{
 							{
-								Shape:      "circle",
-								Template:   349202,
-								StartX:     dashX,
-								StartY:     dashY,
-								DestX:      dashX,
-								DestY:      dashY,
-								Radius:     168,
-								School:     "physical",
-								DamageMult: GetEffectAddVal(349202, 1.55),
-								OnHitBuffs: []uint32{349205, 349203},
+								Shape:            "circle",
+								Template:         349202,
+								StartX:           dashX,
+								StartY:           dashY,
+								DestX:            dashX,
+								DestY:            dashY,
+								Radius:           168,
+								School:           "physical",
+								DamageMult:       GetEffectAddVal(349202, 1.55),
+								StructureDmgMult: 0.25, // In-game text: "Sát thương gây lên công trình giảm 75%"
+								OnHitBuffs:       []uint32{349205, 349203},
 								OnAreaHit: func(hitCount int) ActionResult {
 									if hitCount <= 0 {
 										return ActionResult{} // Python: only grant 349204 if landed
@@ -340,6 +403,9 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		}
 
 	case 2:
+		if ctx.SlotOnCD {
+			return ActionResult{}
+		}
 		// Space (349301): blink to aimed(720px, blink-style) → untargetable + immune 1s
 		// Python: aimed(start,dest,720) → fixed=False → blink to min(dist, 720)
 		//         untargetable=True, damage_immune=True, cc_immune during slot==2
@@ -415,6 +481,9 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		}
 
 	case 3, 10:
+		if ctx.SlotOnCD {
+			return ActionResult{}
+		}
 		// R (349401): piercing projectile 480 range, 1.84x physical, through_walls
 		// Python: self.shoot(349401, start, dest, now, power*D('1.84'),
 		//         school='physical', through_walls=True)
@@ -436,24 +505,25 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		return ActionResult{
 			Fires: []FireEvent{
 				{
-					Template:     349401,
-					StartX:       startX,
-					StartY:       startY,
-					DestX:        shotDestX,
-					DestY:        shotDestY,
-					Speed:        685, // FlyRange 480 / LifeTime 700ms ≈ 685
-					DamageMult:   rMult,
-					School:       "physical",
-					Basic:        false, // In-game text: "Tính chất: Kỹ năng"
-					Piercing:     true,  // R pierces through all targets
-					ThroughWalls: true,  // Python: through_walls=True
+					Template:         349401,
+					StartX:           startX,
+					StartY:           startY,
+					DestX:            shotDestX,
+					DestY:            shotDestY,
+					Speed:            685, // FlyRange 480 / LifeTime 700ms ≈ 685
+					DamageMult:       rMult,
+					School:           "physical",
+					Basic:            false, // In-game text: "Tính chất: Kỹ năng"
+					Piercing:         true,  // R pierces through all targets
+					ThroughWalls:     true,  // Python: through_walls=True
+					StructureDmgMult: 0.25,  // In-game text: "Sát thương gây lên công trình giảm 75%"
 				},
 			},
 			Buffs:     empBuffs,
 			SlotSwaps: empSwaps,
 			Shields:   empShields,
 			Cooldowns: []CooldownEvent{
-				{SlotNo: 10, SkillID: 349401, CooldownMS: cd},
+				{SlotNo: slotNo, SkillID: 349401, CooldownMS: cd},
 			},
 			Delayed: empDelayed,
 		}
@@ -465,7 +535,8 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 
 // OnBulletHit handles per-hit effects for Lu Bu projectiles.
 // Python: _flight() for 349100/349121 → splash AOE + CD reduction;
-//         _r_hit() for 349401 → slow debuff + MP gain.
+//
+//	_r_hit() for 349401 → slow debuff + MP gain.
 func (lb *LuBuBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
 	var res ActionResult
 	switch template {
@@ -505,28 +576,33 @@ func (lb *LuBuBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 			{Template: 349121, StartX: ctx.TargetX, StartY: ctx.TargetY, DestX: ctx.TargetX, DestY: ctx.TargetY},
 		}
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:           "circle",
-			Template:        349121,
-			StartX:          ctx.TargetX,
-			StartY:          ctx.TargetY,
-			DestX:           ctx.TargetX,
-			DestY:           ctx.TargetY,
-			Radius:          120,
-			School:          "physical",
-			DamageMult:      1.5,
-			Basic:           true,
-			ExcludeTargetID: targetID,
+			Shape:            "circle",
+			Template:         349121,
+			StartX:           ctx.TargetX,
+			StartY:           ctx.TargetY,
+			DestX:            ctx.TargetX,
+			DestY:            ctx.TargetY,
+			Radius:           120,
+			School:           "physical",
+			DamageMult:       1.0,
+			Basic:            true,
+			ForceCrit:        true,
+			CritMultiplier:   1.5,
+			StructureDmgMult: 0.5, // In-game text: "Sát thương chí mạng gây lên công trình giảm 50%"
+			ExcludeTargetID:  targetID,
 		})
 		res.MPGain = 10
-		lb.mu.Lock()
-		if lb.eCooldownUntil > 0 {
-			lb.eCooldownUntil -= 1000
-		}
-		lb.mu.Unlock()
-		res.CooldownPcts = []CooldownPctEvent{
-			{SlotNo: 1, SkillID: 349201, ReduceMS: 1000},
-			{SlotNo: 2, SkillID: 349301, ReduceMS: 1000},
-			{SlotNo: 10, SkillID: 349401, ReduceMS: 1000},
+		if !ctx.ShieldBlocked {
+			lb.mu.Lock()
+			if lb.eCooldownUntil > 0 {
+				lb.eCooldownUntil -= 1000
+			}
+			lb.mu.Unlock()
+			res.CooldownPcts = []CooldownPctEvent{
+				{SlotNo: 1, SkillID: 349201, ReduceMS: 1000},
+				{SlotNo: 2, SkillID: 349301, ReduceMS: 1000},
+				{SlotNo: 10, SkillID: 349401, ReduceMS: 1000},
+			}
 		}
 	}
 	return res
@@ -535,6 +611,8 @@ func (lb *LuBuBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 // OnTick handles passive MP regeneration: +10 MP every 5 seconds.
 // In-game: "Mỗi 5 giây hồi 10 điểm năng lượng"
 func (lb *LuBuBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
 	if lb.nextRegenAt == 0 {
 		lb.nextRegenAt = nowMs + 5000
 	}

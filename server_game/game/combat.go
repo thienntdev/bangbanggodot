@@ -102,6 +102,7 @@ type DamageParams struct {
 	DefBonusPct    float64 // Target's DEF % buff (from skills/attr_bonus)
 	DefBonusFlat   float64 // Target's DEF flat buff (runtime)
 	ArmorReduction float64 // Debuff % reducing target's armor (0.0-1.0)
+	InverseArmor   bool    // Mikasa passive (352101): ignore target armor and amplify damage by 1 + armor/(K+armor)
 
 	// Multipliers
 	DMGBonus       float64 // Outgoing damage bonus (attacker side, 0.0 = no bonus)
@@ -147,8 +148,17 @@ func CalculateDamage(p DamageParams) float64 {
 		value *= cm
 	}
 
-	// Armor factor: K / (K + effective_armor)
-	ea := EffectiveArmor(p.TargetArmor, p.DefBonusPct, p.DefBonusFlat, p.ArmorReduction, p.Pierce)
+	// Armor factor: K / (K + effective_armor), or 1 + a / (K + a) for InverseArmor
+	armorFactor := 1.0
+	if p.InverseArmor {
+		a := EffectiveArmor(p.TargetArmor, p.DefBonusPct, p.DefBonusFlat, p.ArmorReduction, 0)
+		if a > 0 {
+			armorFactor = 1.0 + a/(ArmorConstant+a)
+		}
+	} else {
+		ea := EffectiveArmor(p.TargetArmor, p.DefBonusPct, p.DefBonusFlat, p.ArmorReduction, p.Pierce)
+		armorFactor = ArmorMultiplier(ea)
+	}
 
 	// [OutFactor] * [ArmorFactor] * [InFactor]  (same order as Python line 162)
 	outFactor := 1.0 + p.DMGBonus
@@ -159,7 +169,7 @@ func CalculateDamage(p DamageParams) float64 {
 	if inFactor < 0 {
 		inFactor = 0
 	}
-	value *= outFactor * ArmorMultiplier(ea) * inFactor
+	value *= outFactor * armorFactor * inFactor
 
 	// Reductions: multiplicative Π(1-r)  (Python line 163-164)
 	for _, r := range p.Reductions {

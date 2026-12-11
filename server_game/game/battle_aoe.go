@@ -52,7 +52,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		mult = 1.0
 	}
 	raw := power * mult
-	if hasAttacker && !ev.NoDamage && ev.TargetMissingPct == 0 {
+	if hasAttacker && !ev.NoDamage && ev.TargetMissingPct == 0 && ev.TargetCurrentPct == 0 {
 		raw = attacker.aoeBaseRaw(power, mult, ev.School, now)
 	}
 
@@ -136,6 +136,8 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				missing = 0
 			}
 			hitRaw = float64(missing) * ev.TargetMissingPct
+		} else if ev.TargetCurrentPct > 0 {
+			hitRaw = float64(state.HP) * ev.TargetCurrentPct
 		}
 		if ev.MarkBuff != 0 && ev.MarkBonusMult > 0 {
 			for _, b := range state.ActiveBuffs {
@@ -191,9 +193,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				DefBonusPct:    defBonusPct,
 				DefBonusFlat:   defBonusFlat,
 				ArmorReduction: armorReduction,
+				InverseArmor:   hasAttacker && attacker.TankID == 10000078 && ev.School == "physical",
 				IncomingBonus:  incomingBonus,
 				Reductions:     reductions,
 				Critical:       isCrit,
+				CritMultiplier: ev.CritMultiplier,
 			})
 			damage = int32(dmgF)
 			if damage < 1 {
@@ -456,7 +460,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 	npcCrit := ev.ForceCrit || (ev.Basic && ev.School != "true" && rand.Float64() < 0.15)
 	npcRaw := raw
 	if npcCrit {
-		npcRaw *= 2
+		cm := ev.CritMultiplier
+		if cm <= 0 {
+			cm = DefaultCritMultiplier
+		}
+		npcRaw *= cm
 	}
 	for npcID, npc := range bs.NPCs {
 		if !npc.Alive || (npc.Camp != 0 && npc.Camp == ownerCamp) {

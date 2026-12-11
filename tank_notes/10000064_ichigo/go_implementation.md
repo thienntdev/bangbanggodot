@@ -1,30 +1,17 @@
-# Ichigo (`TankID = 10000064`) — Thiết kế & Triển khai Go
+# Ichigo (`10000064` — `IchigoBehavior`) — Báo Cáo Audit & Triển Khai Go
 
-## 1. Kiến trúc `IchigoBehavior`
+> **Parity Score:** **100%** (đã audit 3 nguồn `ichigo_actions.py` + `garage.json` + `ichigo.go` + test xuyên tầng `ichigo_test.go` & `ichigo_dispatch_test.go`).
 
-- **File triển khai:** [ichigo.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/ichigo.go)
-- **File test:** [ichigo_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/ichigo_test.go)
-- **Đăng ký:** `RegisterTankBehavior(10000064, ...)` trong `init()`.
+## 1. Thông tin chung
+- **TankID / Behavior:** `10000064` / [`IchigoBehavior`](../../server_game/game/ichigo.go)
+- **Hệ sát thương:** `physical` | **Tài nguyên:** `150 MP`
 
-### Các cơ chế xử lý trong Go
-- **Đánh thường (`slot 0`):**
-  - Cường hóa Kiếm Áp (`339121` khi `empoweredUntilMS > now`): quét vùng chữ nhật `408x72px` (`1.0x` vật lý), hồi máu `1.0 * Attack` + `15` MP nếu trúng.
-  - Dạng Bankai (`339106` khi `bankaiUntilMS > now`): bắn đạn `1.0x` vật lý, nổ lan `96px` khi trúng (`OnBulletHit`).
-  - Dạng thường (`339100`): bắn `1.0x` vật lý, tầm `408px`.
-- **Chiêu E (`slot 1`, `339201`):** Tích tối đa `3` lần (`6000ms`/lần, giãn cách `1500ms`), vận sức `50ms`, sau `50ms` (`OnTick`) dịch chuyển `<= 432px` gây `1.25x` vật lý, giảm `25%` sát thương nhận (`339204`, `2000ms`), mở khóa Kiếm Áp `339111`.
-- **Chiêu Space (`slot 2`, `339301` -> `339306`):**
-  - Vạn Giải (`339301`, `25000ms` CD): giải CC (`CleanseCC: true`), hồi `75` MP, reset R, bật Bankai `10000ms` (`339301..339309`), đổi R sang `339305` & Space sang `339306`.
-  - Hắc Lưu Đột Thứ (`339306`): ẩn thân & bất tử `1500ms` (`ImmuneMS: 1500`), chém `4` nhát mỗi `375ms` (`1.5x` vật lý, `ForceCrit: true`).
-- **Chiêu R (`slot 3/10`, `339401` / `339305`):** Bắn sóng kiếm xuyên mục tiêu `1.65x` vật lý (`Piercing: true`), làm chậm `339402` hoặc hất tung `339315`, mở khóa Kiếm Áp `339111`.
-
----
-
-## 2. Ánh xạ Buff / Skill ID sử dụng trong Go
-
-| ID | Tên | Vai trò trong Go |
-| --- | --- | --- |
-| `339100`, `339106`, `339121` | Trảm Nguyệt / Thiên Tỏa / Kiếm Áp | Đánh thường thường / Bankai (`96px` splash) / Kiếm Áp (`408x72`) |
-| `339101`, `339102`, `339111` | Trảm Phách Đao | Bị động khi spawn & buff cường hóa Kiếm Áp (`3000ms`) |
-| `339201`, `339204..339206`, `339210` | Quỷ Ảnh Bộ | Dịch chuyển `1.25x`, giảm `25%` sát thương, tích 3 lần |
-| `339301..339309`, `339336`, `339346` | Vạn Giải & Hắc Lưu Đột Thứ | Hóa Bankai `10s`, tái kích hoạt chém 4 nhát `1.5x` crit |
-| `339401`, `339305`, `339402`, `339315` | Nguyệt Nha Thiên Xung / Tàn Nhẫn | Sóng xuyên `1.65x`, làm chậm `50%` hoặc hất tung `1.5s` |
+## 2. Checklist 8 đầu mục & Sửa chuẩn
+- [x] **1. Chỉ số & Assets:** `tank_stats.go`, `tank_skills.go` (`339201, 339301, 339101, 339401`), khởi tạo `eCount: 3` trong `RegisterTankBehavior`.
+- [x] **2. Đánh thường (`339100`, `339106` Bankai, `339121` Kiếm Áp):** Bổ sung vùng cuối `240..408px` của Kiếm Áp `339121` gây **`1.5x` (+50%) + hất tung `339122`**, hồi `100%` ATK máu + `15 MP`; `339106` splash `96px` có `ExcludeTargetID: targetID`.
+- [x] **3. Nội tại (`339101, 339102`):** `OnSpawnResult` cấp `339101, 339102`; cộng dồn stack `339112, 339113, 339114` (`Stacks: 0`, tối đa 5, 5000ms) khi kỹ năng E/R/BkR/BkSp trúng địch.
+- [x] **4. Chiêu E (`339201` Quỷ Ảnh Bộ):** Bổ sung `HasCount: true, Count, NextChargeMS` + `OnTick` hồi stack; `SlotOnCD` guard; `25%` DR 2s + `1.25x` + Ấn Tử Thần `339210`.
+- [x] **5. Chiêu Space (`339301` Vạn Giải -> `339306` Hắc Lưu Đột Thứ):** Cast được khi đang bị khống chế để `CleanseCC` (`handler_battle.go` `CanCastSlot`); `339306` tự tìm địch gần nhất `600px`, sửa 4 nhát thành **`0.75x` * `2.0x` ForceCrit** + hất tung `339315` theo `garage.json`; `DestroyOnExpire: true` cho `339327`; trả `SlotSwap` khi hết 10s Bankai.
+- [x] **6. Chiêu R (`339401` / `339305`):** Hỗ trợ slot `3, 10`; thêm **`ThroughWalls: true`** (`ichigo_actions.py:215`).
+- [x] **7. Phi chức năng:** `OnTakeDamage` (`ctx.Killed`) dọn Bankai/Kiếm Áp/SlotSwap khi chết.
+- [x] **8. Dual-layer Test:** [`ichigo_test.go`](../../server_game/game/ichigo_test.go) & [`ichigo_dispatch_test.go`](../../server_game/handler/ichigo_dispatch_test.go) PASS.

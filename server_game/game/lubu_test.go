@@ -164,9 +164,9 @@ func TestLuBuPassiveEmpowerAndEnhancedBasic(t *testing.T) {
 		t.Fatalf("unexpected normal basic hit: %+v", hNorm)
 	}
 
-	// Enhanced basic hit: 120px splash 1.5x excluding primary target, +10 MP, flat -1000ms CD on slots 1,2,10
+	// Enhanced basic hit: 120px splash 1.0x * 1.5x ForceCrit excluding primary target, +10 MP, flat -1000ms CD on slots 1,2,10
 	hEnh := lb.OnBulletHit(ctx, 349121, 2001)
-	if hEnh.MPGain != 10 || len(hEnh.AreaHits) != 1 || hEnh.AreaHits[0].Radius != 120 || math.Abs(hEnh.AreaHits[0].DamageMult-1.5) > 1e-6 || hEnh.AreaHits[0].ExcludeTargetID != 2001 {
+	if hEnh.MPGain != 10 || len(hEnh.AreaHits) != 1 || hEnh.AreaHits[0].Radius != 120 || math.Abs(hEnh.AreaHits[0].DamageMult-1.0) > 1e-6 || !hEnh.AreaHits[0].ForceCrit || math.Abs(hEnh.AreaHits[0].CritMultiplier-1.5) > 1e-6 || hEnh.AreaHits[0].ExcludeTargetID != 2001 {
 		t.Fatalf("unexpected enhanced basic hit: %+v", hEnh)
 	}
 	if len(hEnh.CooldownPcts) != 3 || hEnh.CooldownPcts[0].ReduceMS != 1000 || hEnh.CooldownPcts[1].ReduceMS != 1000 || hEnh.CooldownPcts[2].ReduceMS != 1000 {

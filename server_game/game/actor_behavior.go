@@ -30,7 +30,8 @@ type FireEvent struct {
 	Piercing       bool          // true = bullet passes through enemies (hits all, not just first)
 	PierceDecay    float64       // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit (e.g. 0.5)
 	ThroughWalls   bool          // true = bullet ignores static map walls
-	SkipStructures bool          // true = bullet does not damage structures/turrets/bases
+	SkipStructures   bool          // true = bullet does not damage structures/turrets/bases
+	StructureDmgMult float64       // if > 0, multiply damage against structures/turrets/bases by this factor
 	IgnoreActors   bool          // true = bullet passes through tanks/NPCs until destination or wall (e.g. Groot E)
 	HitRadius            float64 // optional custom contact radius (0 = default HitboxRadius)
 	MinionDmgMult        float64 // if > 0, multiply damage against minions (npc.Type == 6) by this factor
@@ -60,6 +61,7 @@ type AreaHitEvent struct {
 	TargetID           uint32  // non-zero = hit only this specific target ID (e.g. Deadpool E2)
 	ExcludeTargetID    uint32  // non-zero = skip this target ID (e.g. splash around primary bullet target)
 	TargetMissingPct   float64 // if > 0, raw damage = target missing HP * TargetMissingPct
+	TargetCurrentPct   float64 // if > 0, raw damage = target current HP * TargetCurrentPct
 	DamageMult         float64
 	NoDamage           bool     // true = utility/CC/mark only; deals 0 damage instead of defaulting to 1.0
 	SkipStructures     bool     // true = do not damage structures/turrets/bases (e.g. Aquaman Space 385301)
@@ -67,6 +69,7 @@ type AreaHitEvent struct {
 	MinionDmgMult      float64  // if > 0, multiply damage against minions (npc.Type == 6) by this factor (e.g. 1.5 for Chopper R)
 	Basic              bool     // true = eligible for crit
 	ForceCrit          bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
+	CritMultiplier     float64  // optional crit multiplier override (0 = default 2.0)
 	Lifesteal                float64  // fraction of damage healed to caster (e.g. 0.25)
 	NPCLifesteal             bool     // if true, AOE hits on destructible NPCs/turrets/bases also grant full Lifesteal (Wukong 310121)
 	NonTankLifestealHalf     bool     // if true, AOE hits on destructible NPCs grant 0.5 * Lifesteal (Panda Space)

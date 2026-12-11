@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -51,6 +52,13 @@ type peaTrap struct {
 	endMS  int64
 	armed  bool
 	used   bool
+	objID  uint32
+}
+
+type peaBomb struct {
+	carrierID   uint32
+	x, y        int16
+	explodeAtMS int64
 }
 
 // PeaShooterBehavior implements Pea Shooter (10000033) combat logic matching BangBang_Offline/server/pea_actions.py.
@@ -75,6 +83,7 @@ type PeaShooterBehavior struct {
 	photoNextTickMS   int64
 
 	traps []*peaTrap
+	bombs []*peaBomb
 }
 
 func (p *PeaShooterBehavior) OnSpawn(ctx *ActorContext) {
@@ -93,6 +102,7 @@ func (p *PeaShooterBehavior) OnSpawn(ctx *ActorContext) {
 	p.photosynthesis = false
 	p.photoNextTickMS = 0
 	p.traps = nil
+	p.bombs = nil
 }
 
 func (p *PeaShooterBehavior) clearPhotoLocked(actorID uint32, now int64) ActionResult {
@@ -122,56 +132,70 @@ func (p *PeaShooterBehavior) endGatlingLocked(actorID uint32) ActionResult {
 	}
 	res.SlotSwaps = []SlotSwapEvent{
 		{SlotNo: 0, SkillID: peaBasicNormal},
-		{SlotNo: 2, SkillID: peaSkillSpace},
+		{SlotNo: 2, SkillID: peaSkillSpace, PreserveCooldown: true},
 	}
 	return res
+}
+
+func resolvePeaAim(ctx *ActorContext, targetX, targetY int16) (int16, int16) {
+	if targetX != 0 || targetY != 0 {
+		return targetX, targetY
+	}
+	return ctx.TargetX, ctx.TargetY
 }
 
 func (p *PeaShooterBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if ctx.SlotOnCD && !(slotNo == 2 && p.gatling) {
+		return ActionResult{}
+	}
+
 	now := time.Now().UnixMilli()
 	if p.lastMPRegenMS == 0 {
 		p.lastMPRegenMS = now
 	}
 	photoRes := p.clearPhotoLocked(ctx.ActorID, now)
+	ax, ay := resolvePeaAim(ctx, targetX, targetY)
 
 	var res ActionResult
 	switch slotNo {
 	case 0:
-		res = p.useBasic(ctx)
+		res = p.useBasic(ctx, ax, ay)
 	case 1:
-		res = p.useSkillE(ctx, now)
+		res = p.useSkillE(ctx, now, ax, ay)
 	case 2:
 		res = p.useSkillSpace(ctx)
 	case 10:
-		res = p.useSkillR(ctx)
+		res = p.useSkillR(ctx, ax, ay)
 	}
 	res.Buffs = append(photoRes.Buffs, res.Buffs...)
 	return res
 }
 
-func (p *PeaShooterBehavior) useBasic(ctx *ActorContext) ActionResult {
+func (p *PeaShooterBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
 	if p.gatling {
-		destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 720, true)
+		destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 720, true)
 		return ActionResult{
+			MPGain: -10,
 			Fires: []FireEvent{{
-				Template:   peaBasicGatling,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      destX,
-				DestY:      destY,
-				Speed:      600,
-				DamageMult: 1.5,
-				School:     "energy",
-				Basic:      true,
-				Piercing:   true,
+				Template:         peaBasicGatling,
+				StartX:           ctx.PosX,
+				StartY:           ctx.PosY,
+				DestX:            destX,
+				DestY:            destY,
+				Speed:            700,
+				DamageMult:       1.5,
+				School:           "energy",
+				Basic:            true,
+				ThroughWalls:     true,
+				StructureDmgMult: 0.25,
 			}},
 		}
 	}
 
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 550, true)
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 550, true)
 	return ActionResult{
 		BypassMPCost: true,
 		Fires: []FireEvent{{
@@ -188,7 +212,7 @@ func (p *PeaShooterBehavior) useBasic(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (p *PeaShooterBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult {
+func (p *PeaShooterBehavior) useSkillE(ctx *ActorContext, now int64, aimX, aimY int16) ActionResult {
 	if p.eCount <= 0 {
 		return ActionResult{}
 	}
@@ -197,7 +221,7 @@ func (p *PeaShooterBehavior) useSkillE(ctx *ActorContext, now int64) ActionResul
 		p.eNextChargeMS = now + 8000
 	}
 
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 360, false)
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 360, false)
 	trap := &peaTrap{
 		x:     destX,
 		y:     destY,
@@ -211,6 +235,7 @@ func (p *PeaShooterBehavior) useSkillE(ctx *ActorContext, now int64) ActionResul
 		cdMS = uint32(p.eNextChargeMS - now)
 	}
 
+	trapRef := trap
 	return ActionResult{
 		BypassMPCost: true,
 		Cooldowns:    []CooldownEvent{{SlotNo: 1, SkillID: peaSkillE, CooldownMS: cdMS}},
@@ -229,6 +254,11 @@ func (p *PeaShooterBehavior) useSkillE(ctx *ActorContext, now int64) ActionResul
 			OwnerID:         ctx.ActorID,
 			LifeMS:          1000,
 			DestroyOnExpire: true,
+			OnSpawned: func(id uint32) {
+				p.mu.Lock()
+				trapRef.objID = id
+				p.mu.Unlock()
+			},
 		}},
 	}
 }
@@ -244,7 +274,7 @@ func (p *PeaShooterBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 	p.gatling = true
 	var res ActionResult
 	res.BypassMPCost = true
-	res.DamageReducePct = 0.5
+	res.DamageReducePct = 0.25
 	res.DamageReduceMS = 60000
 	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: peaSkillSpace, CooldownMS: 20000}}
 	for _, bid := range peaGatlingBuffs {
@@ -259,63 +289,65 @@ func (p *PeaShooterBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 	return res
 }
 
-func (p *PeaShooterBehavior) useSkillR(ctx *ActorContext) ActionResult {
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, false)
-	epoch := p.castEpoch
+func (p *PeaShooterBehavior) useSkillR(ctx *ActorContext, aimX, aimY int16) ActionResult {
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 480, false)
+	now := time.Now().UnixMilli()
 
-	return ActionResult{
+	var carrierID uint32
+	bx, by := destX, destY
+	bestDist := 96.0
+	for _, a := range ctx.Actors {
+		if !a.Alive || math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) > 480 {
+			continue
+		}
+		d := math.Hypot(float64(a.X-destX), float64(a.Y-destY))
+		if d <= bestDist {
+			bestDist = d
+			carrierID = a.ID
+			bx, by = a.X, a.Y
+		}
+	}
+
+	p.bombs = append(p.bombs, &peaBomb{
+		carrierID:   carrierID,
+		x:           bx,
+		y:           by,
+		explodeAtMS: now + 2000,
+	})
+
+	res := ActionResult{
 		BypassMPCost: true,
 		Cooldowns:    []CooldownEvent{{SlotNo: 10, SkillID: peaSkillR, CooldownMS: 10000}},
 		Skills: []SkillEvent{{
 			Template: peaSkillR,
+			TargetID: carrierID,
 			StartX:   ctx.PosX,
 			StartY:   ctx.PosY,
-			DestX:    destX,
-			DestY:    destY,
-		}},
-		Delayed: []DelayedAction{{
-			DelayMS: 2000,
-			Run: func() ActionResult {
-				p.mu.Lock()
-				cancelled := p.castEpoch != epoch
-				p.mu.Unlock()
-				if cancelled {
-					return ActionResult{}
-				}
-				return ActionResult{
-					AreaHits: []AreaHitEvent{{
-						Shape:      "circle",
-						Template:   peaSkillRExplode,
-						StartX:     destX,
-						StartY:     destY,
-						DestX:      destX,
-						DestY:      destY,
-						Radius:     144,
-						School:     "energy",
-						DamageMult: 2.78,
-						Lifesteal:  0.5,
-						OnAreaHit: func(hitCount int) ActionResult {
-							if hitCount <= 0 {
-								return ActionResult{}
-							}
-							return ActionResult{MPGain: 25}
-						},
-					}},
-				}
-			},
+			DestX:    bx,
+			DestY:    by,
 		}},
 	}
+	if carrierID != 0 {
+		res.Buffs = []BuffEvent{{
+			TargetID: carrierID, TemplateID: peaBuffRBomb, InstID: peaBuffRBomb, Stacks: 1, DurationMS: 2000,
+		}}
+	}
+	return res
 }
 
 func (p *PeaShooterBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
 	if template != peaBasicNormal && template != peaBasicGatling {
 		return ActionResult{}
 	}
+	mp := int32(0)
+	if template == peaBasicNormal {
+		mp = 5
+	}
 	return ActionResult{
-		MPGain: 5,
+		MPGain: mp,
 		Buffs: []BuffEvent{
-			{TargetID: targetID, TemplateID: peaBuffBloodSeed1, InstID: peaBuffBloodSeed1, Stacks: 1, DurationMS: 2000},
-			{TargetID: targetID, TemplateID: peaBuffBloodSeed2, InstID: peaBuffBloodSeed2, Stacks: 1, DurationMS: 2000},
+			{TargetID: targetID, TemplateID: peaBuffBloodSeed1, InstID: peaBuffBloodSeed1, Stacks: 0, DurationMS: 2000},
+			{TargetID: targetID, TemplateID: peaBuffBloodSeed2, InstID: peaBuffBloodSeed2, Stacks: 0, DurationMS: 2000},
 		},
 	}
 }
@@ -328,8 +360,23 @@ func (p *PeaShooterBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, 
 	defer p.mu.Unlock()
 
 	p.castEpoch++
-	p.traps = nil
 	res := p.clearPhotoLocked(ctx.ActorID, time.Now().UnixMilli())
+	for _, tr := range p.traps {
+		if tr.objID != 0 {
+			res.Objects = append(res.Objects, ObjectEvent{
+				Remove: true, DestroyOnExpire: true, ObjectID: tr.objID,
+			})
+		}
+	}
+	p.traps = nil
+	for _, b := range p.bombs {
+		if b.carrierID != 0 {
+			res.Buffs = append(res.Buffs, BuffEvent{
+				TargetID: b.carrierID, TemplateID: peaBuffRBomb, InstID: peaBuffRBomb, Remove: true,
+			})
+		}
+	}
+	p.bombs = nil
 	if p.gatling {
 		gRes := p.endGatlingLocked(ctx.ActorID)
 		res.ClearDamageReduce = true
@@ -389,17 +436,29 @@ func (p *PeaShooterBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult
 	var activeTraps []*peaTrap
 	for _, tr := range p.traps {
 		if tr.used || nowMS >= tr.endMS {
+			if tr.objID != 0 {
+				res.Objects = append(res.Objects, ObjectEvent{
+					Remove: true, DestroyOnExpire: true, ObjectID: tr.objID,
+				})
+			}
 			continue
 		}
 		if !tr.armed && nowMS >= tr.armMS {
 			tr.armed = true
+			trapRef := tr
 			res.Objects = append(res.Objects, ObjectEvent{
-				Template: peaSkillEArmed,
-				PosX:     tr.x,
-				PosY:     tr.y,
-				Camp:     ctx.Camp,
-				OwnerID:  ctx.ActorID,
-				LifeMS:   45000,
+				Template:        peaSkillEArmed,
+				PosX:            tr.x,
+				PosY:            tr.y,
+				Camp:            ctx.Camp,
+				OwnerID:         ctx.ActorID,
+				LifeMS:          45000,
+				DestroyOnExpire: true,
+				OnSpawned: func(id uint32) {
+					p.mu.Lock()
+					trapRef.objID = id
+					p.mu.Unlock()
+				},
 			})
 		}
 		if tr.armed {
@@ -413,7 +472,7 @@ func (p *PeaShooterBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult
 				DestY:      tr.y,
 				Radius:     72,
 				School:     "energy",
-				DamageMult: 1.57,
+				DamageMult: 2.37,
 				Lifesteal:  0.5,
 				OnHitBuffs: []uint32{peaBuffTrapRoot, peaBuffTrapSil},
 				OnAreaHit: func(hitCount int) ActionResult {
@@ -422,14 +481,70 @@ func (p *PeaShooterBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult
 					}
 					p.mu.Lock()
 					trapRef.used = true
+					oid := trapRef.objID
+					trapRef.objID = 0
 					p.mu.Unlock()
-					return ActionResult{MPGain: 25}
+					out := ActionResult{MPGain: 25}
+					if oid != 0 {
+						out.Objects = []ObjectEvent{{Remove: true, DestroyOnExpire: true, ObjectID: oid}}
+					}
+					return out
 				},
 			})
 		}
 		activeTraps = append(activeTraps, tr)
 	}
 	p.traps = activeTraps
+
+	// 5. R carried cherry bombs tracking & detonation
+	if len(p.bombs) > 0 {
+		var activeBombs []*peaBomb
+		for _, b := range p.bombs {
+			if b.carrierID != 0 {
+				carrierAlive := false
+				for _, a := range ctx.Actors {
+					if a.ID == b.carrierID {
+						carrierAlive = a.Alive
+						if a.Alive {
+							b.x, b.y = a.X, a.Y
+						}
+						break
+					}
+				}
+				if len(ctx.Actors) > 0 && !carrierAlive {
+					continue
+				}
+			}
+			if nowMS >= b.explodeAtMS {
+				if b.carrierID != 0 {
+					res.Buffs = append(res.Buffs, BuffEvent{
+						TargetID: b.carrierID, TemplateID: peaBuffRBombFX, InstID: peaBuffRBombFX, Stacks: 1, DurationMS: 500,
+					})
+				}
+				res.AreaHits = append(res.AreaHits, AreaHitEvent{
+					Shape:      "circle",
+					Template:   peaSkillRExplode,
+					StartX:     b.x,
+					StartY:     b.y,
+					DestX:      b.x,
+					DestY:      b.y,
+					Radius:     144,
+					School:     "energy",
+					DamageMult: 2.78,
+					Lifesteal:  0.5,
+					OnAreaHit: func(hitCount int) ActionResult {
+						if hitCount <= 0 {
+							return ActionResult{}
+						}
+						return ActionResult{MPGain: 25}
+					},
+				})
+				continue
+			}
+			activeBombs = append(activeBombs, b)
+		}
+		p.bombs = activeBombs
+	}
 
 	return res
 }

@@ -42,9 +42,9 @@ func TestAngelRegistrationAndDualForms(t *testing.T) {
 	b.OnSpawn(ctx)
 
 	now := time.Now().UnixMilli()
-	tick := b.OnTick(ctx, now)
-	if tick.DamageReducePct != 0.25 || len(tick.Buffs) != 1 || tick.Buffs[0].TemplateID != agBuffHolyDR {
-		t.Fatalf("expected Holy form 25%% DR on spawn, got %+v", tick)
+	sp := b.(SpawnResultBehavior).OnSpawnResult(ctx)
+	if sp.DamageReducePct != 0.25 || len(sp.Buffs) != 1 || sp.Buffs[0].TemplateID != agBuffHolyDR {
+		t.Fatalf("expected Holy form 25%% DR on OnSpawnResult, got %+v", sp)
 	}
 
 	// Holy basic & E
@@ -63,7 +63,7 @@ func TestAngelRegistrationAndDualForms(t *testing.T) {
 		t.Fatalf("expected 1000ms immunity on Holy Space, got %+v", hs)
 	}
 	hsTick := b.OnTick(ctx, now+1050)
-	if !hsTick.CleanseCC || hsTick.ImmuneMS != 2000 || hsTick.HealSelfMaxPct <= 0 {
+	if !hsTick.CleanseCC || hsTick.ImmuneMS != 2000 || hsTick.HealSelfMaxPct <= 0 || len(hsTick.AreaHits) != 1 || !hsTick.AreaHits[0].NoDamage {
 		t.Fatalf("unexpected Holy Sanctuary tick at +1000ms: %+v", hsTick)
 	}
 

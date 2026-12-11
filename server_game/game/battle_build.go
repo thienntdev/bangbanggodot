@@ -487,8 +487,8 @@ func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentM
 		}
 	}
 
-	// 4. Pet / Booster (all modes; prefer equipped Pet UUID in cont=5; fallback to highest score)
-	{
+	// 4. Pet / Booster (PvE only; prefer equipped Pet UUID in cont=5; fallback to highest score)
+	if isPve {
 		equippedPetUUID := store.GetEquippedPet(charID)
 		var bestBooster PlayerItem
 		var bestScore int32 = -1

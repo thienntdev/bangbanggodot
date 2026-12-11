@@ -7,17 +7,17 @@ import (
 )
 
 const (
-	smBasicLaser    = uint32(328100) // Nhiệt Xạ Tuyến (1.0x physical)
-	smPassiveAura   = uint32(328131) // Gang Thép Chi Khu (aura buff)
-	smSkillE        = uint32(328201) // Xung Kích Phi Hành
-	smBuffEDash     = uint32(328212) // Buff trạng thái lướt E
-	smBuffEStun     = uint32(328222) // Choáng 500ms khi trúng E
-	smSkillSpace    = uint32(328301) // Lực Lượng Đầu Ném
-	smBuffSpMark    = uint32(328303) // Đánh dấu nổ sau 1s
-	smBuffSpFX1     = uint32(328304) // Hiệu ứng đáp đất 1
-	smBuffSpStun    = uint32(328306) // Choáng 1000ms khi đáp đất
-	smBuffSpFX2     = uint32(328307) // Hiệu ứng đáp đất 2
-	smObjSpWarning  = uint32(328311) // Vật thể cảnh báo vùng đáp
+	smBasicLaser   = uint32(328100) // Nhiệt Xạ Tuyến (1.0x physical)
+	smPassiveAura  = uint32(328131) // Gang Thép Chi Khu (aura buff)
+	smSkillE       = uint32(328201) // Xung Kích Phi Hành
+	smBuffEDash    = uint32(328212) // Buff trạng thái lướt E
+	smBuffEStun    = uint32(328222) // Choáng 500ms khi trúng E
+	smSkillSpace   = uint32(328301) // Lực Lượng Đầu Ném
+	smBuffSpMark   = uint32(328303) // Đánh dấu nổ sau 1s
+	smBuffSpFX1    = uint32(328304) // Hiệu ứng đáp đất 1
+	smBuffSpStun   = uint32(328306) // Choáng 1000ms khi đáp đất
+	smBuffSpFX2    = uint32(328307) // Hiệu ứng đáp đất 2
+	smObjSpWarning = uint32(328311) // Vật thể cảnh báo vùng đáp
 )
 
 type smPendingLanding struct {
@@ -31,8 +31,9 @@ type SupermanBehavior struct {
 	DefaultBehavior
 	mu sync.Mutex
 
-	spawnBuffSent bool
-	landings      []smPendingLanding
+	nearby     int
+	nextAuraMS int64
+	landings   []smPendingLanding
 }
 
 func init() {
@@ -45,11 +46,26 @@ func (s *SupermanBehavior) OnSpawn(ctx *ActorContext) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.spawnBuffSent = false
+	s.nearby = 0
+	s.nextAuraMS = 0
 	s.landings = nil
 }
 
+func (s *SupermanBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID:   ctx.ActorID,
+			TemplateID: smPassiveAura,
+			InstID:     smPassiveAura,
+			Stacks:     1,
+		}},
+	}
+}
+
 func (s *SupermanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -87,6 +103,7 @@ func (s *SupermanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		}
 		pushX := lx + int16(math.Round(dirX*72))
 		pushY := ly + int16(math.Round(dirY*72))
+		actorID := ctx.ActorID
 
 		return ActionResult{
 			BypassMPCost: true,
@@ -103,35 +120,36 @@ func (s *SupermanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 				MoveType: 3,
 			}},
 			Buffs: []BuffEvent{{
-				TargetID:   ctx.ActorID,
+				TargetID:   actorID,
 				TemplateID: smBuffEDash,
+				InstID:     smBuffEDash,
 				Stacks:     1,
 				DurationMS: durMS,
 			}},
 			Skills: []SkillEvent{{
 				Template: smSkillE,
-				TargetID: ctx.ActorID,
+				TargetID: actorID,
 				StartX:   ctx.PosX,
 				StartY:   ctx.PosY,
 				DestX:    lx,
 				DestY:    ly,
 			}},
 			AreaHits: []AreaHitEvent{{
-				Shape:      "rect",
-				Template:   smSkillE,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      lx,
-				DestY:      ly,
-				Radius:     dist,
-				HalfWidth:  48,
-				School:     "physical",
-				DamageMult: 1.32,
-				OnHitBuffs: []uint32{smBuffEStun},
-				PushTargets: true,
-				PushDestX:   pushX,
-				PushDestY:   pushY,
-				PushSpeed:   480,
+				Shape:        "rect",
+				Template:     smSkillE,
+				StartX:       ctx.PosX,
+				StartY:       ctx.PosY,
+				DestX:        lx,
+				DestY:        ly,
+				Radius:       dist,
+				HalfWidth:    48,
+				School:       "physical",
+				DamageMult:   1.32,
+				OnHitBuffs:   []uint32{smBuffEStun},
+				PushTargets:  true,
+				PushDestX:    pushX,
+				PushDestY:    pushY,
+				PushSpeed:    480,
 				PushMoveType: 1,
 				OnAreaHit: func(hitCount int) ActionResult {
 					if hitCount <= 0 {
@@ -141,21 +159,30 @@ func (s *SupermanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 					if c > 4 {
 						c = 4
 					}
+					var buffs []BuffEvent
+					for i := 1; i <= 4; i++ {
+						if i != c {
+							buffs = append(buffs, BuffEvent{Remove: true, TargetID: actorID, InstID: uint32(328230 + i)})
+						}
+					}
+					buffs = append(buffs, BuffEvent{
+						TargetID:   actorID,
+						TemplateID: uint32(328230 + c),
+						InstID:     uint32(328230 + c),
+						Stacks:     1,
+						DurationMS: 4000,
+					})
 					return ActionResult{
 						DamageReducePct: 0.15 * float64(c),
 						DamageReduceMS:  4000,
-						Buffs: []BuffEvent{{
-							TargetID:   ctx.ActorID,
-							TemplateID: uint32(328230 + c),
-							Stacks:     1,
-							DurationMS: 4000,
-						}},
+						Buffs:           buffs,
 					}
 				},
 			}},
 		}
 
 	case 2:
+		nearestID, _, _, _ := ctx.NearestEnemy(ctx.PosX, ctx.PosY, 240)
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 528, false)
 		lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
 		s.landings = append(s.landings, smPendingLanding{
@@ -172,19 +199,20 @@ func (s *SupermanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			}},
 			Skills: []SkillEvent{{
 				Template: smSkillSpace,
-				TargetID: targetID,
+				TargetID: nearestID,
 				StartX:   ctx.PosX,
 				StartY:   ctx.PosY,
 				DestX:    lx,
 				DestY:    ly,
 			}},
 			Objects: []ObjectEvent{{
-				Template: smObjSpWarning,
-				PosX:     lx,
-				PosY:     ly,
-				Camp:     ctx.Camp,
-				OwnerID:  ctx.ActorID,
-				LifeMS:   1000,
+				Template:        smObjSpWarning,
+				PosX:            lx,
+				PosY:            ly,
+				Camp:            ctx.Camp,
+				OwnerID:         ctx.ActorID,
+				LifeMS:          1000,
+				DestroyOnExpire: true,
 			}},
 			AreaHits: []AreaHitEvent{{
 				Shape:        "circle",
@@ -193,6 +221,7 @@ func (s *SupermanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 				StartY:       ctx.PosY,
 				DestX:        ctx.PosX,
 				DestY:        ctx.PosY,
+				TargetID:     nearestID,
 				Radius:       240,
 				School:       "physical",
 				DamageMult:   1.05,
@@ -214,14 +243,35 @@ func (s *SupermanBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer s.mu.Unlock()
 
 	var res ActionResult
-	if !s.spawnBuffSent {
-		s.spawnBuffSent = true
-		res.Buffs = append(res.Buffs, BuffEvent{
-			TargetID:   ctx.ActorID,
-			TemplateID: smPassiveAura,
-			Stacks:     1,
-			DurationMS: 0,
-		})
+	if nowMs >= s.nextAuraMS {
+		s.nextAuraMS = nowMs + 1000
+		count := 0
+		for _, act := range ctx.Actors {
+			if !act.Alive || act.Camp == ctx.Camp || act.ID == ctx.ActorID {
+				continue
+			}
+			if math.Hypot(float64(act.X-ctx.PosX), float64(act.Y-ctx.PosY)) <= 408 {
+				count++
+				if count == 5 {
+					break
+				}
+			}
+		}
+		if count != s.nearby {
+			if s.nearby > 0 {
+				for _, base := range []uint32{328100, 328110, 328120} {
+					bid := base + uint32(s.nearby)
+					res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: bid})
+				}
+			}
+			s.nearby = count
+		}
+		if count > 0 {
+			for _, base := range []uint32{328100, 328110, 328120} {
+				bid := base + uint32(count)
+				res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Stacks: 1, DurationMS: 1200})
+			}
+		}
 	}
 
 	remaining := s.landings[:0]

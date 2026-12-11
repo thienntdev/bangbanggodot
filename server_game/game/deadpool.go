@@ -82,6 +82,10 @@ func (d *DeadpoolBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 	if d.rebirthActive && now < d.rebirthUntilMS {
 		return ActionResult{}
 	}
+	isE2 := slotNo == 1 && d.markTargetID != 0 && now < d.markUntilMS
+	if ctx.SlotOnCD && !isE2 {
+		return ActionResult{}
+	}
 
 	switch slotNo {
 	case 0:
@@ -104,12 +108,22 @@ func (d *DeadpoolBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		}
 
 	case 1:
-		// E2 recast (344202): blink to marked target after 50ms windup
-		if d.markTargetID != 0 && now < d.markUntilMS {
+		// E2 recast (344202): blink to marked target (within 600px) after 50ms windup
+		if isE2 {
 			if targetID != 0 && targetID != d.markTargetID {
 				return ActionResult{}
 			}
 			markTarget := d.markTargetID
+			aimX, aimY := destX, destY
+			for _, act := range ctx.Actors {
+				if act.ID == markTarget {
+					if !act.Alive || math.Hypot(float64(act.X-ctx.PosX), float64(act.Y-ctx.PosY)) > 600 {
+						return ActionResult{}
+					}
+					aimX, aimY = act.X, act.Y
+					break
+				}
+			}
 			d.markTargetID = 0
 			d.markUntilMS = 0
 			d.recastReady = true
@@ -117,22 +131,22 @@ func (d *DeadpoolBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			tok := d.recastToken
 			ep := d.epoch
 
-			landX, landY := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, destX, destY, ctx.Bounds)
+			landX, landY := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, aimX, aimY, ctx.Bounds)
 			return ActionResult{
 				BypassCooldown: true,
 				BypassMPCost:   true,
 				Buffs: []BuffEvent{{
 					Remove:     true,
 					TargetID:   ctx.ActorID,
-					TemplateID: dpBuffESwap,
+					InstID:     dpBuffESwap,
 				}},
 				Skills: []SkillEvent{{
 					Template: dpSkillE2,
 					TargetID: markTarget,
 					StartX:   ctx.PosX,
 					StartY:   ctx.PosY,
-					DestX:    destX,
-					DestY:    destY,
+					DestX:    aimX,
+					DestY:    aimY,
 					Ready:    1,
 				}},
 				Delayed: []DelayedAction{{
@@ -161,8 +175,9 @@ func (d *DeadpoolBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 								DestY:    landY,
 							}},
 							SlotSwaps: []SlotSwapEvent{{
-								SlotNo:  1,
-								SkillID: dpSkillE1,
+								SlotNo:           1,
+								SkillID:          dpSkillE1,
+								PreserveCooldown: true,
 							}},
 							AreaHits: []AreaHitEvent{{
 								Shape:            "target",
@@ -232,6 +247,11 @@ func (d *DeadpoolBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			PushMoveType: 1,
 			OnHitBuffs:   []uint32{dpBuffPushTrack},
 		}
+		if targetID == 0 {
+			if nid, _, _, ok := ctx.NearestEnemy(ctx.PosX, ctx.PosY, 168); ok {
+				targetID = nid
+			}
+		}
 		if targetID != 0 {
 			hitEv.TargetID = targetID
 		}
@@ -277,7 +297,7 @@ func (d *DeadpoolBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 						Radius:     dist,
 						HalfWidth:  72,
 						School:     "physical",
-						DamageMult: 2.5,
+						DamageMult: 2.32, // In-game text (garage.json 344301): 232% on secondary enemy collision
 						HitSet:     collideSet,
 						OnHitBuffs: []uint32{dpBuffPushCollide},
 					}},
@@ -308,7 +328,7 @@ func (d *DeadpoolBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		}
 		return res
 
-	case 10:
+	case 3, 10:
 		// R (344101): Healing Factor rescue window (2000ms)
 		d.rescueWindowUntil = now + 2000
 		return ActionResult{
@@ -363,6 +383,26 @@ func (d *DeadpoolBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	if ctx != nil && ctx.Killed && !ctx.Rescued {
+		wasMark := d.markTargetID != 0
+		wasRecast := d.recastReady
+		d.epoch++
+		d.markTargetID = 0
+		d.markUntilMS = 0
+		d.recastReady = false
+		d.rescueWindowUntil = 0
+		d.rebirthActive = false
+		d.rebirthStacks = 0
+		var res ActionResult
+		if wasMark {
+			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: dpBuffESwap})
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 1, SkillID: dpSkillE1, PreserveCooldown: true})
+		}
+		if wasRecast {
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: dpSkillE2})
+		}
+		return res
+	}
 	if !ctx.Rescued || d.rebirthActive {
 		return ActionResult{}
 	}
@@ -422,12 +462,13 @@ func (d *DeadpoolBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 						{TargetID: ctx.ActorID, TemplateID: dpBuffStackDR, Stacks: st, DurationMS: 0},
 					},
 					Objects: []ObjectEvent{{
-						Template: dpObjRebirth,
-						PosX:     ctx.PosX,
-						PosY:     ctx.PosY,
-						Camp:     ctx.Camp,
-						OwnerID:  ctx.ActorID,
-						LifeMS:   1000,
+						Template:        dpObjRebirth,
+						PosX:            ctx.PosX,
+						PosY:            ctx.PosY,
+						Camp:            ctx.Camp,
+						OwnerID:         ctx.ActorID,
+						LifeMS:          1000,
+						DestroyOnExpire: true,
 					}},
 				}
 			},
@@ -446,11 +487,12 @@ func (d *DeadpoolBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			Buffs: []BuffEvent{{
 				Remove:     true,
 				TargetID:   ctx.ActorID,
-				TemplateID: dpBuffESwap,
+				InstID:     dpBuffESwap,
 			}},
 			SlotSwaps: []SlotSwapEvent{{
-				SlotNo:  1,
-				SkillID: dpSkillE1,
+				SlotNo:           1,
+				SkillID:          dpSkillE1,
+				PreserveCooldown: true,
 			}},
 		}
 	}

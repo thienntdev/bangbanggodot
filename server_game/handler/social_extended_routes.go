@@ -676,7 +676,13 @@ func regLoveAndTeaRoutes(mux *http.ServeMux, store *game.Store) {
 		case sub == "wed/join":
 			writeJSONStatus(w, http.StatusOK, map[string]interface{}{"ok": true, "hall": map[string]interface{}{"id": cid}})
 		case sub == "wed/theme":
-			writeJSONStatus(w, http.StatusOK, map[string]interface{}{"ok": true, "theme": "cuoi"})
+			theme := ""
+			if lp.Married {
+				if _, err := os.Stat("server/public/godot/a/l/island/cuoi/d_bk.webp"); err == nil {
+					theme = "cuoi"
+				}
+			}
+			writeJSONStatus(w, http.StatusOK, map[string]interface{}{"ok": true, "theme": theme})
 		case sub == "wed/name":
 			hn := strings.TrimSpace(r.URL.Query().Get("name"))
 			if hn != "" {

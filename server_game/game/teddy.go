@@ -50,17 +50,25 @@ func (tb *TeddyBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uin
 
 	switch slotNo {
 	case 0:
-		return tb.useBasic(ctx)
+		return tb.useBasic(ctx, targetX, targetY)
 	case 1:
 		return tb.useSkillE(ctx)
 	case 2:
-		return tb.useSkillSpace(ctx)
+		return tb.useSkillSpace(ctx, targetX, targetY)
 	}
 	return ActionResult{}
 }
 
-func (tb *TeddyBehavior) useBasic(ctx *ActorContext) ActionResult {
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 408, true)
+func resolveTeddyAim(ctx *ActorContext, targetX, targetY int16) (int16, int16) {
+	if targetX != 0 || targetY != 0 {
+		return targetX, targetY
+	}
+	return ctx.TargetX, ctx.TargetY
+}
+
+func (tb *TeddyBehavior) useBasic(ctx *ActorContext, targetX, targetY int16) ActionResult {
+	ax, ay := resolveTeddyAim(ctx, targetX, targetY)
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, ax, ay, 408, true)
 	return ActionResult{
 		BypassMPCost: true,
 		Fires: []FireEvent{{
@@ -94,8 +102,9 @@ func (tb *TeddyBehavior) useSkillE(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (tb *TeddyBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
-	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 528, false)
+func (tb *TeddyBehavior) useSkillSpace(ctx *ActorContext, targetX, targetY int16) ActionResult {
+	ax, ay := resolveTeddyAim(ctx, targetX, targetY)
+	destX, destY := Aimed(ctx.PosX, ctx.PosY, ax, ay, 528, false)
 	dist := math.Hypot(float64(destX-ctx.PosX), float64(destY-ctx.PosY))
 	speed := int16(math.Round(dist))
 	if speed < 1 {
@@ -107,15 +116,16 @@ func (tb *TeddyBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 		BypassMPCost: true,
 		Cooldowns:    []CooldownEvent{{SlotNo: 2, SkillID: teddySkillSpace, CooldownMS: 25000}},
 		Fires: []FireEvent{{
-			Template:   teddySkillSpace,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      destX,
-			DestY:      destY,
-			Speed:      speed,
-			DamageMult: 0.01, // detonation payload handled at +1000ms
-			School:     "energy",
-			Piercing:   true, // passes through walls/intermediate units to target point
+			Template:     teddySkillSpace,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        destX,
+			DestY:        destY,
+			Speed:        speed,
+			DamageMult:   0.01, // visual projectile; detonation payload handled at +1000ms
+			School:       "energy",
+			IgnoreActors: true,
+			ThroughWalls: true,
 		}},
 		Delayed: []DelayedAction{{
 			DelayMS: 1000,
@@ -129,15 +139,16 @@ func (tb *TeddyBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 				return ActionResult{
 					AreaHits: []AreaHitEvent{
 						{
-							Shape:      "circle",
-							Template:   teddySkillSpace,
-							StartX:     destX,
-							StartY:     destY,
-							DestX:      destX,
-							DestY:      destY,
-							Radius:     216,
-							School:     "energy",
-							DamageMult: 3.79,
+							Shape:              "circle",
+							Template:           teddySkillSpace,
+							StartX:             destX,
+							StartY:             destY,
+							DestX:              destX,
+							DestY:              destY,
+							Radius:             216,
+							School:             "energy",
+							DamageMult:         3.79,
+							StripEnemyDefenses: true,
 						},
 						{
 							Shape:      "circle",
@@ -148,7 +159,7 @@ func (tb *TeddyBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 							DestY:      destY,
 							Radius:     144,
 							School:     "energy",
-							DamageMult: 0.01,
+							NoDamage:   true,
 							OnHitBuffs: []uint32{teddyBuffSpaceArmor, teddyBuffSpaceEDef, teddyBuffSpaceSil, teddyBuffSpaceFX},
 						},
 					},

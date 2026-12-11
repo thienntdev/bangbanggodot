@@ -9,7 +9,11 @@ const (
 	icBasicZangetsu  = uint32(339100) // Trảm Nguyệt (1.0x physical)
 	icBankaiBasic    = uint32(339106) // Thiên Tỏa Trảm Nguyệt (1.0x physical, 96px splash)
 	icBuffEmpower    = uint32(339111) // Cường hóa Kiếm Áp (3s)
+	icBuffStackAtk   = uint32(339112) // +5% ATK/tầng (tối đa 5, 5s)
+	icBuffStackPen   = uint32(339113) // +10% xuyên giáp/tầng (tối đa 5, 5s)
+	icBuffStackDR    = uint32(339114) // -10% ST kỹ năng nhận/tầng (tối đa 5, 5s)
 	icSkillSlash     = uint32(339121) // Kiếm Áp (408x72)
+	icBuffSlashTip   = uint32(339122) // Hất tung cuối vùng Kiếm Áp (0.25s)
 	icSkillE         = uint32(339201) // Quỷ Ảnh Bộ (1.25x physical)
 	icBuffEDR        = uint32(339204) // Giảm 25% sát thương nhận (2s)
 	icBuffEMark      = uint32(339210) // Dấu Tử Thần (6s)
@@ -17,7 +21,7 @@ const (
 	icBuffBkR        = uint32(339302) // Đổi R thành 339305
 	icBuffBkSp       = uint32(339303) // Đổi Space thành 339306
 	icSkillBkR       = uint32(339305) // Nguyệt Nha Tàn Nhẫn (1.65x, hất tung)
-	icSkillBkSp      = uint32(339306) // Hắc Lưu Đột Thứ (4 nhát 1.5x crit)
+	icSkillBkSp      = uint32(339306) // Hắc Lưu Đột Thứ (4 nhát 0.75x * 2.0 crit)
 	icBuffBkBasic    = uint32(339308) // Đổi đánh thường thành 339106
 	icBuffBkSlowStun = uint32(339315) // Hất tung (1.5s)
 	icObjCut         = uint32(339327) // Vật thể Hắc Lưu Đột Thứ (1.5s)
@@ -34,7 +38,7 @@ type IchigoBehavior struct {
 	DefaultBehavior
 	mu sync.Mutex
 
-	spawnBuffSent bool
+	epoch         uint64
 	eCount        int
 	eNextChargeMS int64
 
@@ -42,6 +46,7 @@ type IchigoBehavior struct {
 	bankaiUntilMS    int64
 	rUpgraded        bool
 	spUpgraded       bool
+	nextStackAtMS    int64
 
 	stepPending bool
 	stepAtMS    int64
@@ -60,7 +65,7 @@ type IchigoBehavior struct {
 
 func init() {
 	RegisterTankBehavior(10000064, func() ActorBehavior {
-		return &IchigoBehavior{}
+		return &IchigoBehavior{eCount: 3}
 	})
 }
 
@@ -68,9 +73,62 @@ func (ic *IchigoBehavior) OnSpawn(ctx *ActorContext) {
 	ic.mu.Lock()
 	defer ic.mu.Unlock()
 
-	ic.spawnBuffSent = false
+	ic.epoch++
 	ic.eCount = 3
 	ic.eNextChargeMS = 0
+	ic.empoweredUntilMS = 0
+	ic.bankaiUntilMS = 0
+	ic.rUpgraded = false
+	ic.spUpgraded = false
+	ic.nextStackAtMS = 0
+	ic.stepPending = false
+	ic.formPending = false
+	ic.cutActive = false
+}
+
+func (ic *IchigoBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	ic.mu.Lock()
+	eCnt := int8(ic.eCount)
+	ic.mu.Unlock()
+	res := ActionResult{
+		Cooldowns: []CooldownEvent{{
+			SlotNo:   1,
+			SkillID:  icSkillE,
+			HasCount: true,
+			Count:    eCnt,
+		}},
+	}
+	for _, bid := range icPassiveBuffs {
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID:   ctx.ActorID,
+			TemplateID: bid,
+			InstID:     bid,
+			Stacks:     1,
+		})
+	}
+	return res
+}
+
+func (ic *IchigoBehavior) grantPassiveStacksLocked(actorID uint32, nowMS int64) []BuffEvent {
+	if nowMS < ic.nextStackAtMS {
+		return nil
+	}
+	ic.nextStackAtMS = nowMS + 500
+	return []BuffEvent{
+		{TargetID: actorID, TemplateID: icBuffStackAtk, InstID: icBuffStackAtk, Stacks: 0, DurationMS: 5000},
+		{TargetID: actorID, TemplateID: icBuffStackPen, InstID: icBuffStackPen, Stacks: 0, DurationMS: 5000},
+		{TargetID: actorID, TemplateID: icBuffStackDR, InstID: icBuffStackDR, Stacks: 0, DurationMS: 5000},
+	}
+}
+
+func (ic *IchigoBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if ctx == nil || !ctx.Killed {
+		return ActionResult{}
+	}
+	ic.mu.Lock()
+	wasEmp := ic.empoweredUntilMS > 0
+	wasBankai := ic.bankaiUntilMS > 0
+	ic.epoch++
 	ic.empoweredUntilMS = 0
 	ic.bankaiUntilMS = 0
 	ic.rUpgraded = false
@@ -78,6 +136,19 @@ func (ic *IchigoBehavior) OnSpawn(ctx *ActorContext) {
 	ic.stepPending = false
 	ic.formPending = false
 	ic.cutActive = false
+	ic.mu.Unlock()
+
+	var res ActionResult
+	if wasEmp || wasBankai {
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icBasicZangetsu})
+	}
+	if wasBankai {
+		res.SlotSwaps = append(res.SlotSwaps,
+			SlotSwapEvent{SlotNo: 2, SkillID: icSkillSpace, PreserveCooldown: true},
+			SlotSwapEvent{SlotNo: 10, SkillID: icSkillR, PreserveCooldown: true},
+		)
+	}
+	return res
 }
 
 func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
@@ -89,57 +160,79 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	}
 
 	now := time.Now().UnixMilli()
+	isBkSp := slotNo == 2 && ic.spUpgraded && ic.bankaiUntilMS > now
+	if ctx.SlotOnCD && !isBkSp {
+		return ActionResult{}
+	}
+
 	switch slotNo {
 	case 0:
 		if ic.empoweredUntilMS > now {
 			ic.empoweredUntilMS = 0
+			midX, midY := Aimed(ctx.PosX, ctx.PosY, destX, destY, 240, true)
 			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 408, true)
 			healPct := 0.10
 			if ctx.Config != nil && ctx.Config.HP > 0 && ctx.Config.Combat.Attack > 0 {
 				healPct = ctx.Config.Combat.Attack / float64(ctx.Config.HP)
 			}
+			basicID := icBasicZangetsu
+			if ic.bankaiUntilMS > now {
+				basicID = icBankaiBasic
+			}
+			actorID := ctx.ActorID
 			return ActionResult{
 				BypassMPCost: true,
-				SlotSwaps: []SlotSwapEvent{{
-					SlotNo: 0,
-					SkillID: func() uint32 {
-						if ic.bankaiUntilMS > now {
-							return icBankaiBasic
-						}
-						return icBasicZangetsu
-					}(),
-				}},
-				Buffs: []BuffEvent{{Remove: true, TargetID: ctx.ActorID, TemplateID: icBuffEmpower}},
+				SlotSwaps:    []SlotSwapEvent{{SlotNo: 0, SkillID: basicID}},
+				Buffs:        []BuffEvent{{Remove: true, TargetID: actorID, InstID: icBuffEmpower}},
 				Skills: []SkillEvent{{
 					Template: icSkillSlash,
-					TargetID: ctx.ActorID,
+					TargetID: actorID,
 					StartX:   ctx.PosX,
 					StartY:   ctx.PosY,
 					DestX:    tx,
 					DestY:    ty,
 				}},
-				AreaHits: []AreaHitEvent{{
-					Shape:      "rect",
-					Template:   icSkillSlash,
-					StartX:     ctx.PosX,
-					StartY:     ctx.PosY,
-					DestX:      tx,
-					DestY:      ty,
-					Radius:     408,
-					HalfWidth:  36,
-					School:     "physical",
-					DamageMult: 1.0,
-					Basic:      true,
-					OnAreaHit: func(hitCount int) ActionResult {
-						if hitCount <= 0 {
-							return ActionResult{}
-						}
-						return ActionResult{
-							MPGain:         15,
-							HealSelfMaxPct: healPct,
-						}
+				AreaHits: []AreaHitEvent{
+					{
+						Shape:      "rect",
+						Template:   icSkillSlash,
+						StartX:     ctx.PosX,
+						StartY:     ctx.PosY,
+						DestX:      midX,
+						DestY:      midY,
+						Radius:     240,
+						HalfWidth:  36,
+						School:     "physical",
+						DamageMult: 1.0,
+						Basic:      true,
+						OnAreaHit: func(hitCount int) ActionResult {
+							if hitCount <= 0 {
+								return ActionResult{}
+							}
+							return ActionResult{MPGain: 15, HealSelfMaxPct: healPct}
+						},
 					},
-				}},
+					{
+						Shape:      "rect",
+						Template:   icSkillSlash,
+						StartX:     midX,
+						StartY:     midY,
+						DestX:      tx,
+						DestY:      ty,
+						Radius:     168,
+						HalfWidth:  36,
+						School:     "physical",
+						DamageMult: 1.5, // Distal tip +50% damage + 0.25s knockup (339122)
+						Basic:      true,
+						OnHitBuffs: []uint32{icBuffSlashTip},
+						OnAreaHit: func(hitCount int) ActionResult {
+							if hitCount <= 0 {
+								return ActionResult{}
+							}
+							return ActionResult{MPGain: 15, HealSelfMaxPct: healPct}
+						},
+					},
+				},
 			}
 		}
 
@@ -179,18 +272,31 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		ic.stepDestY = ly
 		return ActionResult{
 			MPGain: -40,
+			Buffs: []BuffEvent{{
+				TargetID:   ctx.ActorID,
+				TemplateID: 339207,
+				InstID:     339207,
+				Stacks:     1,
+				DurationMS: 50,
+			}},
 			Cooldowns: []CooldownEvent{{
-				SlotNo:     1,
-				SkillID:    icSkillE,
-				CooldownMS: 1500,
+				SlotNo:       1,
+				SkillID:      icSkillE,
+				CooldownMS:   1500,
+				HasCount:     true,
+				Count:        int8(ic.eCount),
+				NextChargeMS: uint64(ic.eNextChargeMS),
 			}},
 		}
 
 	case 2:
-		if ic.spUpgraded && ic.bankaiUntilMS > now {
+		if isBkSp {
 			ic.spUpgraded = false
 			ic.empoweredUntilMS = now + 3000
 			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
+			if _, nx, ny, ok := ctx.NearestEnemy(ctx.PosX, ctx.PosY, 600); ok {
+				tx, ty = nx, ny
+			}
 			lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
 			ic.cutActive = true
 			ic.cutNextMS = now + 375
@@ -209,26 +315,28 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 					MoveType: 5,
 				}},
 				SlotSwaps: []SlotSwapEvent{
-					{SlotNo: 2, SkillID: icSkillSpace},
+					{SlotNo: 2, SkillID: icSkillSpace, PreserveCooldown: true},
 					{SlotNo: 0, SkillID: icSkillSlash},
 				},
 				Objects: []ObjectEvent{{
-					Template: icObjCut,
-					PosX:     lx,
-					PosY:     ly,
-					Camp:     ctx.Camp,
-					OwnerID:  ctx.ActorID,
-					LifeMS:   1500,
+					Template:        icObjCut,
+					PosX:            lx,
+					PosY:            ly,
+					Camp:            ctx.Camp,
+					OwnerID:         ctx.ActorID,
+					LifeMS:          1500,
+					DestroyOnExpire: true,
 				}},
 				Buffs: []BuffEvent{
-					{Remove: true, TargetID: ctx.ActorID, TemplateID: icBuffBkSp},
-					{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, Stacks: 1, DurationMS: 3000},
+					{Remove: true, TargetID: ctx.ActorID, InstID: icBuffBkSp},
+					{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, InstID: icBuffEmpower, Stacks: 1, DurationMS: 3000},
 				},
 			}
 			for _, bid := range icCutSelfBuffs {
 				res.Buffs = append(res.Buffs, BuffEvent{
 					TargetID:   ctx.ActorID,
 					TemplateID: bid,
+					InstID:     bid,
 					Stacks:     1,
 					DurationMS: 1500,
 				})
@@ -257,11 +365,9 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 
 	case 3, 10:
 		skill := icSkillR
-		debuff := icBuffRSlow
 		upgraded := ic.rUpgraded && ic.bankaiUntilMS > now
 		if upgraded {
 			skill = icSkillBkR
-			debuff = icBuffBkSlowStun
 			ic.rUpgraded = false
 		}
 		ic.empoweredUntilMS = now + 3000
@@ -277,25 +383,25 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				{SlotNo: 0, SkillID: icSkillSlash},
 			},
 			Buffs: []BuffEvent{
-				{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, Stacks: 1, DurationMS: 3000},
+				{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, InstID: icBuffEmpower, Stacks: 1, DurationMS: 3000},
 			},
 			Fires: []FireEvent{{
-				Template:   skill,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      tx,
-				DestY:      ty,
-				Speed:      750,
-				DamageMult: 1.65,
-				School:     "physical",
-				Piercing:   true,
+				Template:     skill,
+				StartX:       ctx.PosX,
+				StartY:       ctx.PosY,
+				DestX:        tx,
+				DestY:        ty,
+				Speed:        750,
+				DamageMult:   1.65,
+				School:       "physical",
+				Piercing:     true,
+				ThroughWalls: true,
 			}},
 		}
 		if upgraded {
 			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: slotNo, SkillID: icSkillR})
-			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: icBuffBkR})
+			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: icBuffBkR})
 		}
-		_ = debuff
 		return res
 	}
 
@@ -303,29 +409,37 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 }
 
 func (ic *IchigoBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
+	now := time.Now().UnixMilli()
 	switch template {
 	case icBankaiBasic:
 		return ActionResult{
 			AreaHits: []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   icBankaiBasic,
-				StartX:     ctx.TargetX,
-				StartY:     ctx.TargetY,
-				DestX:      ctx.TargetX,
-				DestY:      ctx.TargetY,
-				Radius:     96,
-				School:     "physical",
-				DamageMult: 1.0,
-				Basic:      true,
+				Shape:           "circle",
+				Template:        icBankaiBasic,
+				StartX:          ctx.TargetX,
+				StartY:          ctx.TargetY,
+				DestX:           ctx.TargetX,
+				DestY:           ctx.TargetY,
+				Radius:          96,
+				School:          "physical",
+				DamageMult:      1.0,
+				Basic:           true,
+				ExcludeTargetID: targetID,
 			}},
 		}
 	case icSkillR:
+		ic.mu.Lock()
+		stacks := ic.grantPassiveStacksLocked(ctx.ActorID, now)
+		ic.mu.Unlock()
 		return ActionResult{
-			Buffs: []BuffEvent{{TargetID: targetID, TemplateID: icBuffRSlow, Stacks: 1, DurationMS: 1500}},
+			Buffs: append([]BuffEvent{{TargetID: targetID, TemplateID: icBuffRSlow, InstID: icBuffRSlow, Stacks: 1, DurationMS: 1500}}, stacks...),
 		}
 	case icSkillBkR:
+		ic.mu.Lock()
+		stacks := ic.grantPassiveStacksLocked(ctx.ActorID, now)
+		ic.mu.Unlock()
 		return ActionResult{
-			Buffs: []BuffEvent{{TargetID: targetID, TemplateID: icBuffBkSlowStun, Stacks: 1, DurationMS: 1500}},
+			Buffs: append([]BuffEvent{{TargetID: targetID, TemplateID: icBuffBkSlowStun, InstID: icBuffBkSlowStun, Stacks: 1, DurationMS: 1500}}, stacks...),
 		}
 	}
 	return ActionResult{}
@@ -336,21 +450,11 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer ic.mu.Unlock()
 
 	var res ActionResult
-	if !ic.spawnBuffSent {
-		ic.spawnBuffSent = true
-		for _, bid := range icPassiveBuffs {
-			res.Buffs = append(res.Buffs, BuffEvent{
-				TargetID:   ctx.ActorID,
-				TemplateID: bid,
-				Stacks:     1,
-				DurationMS: 0,
-			})
-		}
-	}
-
+	eChanged := false
 	for ic.eNextChargeMS != 0 && ic.eNextChargeMS <= nowMs {
 		if ic.eCount < 3 {
 			ic.eCount++
+			eChanged = true
 		}
 		if ic.eCount < 3 {
 			ic.eNextChargeMS += 6000
@@ -358,10 +462,42 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			ic.eNextChargeMS = 0
 		}
 	}
+	if eChanged {
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+			SlotNo:       1,
+			SkillID:      icSkillE,
+			HasCount:     true,
+			Count:        int8(ic.eCount),
+			NextChargeMS: uint64(ic.eNextChargeMS),
+		})
+	}
+
+	if ic.empoweredUntilMS > 0 && nowMs >= ic.empoweredUntilMS {
+		ic.empoweredUntilMS = 0
+		basicID := icBasicZangetsu
+		if ic.bankaiUntilMS > nowMs {
+			basicID = icBankaiBasic
+		}
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: basicID})
+	}
+
+	if ic.bankaiUntilMS > 0 && nowMs >= ic.bankaiUntilMS {
+		ic.bankaiUntilMS = 0
+		ic.rUpgraded = false
+		ic.spUpgraded = false
+		if ic.empoweredUntilMS <= nowMs {
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icBasicZangetsu})
+		}
+		res.SlotSwaps = append(res.SlotSwaps,
+			SlotSwapEvent{SlotNo: 2, SkillID: icSkillSpace, PreserveCooldown: true},
+			SlotSwapEvent{SlotNo: 10, SkillID: icSkillR, PreserveCooldown: true},
+		)
+	}
 
 	if ic.stepPending && nowMs >= ic.stepAtMS {
 		ic.stepPending = false
 		ic.empoweredUntilMS = nowMs + 3000
+		actorID := ctx.ActorID
 		res.DamageReducePct = 0.25
 		res.DamageReduceMS = 2000
 		res.Moves = append(res.Moves, MoveEvent{
@@ -373,8 +509,8 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icSkillSlash})
 		res.Buffs = append(res.Buffs,
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: icBuffEDR, Stacks: 1, DurationMS: 2000},
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, Stacks: 1, DurationMS: 3000},
+			BuffEvent{TargetID: actorID, TemplateID: icBuffEDR, InstID: icBuffEDR, Stacks: 1, DurationMS: 2000},
+			BuffEvent{TargetID: actorID, TemplateID: icBuffEmpower, InstID: icBuffEmpower, Stacks: 1, DurationMS: 3000},
 		)
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape:      "circle",
@@ -387,6 +523,15 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			School:     "physical",
 			DamageMult: 1.25,
 			OnHitBuffs: []uint32{icBuffEMark},
+			OnAreaHit: func(hitCount int) ActionResult {
+				if hitCount <= 0 {
+					return ActionResult{}
+				}
+				ic.mu.Lock()
+				stacks := ic.grantPassiveStacksLocked(actorID, time.Now().UnixMilli())
+				ic.mu.Unlock()
+				return ActionResult{Buffs: stacks}
+			},
 		})
 	}
 
@@ -408,7 +553,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			SlotSwapEvent{SlotNo: 2, SkillID: icSkillBkSp},
 			SlotSwapEvent{SlotNo: 10, SkillID: icSkillBkR},
 		)
-		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, Stacks: 1, DurationMS: 3000})
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, InstID: icBuffEmpower, Stacks: 1, DurationMS: 3000})
 		for _, bid := range icBankaiBuffs {
 			dur := uint32(10000)
 			if bid == 339301 || bid == 339309 {
@@ -417,6 +562,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID:   ctx.ActorID,
 				TemplateID: bid,
+				InstID:     bid,
 				Stacks:     1,
 				DurationMS: dur,
 			})
@@ -426,6 +572,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	if ic.cutActive && nowMs >= ic.cutNextMS {
 		ic.cutCount++
 		ic.cutNextMS += 375
+		actorID := ctx.ActorID
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape:      "circle",
 			Template:   icSkillBkSp,
@@ -435,8 +582,18 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			DestY:      ic.cutY,
 			Radius:     96,
 			School:     "physical",
-			DamageMult: 1.5,
+			DamageMult: 0.75, // In-game text: "4 lần 75% STVL + chí mạng" -> 0.75 * 2.0 = 1.5x per hit
 			ForceCrit:  true,
+			OnHitBuffs: []uint32{icBuffBkSlowStun},
+			OnAreaHit: func(hitCount int) ActionResult {
+				if hitCount <= 0 {
+					return ActionResult{}
+				}
+				ic.mu.Lock()
+				stacks := ic.grantPassiveStacksLocked(actorID, time.Now().UnixMilli())
+				ic.mu.Unlock()
+				return ActionResult{Buffs: stacks}
+			},
 		})
 		if ic.cutCount >= 4 {
 			ic.cutActive = false
@@ -444,7 +601,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 				res.Buffs = append(res.Buffs, BuffEvent{
 					Remove:     true,
 					TargetID:   ctx.ActorID,
-					TemplateID: bid,
+					InstID:     bid,
 				})
 			}
 		}

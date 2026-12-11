@@ -8,7 +8,7 @@ import (
 
 func init() {
 	RegisterTankBehavior(10000008, func() ActorBehavior {
-		return &SpiderManBehavior{}
+		return &SpiderManBehavior{rCount: 3}
 	})
 }
 
@@ -126,7 +126,7 @@ func (s *SpiderManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID 
 		return s.useSkillE(ctx, now)
 	case 2:
 		return s.useSkillSpace(ctx)
-	case 10:
+	case 3, 10:
 		return s.useSkillR(ctx, now)
 	}
 	return ActionResult{}
@@ -169,7 +169,7 @@ func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult 
 						DestX:      destX,
 						DestY:      destY,
 						Speed:      686,
-						DamageMult: 1.5,
+						DamageMult: 1.05, // In-game text (garage.json 303401): 105% Energy Damage
 						School:     "energy",
 						Basic:      true,
 					}},
@@ -275,7 +275,7 @@ func (s *SpiderManBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult
 				return ActionResult{}
 			}
 			return ActionResult{
-				MPGain: 25 * int32(hitCount),
+				MPGain: 25, // In-game text (garage.json 303201): "+25 MP (chỉ hồi một lần mỗi lần lao)"
 				Buffs: []BuffEvent{
 					{TargetID: actorID, TemplateID: spiderBuffSpdStack, InstID: spiderBuffSpdStack, Stacks: 0, DurationMS: 3000},
 					{TargetID: actorID, TemplateID: spiderBuffVampStack, InstID: spiderBuffVampStack, Stacks: 0, DurationMS: 3000},
@@ -658,7 +658,7 @@ func (s *SpiderManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult 
 				DestY:          f.y,
 				Radius:         300,
 				School:         "energy",
-				DamageMult:     0.6,
+				DamageMult:     0.30, // In-game text (garage.json 303301): 30% Energy Damage/s
 				SkipStructures: true,
 				OnHitBuffs:     []uint32{spiderBuffFieldSlow, spiderBuffFieldVuln},
 				OnAreaHit: func(hitCount int) ActionResult {
@@ -674,13 +674,13 @@ func (s *SpiderManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult 
 				},
 			})
 			if math.Hypot(float64(ctx.PosX-f.x), float64(ctx.PosY-f.y)) <= 300 {
-				res.MPGain += 20
+				res.MPGain += 10 // In-game text (garage.json 303301): +10 MP/s
 				res.CooldownPcts = append(res.CooldownPcts,
-					CooldownPctEvent{SlotNo: 1, SkillID: spiderSkillE, Factor: 0.7},
-					CooldownPctEvent{SlotNo: 10, SkillID: spiderSkillR, Factor: 0.7},
+					CooldownPctEvent{SlotNo: 1, SkillID: spiderSkillE, ReduceMS: 1000}, // +100% CDR speed
+					CooldownPctEvent{SlotNo: 10, SkillID: spiderSkillR, ReduceMS: 1000},
 				)
 				if s.rNextChargeMS > 0 {
-					s.rNextChargeMS -= 2000
+					s.rNextChargeMS -= 1000
 					if s.rNextChargeMS <= nowMS {
 						prevCount := s.rCount
 						for s.rCount < 3 && nowMS >= s.rNextChargeMS {

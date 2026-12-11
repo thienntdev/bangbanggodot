@@ -487,11 +487,19 @@ func canCastSlotLocked(s *MemberState, slotNo uint8, nowMS int64) bool {
 		case BuffEffectStun:
 			return false
 		case BuffEffectBanSkills:
-			if slotNo != 0 && (b.EffectValB == 0 || (mask != 0 && b.EffectValB&mask != 0)) {
+			slotMask := int32(b.EffectValB)
+			if slotMask == 0 {
+				slotMask = int32(b.EffectValA)
+			}
+			if slotNo != 0 && (slotMask == 0 || (mask != 0 && slotMask&mask != 0)) {
 				return false
 			}
 		case BuffEffectBanActions:
-			if b.EffectValB == 0 || (mask != 0 && b.EffectValB&mask != 0) {
+			slotMask := int32(b.EffectValB)
+			if slotMask == 0 {
+				slotMask = int32(b.EffectValA)
+			}
+			if slotMask == 0 || (mask != 0 && slotMask&mask != 0) {
 				return false
 			}
 		}

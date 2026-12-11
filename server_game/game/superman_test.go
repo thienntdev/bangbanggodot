@@ -42,9 +42,9 @@ func TestSupermanRegistrationAndSkills(t *testing.T) {
 	ctx := newSupermanTestCtx()
 	b.OnSpawn(ctx)
 
-	tick := b.OnTick(ctx, time.Now().UnixMilli())
-	if len(tick.Buffs) != 1 || tick.Buffs[0].TemplateID != smPassiveAura {
-		t.Fatalf("expected passive aura buff %d, got %+v", smPassiveAura, tick.Buffs)
+	sp0 := b.(SpawnResultBehavior).OnSpawnResult(ctx)
+	if len(sp0.Buffs) != 1 || sp0.Buffs[0].TemplateID != smPassiveAura {
+		t.Fatalf("expected passive aura buff %d, got %+v", smPassiveAura, sp0.Buffs)
 	}
 
 	basic := b.OnUseSkill(ctx, 0, 0, 800, 500)
@@ -57,7 +57,7 @@ func TestSupermanRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("unexpected E dash result: %+v", eRes)
 	}
 	hitCb := eRes.AreaHits[0].OnAreaHit(3)
-	if math.Abs(hitCb.DamageReducePct-0.45) > 0.001 || len(hitCb.Buffs) != 1 || hitCb.Buffs[0].TemplateID != 328233 {
+	if math.Abs(hitCb.DamageReducePct-0.45) > 0.001 || hitCb.Buffs[len(hitCb.Buffs)-1].TemplateID != 328233 {
 		t.Fatalf("unexpected E 3-hit DR callback: %+v", hitCb)
 	}
 

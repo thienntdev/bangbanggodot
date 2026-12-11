@@ -39,7 +39,7 @@ type KakashiBehavior struct {
 	DefaultBehavior
 	mu sync.Mutex
 
-	spawnBuffSent bool
+	epoch uint64
 
 	empoweredUntilMS int64
 	passiveCDUntilMS int64
@@ -69,12 +69,25 @@ func (k *KakashiBehavior) OnSpawn(ctx *ActorContext) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	k.spawnBuffSent = false
+	k.epoch++
 	k.empoweredUntilMS = 0
 	k.passiveCDUntilMS = 0
 	k.counterUntilMS = 0
 	k.thunderPending = false
 	k.kamuiActive = false
+}
+
+func (k *KakashiBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	var res ActionResult
+	for _, bid := range kkPassiveBuffs {
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID:   ctx.ActorID,
+			TemplateID: bid,
+			InstID:     bid,
+			Stacks:     1,
+		})
+	}
+	return res
 }
 
 func (k *KakashiBehavior) triggerSubstitute(ctx *ActorContext, now int64, lethal bool) ActionResult {
@@ -93,12 +106,13 @@ func (k *KakashiBehavior) triggerSubstitute(ctx *ActorContext, now int64, lethal
 			DestY:    ctx.PosY,
 		}},
 		Objects: []ObjectEvent{{
-			Template: kkObjWood,
-			PosX:     ctx.PosX,
-			PosY:     ctx.PosY,
-			Camp:     ctx.Camp,
-			OwnerID:  ctx.ActorID,
-			LifeMS:   2500,
+			Template:        kkObjWood,
+			PosX:            ctx.PosX,
+			PosY:            ctx.PosY,
+			Camp:            ctx.Camp,
+			OwnerID:         ctx.ActorID,
+			LifeMS:          2500,
+			DestroyOnExpire: true,
 		}},
 	}
 	for _, bid := range kkSubBuffs {
@@ -112,6 +126,7 @@ func (k *KakashiBehavior) triggerSubstitute(ctx *ActorContext, now int64, lethal
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID:   ctx.ActorID,
 			TemplateID: bid,
+			InstID:     bid,
 			Stacks:     1,
 			DurationMS: dur,
 		})
@@ -124,6 +139,10 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	defer k.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	isEarlyClose := slotNo == 2 && k.kamuiActive
+	if ctx.SlotOnCD && !isEarlyClose {
+		return ActionResult{}
+	}
 	switch slotNo {
 	case 0:
 		if k.empoweredUntilMS > now {
@@ -137,24 +156,26 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			return ActionResult{
 				BypassMPCost: true,
 				ImmuneMS:     500,
+				SlotSwaps:    []SlotSwapEvent{{SlotNo: 0, SkillID: kkBasicDart}},
 				Moves: []MoveEvent{{
 					TargetID: 0,
 					DestX:    lx,
 					DestY:    ly,
 					Speed:    0,
-					MoveType: 3,
+					MoveType: 5,
 				}},
 				Buffs: []BuffEvent{
-					{Remove: true, TargetID: ctx.ActorID, TemplateID: kkBuffEmpower},
-					{TargetID: ctx.ActorID, TemplateID: kkBuffThVanish, Stacks: 1, DurationMS: 500},
+					{Remove: true, TargetID: ctx.ActorID, InstID: kkBuffEmpower},
+					{TargetID: ctx.ActorID, TemplateID: kkBuffThVanish, InstID: kkBuffThVanish, Stacks: 1, DurationMS: 500},
 				},
 				Objects: []ObjectEvent{{
-					Template: kkObjThWarn,
-					PosX:     lx,
-					PosY:     ly,
-					Camp:     ctx.Camp,
-					OwnerID:  ctx.ActorID,
-					LifeMS:   450,
+					Template:        kkObjThWarn,
+					PosX:            lx,
+					PosY:            ly,
+					Camp:            ctx.Camp,
+					OwnerID:         ctx.ActorID,
+					LifeMS:          450,
+					DestroyOnExpire: true,
 				}},
 				Skills: []SkillEvent{{
 					Template: kkSkillThunder,
@@ -192,8 +213,9 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				CooldownMS: 10000,
 			}},
 			Buffs: []BuffEvent{
-				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
+				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
 			},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkSkillThunder}},
 			Skills: []SkillEvent{{
 				Template: kkSkillE,
 				TargetID: targetID,
@@ -247,18 +269,18 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				SkillID:    kkSkillSpace,
 				CooldownMS: 30000,
 			}},
-			SlotSwaps: []SlotSwapEvent{{
-				SlotNo:  2,
-				SkillID: kkSkillSpClose,
-			}},
+			SlotSwaps: []SlotSwapEvent{
+				{SlotNo: 0, SkillID: kkSkillThunder},
+				{SlotNo: 2, SkillID: kkSkillSpClose},
+			},
 			Buffs: []BuffEvent{
-				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
-				{TargetID: ctx.ActorID, TemplateID: kkBuffKmSwap, Stacks: 1, DurationMS: 3000},
-				{TargetID: ctx.ActorID, TemplateID: kkBuffKmLock, Stacks: 1, DurationMS: 1000},
+				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
+				{TargetID: ctx.ActorID, TemplateID: kkBuffKmSwap, InstID: kkBuffKmSwap, Stacks: 1, DurationMS: 3000},
+				{TargetID: ctx.ActorID, TemplateID: kkBuffKmLock, InstID: kkBuffKmLock, Stacks: 1, DurationMS: 1000},
 			},
 			Objects: []ObjectEvent{
 				{Template: kkObjKamui1, PosX: ctx.PosX, PosY: ctx.PosY, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 3000, DestroyOnExpire: true},
-				{Template: kkObjKamui2, PosX: ctx.PosX, PosY: ctx.PosY, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 3000},
+				{Template: kkObjKamui2, PosX: ctx.PosX, PosY: ctx.PosY, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 3000, DestroyOnExpire: true},
 			},
 			Skills: []SkillEvent{{
 				Template: kkSkillSpace,
@@ -297,10 +319,11 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				Speed:    720,
 				MoveType: 3,
 			}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkSkillThunder}},
 			Buffs: []BuffEvent{
-				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
-				{TargetID: ctx.ActorID, TemplateID: kkBuffRDash, Stacks: 1, DurationMS: 1000},
-				{TargetID: ctx.ActorID, TemplateID: kkBuffRCounter, Stacks: 1, DurationMS: 2000},
+				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
+				{TargetID: ctx.ActorID, TemplateID: kkBuffRDash, InstID: kkBuffRDash, Stacks: 1, DurationMS: 1000},
+				{TargetID: ctx.ActorID, TemplateID: kkBuffRCounter, InstID: kkBuffRCounter, Stacks: 1, DurationMS: 2000},
 			},
 			Skills: []SkillEvent{{
 				Template: kkSkillR,
@@ -336,7 +359,8 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 						Buffs: []BuffEvent{{
 							TargetID:   ctx.ActorID,
 							TemplateID: kkBuffMark,
-							Stacks:     1,
+							InstID:     kkBuffMark,
+							Stacks:     0,
 							DurationMS: 5000,
 						}},
 					}
@@ -353,8 +377,25 @@ func (k *KakashiBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	defer k.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if ctx.Config != nil && ctx.Config.HP <= 0 && now >= k.passiveCDUntilMS {
+	if (ctx.Killed || ctx.Rescued) && now >= k.passiveCDUntilMS {
 		return k.triggerSubstitute(ctx, now, true)
+	}
+	if ctx.Killed {
+		wasEmp := k.empoweredUntilMS > 0
+		wasKamui := k.kamuiActive
+		k.epoch++
+		k.empoweredUntilMS = 0
+		k.counterUntilMS = 0
+		k.thunderPending = false
+		k.kamuiActive = false
+		var res ActionResult
+		if wasEmp {
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkBasicDart})
+		}
+		if wasKamui {
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: kkSkillSpace, PreserveCooldown: true})
+		}
+		return res
 	}
 	if isSkill && damage > 0 && k.counterUntilMS > now {
 		k.counterUntilMS = 0
@@ -362,7 +403,7 @@ func (k *KakashiBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		res.Buffs = append(res.Buffs, BuffEvent{
 			Remove:     true,
 			TargetID:   ctx.ActorID,
-			TemplateID: kkBuffRCounter,
+			InstID:     kkBuffRCounter,
 		})
 		return res
 	}
@@ -374,16 +415,9 @@ func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer k.mu.Unlock()
 
 	var res ActionResult
-	if !k.spawnBuffSent {
-		k.spawnBuffSent = true
-		for _, bid := range kkPassiveBuffs {
-			res.Buffs = append(res.Buffs, BuffEvent{
-				TargetID:   ctx.ActorID,
-				TemplateID: bid,
-				Stacks:     1,
-				DurationMS: 0,
-			})
-		}
+	if k.empoweredUntilMS > 0 && nowMs >= k.empoweredUntilMS {
+		k.empoweredUntilMS = 0
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkBasicDart})
 	}
 
 	if k.thunderPending && nowMs >= k.thunderAtMS {
@@ -396,7 +430,7 @@ func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			DestX:      k.thunderX,
 			DestY:      k.thunderY,
 			Radius:     120,
-			School:     "energy",
+			School:     "true", // In-game text: "gây 100% Sát Thương Chuẩn"
 			DamageMult: 1.0,
 			Basic:      true,
 			OnHitBuffs: []uint32{kkBuffThStun},
@@ -418,6 +452,7 @@ func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 				DestX:      k.kamuiX,
 				DestY:      k.kamuiY,
 				Radius:     192,
+				NoDamage:   true,
 				OnHitBuffs: []uint32{kkBuffKmStop, kkBuffKmDR},
 			})
 		}

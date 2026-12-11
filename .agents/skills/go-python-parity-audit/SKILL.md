@@ -27,6 +27,7 @@ Dùng skill này khi cần kiểm tra, so sánh và đồng bộ logic giữa **
 >    - Khi triển khai sửa/migrate, **chia nhỏ từng đầu mục** (`Chỉ số & Assets` → `Đánh thường` → `Nội tại/Spawn` → `E` → `Space` → `R` → `Phi chức năng & Bot AI` → `Test xuyên tầng`), làm xong mục nào note/đánh dấu `[x]` lại rồi **recheck tiến độ** cuối cùng.
 > 7. **Ưu tiên tài liệu mô tả chiêu cho cả số liệu lẫn ràng buộc đặc biệt:** Các số liệu (%, dmg, thời lượng, phạm vi, CD) và quy định phụ (*không gây sát thương lên công trình*, *giảm X% sát thương lên công trình*, *không kích hoạt tán xạ/liên xạ*, *bị khống chế sẽ ngắt*, *không xuyên tường*...) trong `tips.json` / `garage.json` / `szDesc` luôn được **ưu tiên số 1** ngay cả khi Python khác hoặc bỏ sót.
 > 8. **Không được để logic Go khác cả Mô tả chiêu lẫn Python:** Tuyệt đối không tự ý chế logic riêng hoặc giữ bản xấp xỉ sai lệch; mọi sai khác đều phải được sửa chuẩn (hoặc đánh dấu tạm gác nếu lệch ~50%).
+> 9. **Bắt buộc sửa dứt điểm tới 100% (Cấm dừng ở 97–99%):** Khi tank dưới ngưỡng tạm gác (`< 50%`), **tuyệt đối không viện cớ ngại đụng tầng engine dùng chung (`ActorContext`, `BattleState`, `handler_battle.go`, `battle_aoe.go`, `buff_system.go`) hay bỏ sót edge-case/handler test để dừng ở 97–99%**. Mọi sai khác đã phát hiện ở cả tầng tank lẫn tầng engine/handler đều phải được sửa triệt để tới **100%**.
 
 ---
 

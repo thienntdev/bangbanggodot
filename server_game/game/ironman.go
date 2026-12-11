@@ -513,6 +513,23 @@ func (im *IronManBehavior) OnBulletHit(ctx *ActorContext, template uint32, targe
 			{TargetID: targetID, TemplateID: ironBuffRMark, InstID: ironBuffRMark, Stacks: 1, DurationMS: 1000},
 			{TargetID: targetID, TemplateID: ironBuffRSlow, InstID: ironBuffRSlow, Stacks: 1, DurationMS: 2500},
 		},
+		AreaHits: []AreaHitEvent{{
+			Shape:           "circle",
+			Template:        ironSkillR,
+			StartX:          ctx.TargetX,
+			StartY:          ctx.TargetY,
+			DestX:           ctx.TargetX,
+			DestY:           ctx.TargetY,
+			Radius:          144,
+			School:          "physical",
+			DamageMult:      2.67,
+			SkipStructures:  true,
+			ExcludeTargetID: targetID,
+			OnHitBuffs:      []uint32{ironBuffRMark, ironBuffRSlow},
+			ConditionalBuffs: []BuffEvent{{
+				TemplateID: ironBuffComboStun, InstID: ironBuffComboStun, Stacks: 1, DurationMS: 1000, RequireBuff: ironBuffEMark,
+			}},
+		}},
 	}
 }
 
@@ -523,9 +540,15 @@ func (im *IronManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 	now := time.Now().UnixMilli()
 	var res ActionResult
 
-	if im.shieldActive && im.shieldHP > 0 && damage > 0 {
-		im.shieldHP -= damage
-		if im.shieldHP <= 0 {
+	if im.shieldActive {
+		broken := ctx.ShieldBroken
+		if !broken && ctx.MaxHP == 0 && im.shieldHP > 0 && damage > 0 {
+			im.shieldHP -= damage
+			if im.shieldHP <= 0 {
+				broken = true
+			}
+		}
+		if broken {
 			im.shieldActive = false
 			im.shieldHP = 0
 			im.shieldEpoch++

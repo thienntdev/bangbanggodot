@@ -105,6 +105,8 @@ const PREVIEW_LABEL_H: float = 22.0
 const PREVIEW_LABEL_GUTTER: float = 2.0
 
 
+const PREVIEW_MAX_SIZE: Vector2 = Vector2(160.0, 118.0)
+const MINI_PREVIEWS: Array = [1, 4, 9, 10]
 const PREVIEWS: Array = [1, 4, 7, 9, 10, 12, 14, 17, 18, 19, 20, 21, 30, 34, 35, 36, 37, 40, 50, 70, 101, 102, 103, 104, 130, 152, 166, 167, 169, 170, 175, 177, 333, 334, 1201, 1202]
 
 
@@ -667,15 +669,21 @@ func _map_box(c: Vector2, map_id: int) -> void :
 
 
 static func preview_path(map_id: int) -> String:
-	return "l/map/mini%d.webp" % map_id if PREVIEWS.has(map_id) else ""
+	if MINI_PREVIEWS.has(map_id):
+		return "l/map/mini%d.webp" % map_id
+	return "m/%d/minimap.webp" % map_id if map_id > 0 else ""
 
 
 
 static func map_box_layout(image: Vector2) -> Dictionary:
-	var frame: Vector2 = image + Vector2(6, 6) if image != Vector2.ZERO else Vector2.ZERO
+	var shown: Vector2 = image
+	if shown != Vector2.ZERO and (shown.x > PREVIEW_MAX_SIZE.x or shown.y > PREVIEW_MAX_SIZE.y):
+		var scale: float = minf(PREVIEW_MAX_SIZE.x / shown.x, PREVIEW_MAX_SIZE.y / shown.y)
+		shown = (shown * scale).round()
+	var frame: Vector2 = shown + Vector2(6, 6) if shown != Vector2.ZERO else Vector2.ZERO
 	var gap: float = PREVIEW_GAP if frame != Vector2.ZERO else 0.0
 	var top: float = PREVIEW_MID_Y - (frame.y + gap + PREVIEW_LABEL_H) / 2.0
-	return {"frame": Rect2(Vector2( - frame.x / 2.0, top), frame), "image": Rect2(Vector2( - frame.x / 2.0 + 3.0, top + 3.0), image), 
+	return {"frame": Rect2(Vector2( - frame.x / 2.0, top), frame), "image": Rect2(Vector2( - frame.x / 2.0 + 3.0, top + 3.0), shown), 
 		"label_top": top + frame.y + gap}
 
 

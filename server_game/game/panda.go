@@ -485,6 +485,19 @@ func (p *PandaBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	defer p.mu.Unlock()
 
 	var res ActionResult
+	if ctx != nil && ctx.Controlled {
+		if p.readySkill == pandaSkillSpace {
+			p.readySkill = 0
+			p.castEpoch++
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: pandaSkillSpace})
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: pandaSkillSpace, CooldownMS: 20000})
+		}
+		if p.rolling {
+			p.rolling = false
+			p.castEpoch++
+			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: pandaBuffRRoll, InstID: pandaBuffRRoll, Remove: true})
+		}
+	}
 	if p.readySkill == pandaSkillSpace && p.spaceTargetID != 0 && ctx != nil {
 		for _, a := range ctx.Actors {
 			if a.ID == p.spaceTargetID {

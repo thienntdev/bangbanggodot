@@ -52,7 +52,7 @@ func TestTeddyBasicDebuffsEAndSpace(t *testing.T) {
 
 	// Space: 1000ms travel -> 216px 3.79x energy + 144px 4 debuffs
 	sp := beh.OnUseSkill(ctx, 2, teddySkillSpace, 800, 500)
-	if !sp.BypassMPCost || len(sp.Fires) != 1 || !sp.Fires[0].Piercing {
+	if !sp.BypassMPCost || len(sp.Fires) != 1 || !sp.Fires[0].IgnoreActors || !sp.Fires[0].ThroughWalls {
 		t.Fatalf("unexpected Space launch: %+v", sp)
 	}
 	det := sp.Delayed[0].Run()

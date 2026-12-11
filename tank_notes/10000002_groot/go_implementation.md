@@ -30,7 +30,7 @@
 | Nội tại (`416101`) | `hp < 80% MaxHP` (ICD 10s): `cleanse`, hồi `5%` + `3x2%`, `416105 (+25% Def 3s)` | `CleanseCC`, hồi `5%` + `3x2%`, `416105 (+25% Def 3s)` | **Xấp xỉ** (ngưỡng `<80%` ước lượng qua `estHP` do `OnTakeDamage` chưa truyền `HP` thực tế sau hồi máu đồng minh) |
 | Đánh thường (`416100`) | Tầm `336px`, tốc `600`, `1.0x energy` | `336px`, tốc `600`, `1.0x energy` | Khớp |
 | E (`416201` -> `416204`) | CD `6s`, đạn `480px` tốc `800`, nổ `168px` (`1.89x`), `416202 (Câm lặng 1s)` + `416203 (Chậm 50% 1.5s)`, `SceneItem 416204 (800ms)` | Đủ đạn + nổ tại va chạm/đích (`eExploded`), `1.89x`, `416202`, `416203`, `SceneItem 416204 (DestroyOnExpire: true)` | Khớp |
-| Space (`416301` -> `416311`) | CD `30s`, `1s` mở `416311` (`4s`), nổ `264px` (`2.47x` địch / `1.95*EgAtk` đồng minh), buff đồng minh, theo dõi địch chạy `360px` gây `25% HP` chuẩn | Đủ `SceneItem` 1s->4s, nổ `264px` `2.47x`, buff tick `500ms`, hồi bản thân `10% MaxHP` | **Xấp xỉ** (chưa có `strip_defenses`, chưa hồi máu cho đồng minh lân cận và chưa có bộ đếm `360px` chạy của từng địch trong 2s) |
+| Space (`416301` -> `416311`) | CD `30s`, `1s` mở `416311` (`4s`), nổ `264px` (`2.47x` địch / `1.95*EgAtk` đồng minh), buff đồng minh, theo dõi địch chạy `360px` gây `25% HP` chuẩn | Đủ `SceneItem` 1s->4s, nổ `264px` `2.47x`, `AllyHealMult: 1.95`, `AllyBuffs`, `StripEnemyDefenses: true`, và bộ đếm `360px` trong `OnTick` (`416341..416343` -> `416351/416352` + `25% CurrentHP` True Damage) | Khớp (99%) |
 | R (`416401` -> `416411`) | Aura `5s` (`10` nhịp x `500ms`), `192px`, `0.42x energy`, hồi `0.26*EgAtk`, mượn `5%/stack` (max 10) Công & Giáp, CD cuối `8s` | Đủ `10` nhịp `OnTick`, `192px`, `0.42x`, `OnAreaHit` hồi máu & gắn `416412/416413/416415/416416`, CD cuối `8s` | Khớp |
 
 ---

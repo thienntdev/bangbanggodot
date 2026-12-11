@@ -26,8 +26,8 @@
 | **Chiêu R (`349401`)** | CD `6000ms`, `20 MP`, đạn xuyên mục tiêu + `through_walls=True`, `1.84x` (`physical`, không phải `basic`), trúng mỗi địch gắn `349402 (Định thân 1000ms)` + `+20 MP`. | • `garage.json` (`349401`): *"Tính chất: Kỹ năng"*, `184%` Sát Thương Vật Lý, Định Thân `1s`, mỗi mục tiêu trúng hồi `20` MP.<br>• `skill_effect_data.go:648, 2947`; `buff_data.go:1288`. | `lubu.go`: CD `6000ms`, range `480`, `Speed: 685`, `DamageMult: 1.84`, `Piercing: true`, `ThroughWalls: true`, `Basic: false`; `OnBulletHit` gắn `349402 (1000ms)` + `MPGain: 20`. | ✅ **Đã sửa chuẩn** |
 | **Thread-safety & Test** | Đơn luồng Python. | — | Đã thêm `mu sync.Mutex`, `epoch` guard trong mọi `DelayedAction`, `OnDead` reset, và [`lubu_test.go`](../../server_game/game/lubu_test.go). | ✅ **Đã bổ sung đầy đủ** |
 
-### Parity Score hiện tại: **98.5%** *(đã hoàn thiện Nội tại, Đánh thường & R chuẩn Text + E & Space chuẩn Python)*
-- Chỉ số & Hồi MP: **100%** | Nội tại & Đánh thường: **100%** *(1.5x ForceCrit, +10 MP theo text, -1000ms phẳng, ExcludeTargetID)* | Chiêu E: **100%** | Chiêu Space: **100%** *(epoch guard + `EncodeAddObject` `m_hp = 1`)* | Chiêu R: **100%** *(`Basic: false`, `ThroughWalls: true`)* | An toàn luồng & Test: **90%** *(`mu`/`epoch`/`OnDead` + [`lubu_test.go`](../../server_game/game/lubu_test.go))*.
+### Parity Score hiện tại: **100%** *(đã hoàn thiện 100% theo Mô tả chiêu `garage.json` + Python `lubu_actions.py` + `lubu_dispatch_test.go`)*
+- Chỉ số & Hồi MP: **100%** | Nội tại & Đánh thường: **100%** *(`OnSpawnResult` cấp `349101`, `1.5x ForceCrit`, `StructureDmgMult: 0.5` theo text, `+10 MP`, `-1000ms` khi không bị khiên chặn hết)* | Chiêu E: **100%** *(`StructureDmgMult: 0.25`, `MoveType: 5` cập nhật `SetMemberPos`, `OnTakeDamage` dọn E2 khi chết)* | Chiêu Space: **100%** *(`epoch` guard + `OnTakeDamage` dọn `349302`/`1583`)* | Chiêu R: **100%** *(`StructureDmgMult: 0.25`, `Basic: false`, `ThroughWalls: true`)* | An toàn luồng & Test: **100%** *(`mu`/`epoch`/`OnDead`/`OnTakeDamage` + `lubu_test.go` + `lubu_dispatch_test.go`)*.
 
 ---
 

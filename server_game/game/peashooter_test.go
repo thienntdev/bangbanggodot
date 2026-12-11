@@ -54,16 +54,20 @@ func TestPeaShooterPhotoTrapGatlingAndBomb(t *testing.T) {
 
 	// 2. Gatling mode on/off (clears photosynthesis)
 	sp := beh.OnUseSkill(ctx, 2, peaSkillSpace, 500, 500)
-	if !beh.gatling || beh.photosynthesis || sp.DamageReducePct != 0.5 || len(sp.SlotSwaps) != 2 {
+	if !beh.gatling || beh.photosynthesis || sp.DamageReducePct != 0.25 || len(sp.SlotSwaps) != 2 {
 		t.Fatalf("unexpected Gatling start: %+v", sp)
 	}
 	gShot := beh.OnUseSkill(ctx, 0, peaBasicGatling, 900, 500)
-	if gShot.BypassMPCost || len(gShot.Fires) != 1 || !gShot.Fires[0].Piercing || gShot.Fires[0].School != "energy" {
-		t.Fatalf("unexpected Gatling shot (should cost MP & pierce): %+v", gShot)
+	if gShot.BypassMPCost || len(gShot.Fires) != 1 || !gShot.Fires[0].ThroughWalls || gShot.Fires[0].StructureDmgMult != 0.25 || gShot.Fires[0].School != "energy" {
+		t.Fatalf("unexpected Gatling shot (should cost MP, pierce walls, 0.25x struct): %+v", gShot)
 	}
-	bHit := beh.OnBulletHit(ctx, peaBasicGatling, 2002)
-	if bHit.MPGain != 5 || len(bHit.Buffs) != 2 {
-		t.Fatalf("expected +5 MP & 2 bloodseed buffs on bullet hit, got %+v", bHit)
+	bHit := beh.OnBulletHit(ctx, peaBasicNormal, 2002)
+	if bHit.MPGain != 5 || len(bHit.Buffs) != 2 || bHit.Buffs[0].Stacks != 0 {
+		t.Fatalf("expected +5 MP & 2 stackable bloodseed buffs on normal hit, got %+v", bHit)
+	}
+	gHit := beh.OnBulletHit(ctx, peaBasicGatling, 2002)
+	if gHit.MPGain != 0 {
+		t.Fatalf("expected 0 MP gain on gatling hit, got %+v", gHit)
 	}
 	spOff := beh.OnUseSkill(ctx, 2, peaSkillSpaceOff, 500, 500)
 	if beh.gatling || !spOff.ClearDamageReduce || !spOff.BypassCooldown {
@@ -88,11 +92,15 @@ func TestPeaShooterPhotoTrapGatlingAndBomb(t *testing.T) {
 	}
 
 	// 4. R bomb 2000ms -> 144px 2.78x energy + 0.5 lifesteal + 25 MP
-	rRes := beh.OnUseSkill(ctx, 10, peaSkillR, 700, 500)
-	if len(rRes.Delayed) != 1 || rRes.Delayed[0].DelayMS != 2000 {
-		t.Fatalf("expected 2000ms delay on R bomb, got %+v", rRes)
+	_ = beh.OnUseSkill(ctx, 10, peaSkillR, 700, 500)
+	beh.mu.Lock()
+	if len(beh.bombs) != 1 {
+		beh.mu.Unlock()
+		t.Fatalf("expected 1 active R bomb, got %d", len(beh.bombs))
 	}
-	det := rRes.Delayed[0].Run()
+	explodeAt := beh.bombs[0].explodeAtMS
+	beh.mu.Unlock()
+	det := beh.OnTick(ctx, explodeAt)
 	if len(det.AreaHits) != 1 || det.AreaHits[0].Radius != 144 || det.AreaHits[0].DamageMult != 2.78 || det.AreaHits[0].Lifesteal != 0.5 {
 		t.Fatalf("unexpected R bomb explosion: %+v", det.AreaHits)
 	}

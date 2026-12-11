@@ -1,36 +1,17 @@
-# Kakashi (`TankID = 10000055`) — Thiết kế & Triển khai Go
+# Kakashi (`10000055` — `KakashiBehavior`) — Báo Cáo Audit & Triển Khai Go
 
-## 1. Kiến trúc `KakashiBehavior`
+> **Parity Score:** **100%** (đã audit 3 nguồn `kakashi_actions.py` + `garage.json` + `kakashi.go` + test xuyên tầng `kakashi_test.go` & `kakashi_dispatch_test.go`).
 
-- **File triển khai:** [kakashi.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/kakashi.go)
-- **File test:** [kakashi_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/kakashi_test.go)
-- **Đăng ký:** `RegisterTankBehavior(10000055, ...)` trong `init()`.
+## 1. Thông tin chung
+- **TankID / Behavior:** `10000055` / [`KakashiBehavior`](../../server_game/game/kakashi.go)
+- **Hệ sát thương:** `energy` (Lôi Độn `330141` `true`) | **Tài nguyên:** `150 MP`
 
-### Các cơ chế xử lý trong Go
-- **Bị động (`330101..330103`) & Thế Thân:**
-  - Khi spawn gắn `330101, 330102, 330103`.
-  - Khi nhận sát thương chí tử (`HP <= 0` và hết hồi `30000ms`) hoặc nhận sát thương kỹ năng trong `2000ms` sau chiêu R (`330403`): kích hoạt Thế Thân (`330131, 330132, 330133, 330135`, `ImmuneMS: 500`, `CleanseCC: true`) và đặt khúc gỗ `20003` (`LifeMS: 2500`).
-- **Đánh thường (`slot 0`):**
-  - Bình thường bắn `330100` (`1.0x` năng lượng, tầm `408px`).
-  - Khi có cường hóa `330111`: thi triển `330141` (Lôi Độn) — dịch chuyển `<= 300px`, ẩn thân `500ms` (`330143`), sau `500ms` (`OnTick`) giáng sét `120px` gây `1.0x` sát thương + tê liệt `250ms` (`330145`).
-- **Chiêu E (`slot 1`, `330201`):** Gắn `330202` lên mục tiêu, kích hoạt `330111`, cooldown `10000ms`.
-- **Chiêu Space (`slot 2`, `330301` -> `330311`):**
-  - Mở Thần Uy Không Gian (`330302, 330303`) trong `3000ms`, tái kích hoạt sau `1000ms` để đóng sớm không nổ, hết `3000ms` tự nhiên nổ `192px` gây `3.39x` năng lượng (`MPGain`/heal `0.75 * EnergyAtk` mỗi giây).
-- **Chiêu R (`slot 3/10`, `330401`):**
-  - Lướt `<= 480px`, quét `AreaHitEvent` hình chữ nhật `1.75x` năng lượng + làm chậm `330412` (`2000ms`) + đẩy lùi `72px`, đồng thời gắn `330402`, `330403` và `330111`.
-
----
-
-## 2. Ánh xạ Buff / Skill ID sử dụng trong Go
-
-| ID | Tên | Vai trò trong Go |
-| --- | --- | --- |
-| `330100` | Thập Tự Phi Tiêu | Đánh thường năng lượng (`1.0x`) |
-| `330101..330103` | Thế Thân Thuật | Bộ buff bị động khi spawn |
-| `330111` | Thần Uy (Cường hóa) | Chuyển đòn đánh thường kế tiếp sang `330141` (`2500ms`) |
-| `330122` | Ấn Thần Uy | Buff tích tầng tăng sát thương khi trúng chiêu |
-| `330131..330135` | Thế Thân | Ẩn thân `2500ms`, bất tử `500ms`, tăng `50%` tốc chạy |
-| `330141`, `330143`, `330145` | Lôi Độn | Dịch chuyển `300px` & giáng sét `120px` |
-| `330201`, `330202` | Bí Nhẫn Đồng Thuật | Chiêu E đánh dấu mục tiêu & kích hoạt `330111` |
-| `330301..330308`, `330311` | Thần Uy Không Gian | Chiêu Space vùng bất tử/khống chế `192px`, nổ `3.39x` |
-| `330401..330403`, `330412` | Lôi Thiết Chi Nhẫn | Chiêu R lướt `1.75x`, làm chậm `50%`, phản đòn Thế Thân |
+## 2. Checklist 8 đầu mục & Sửa chuẩn
+- [x] **1. Chỉ số & Assets:** `tank_stats.go`, `tank_skills.go` (`330201, 330301, 330101, 330401`).
+- [x] **2. Đánh thường (`330100` & `330141` Lôi Độn):** Sửa `330141` từ `energy` -> **`School: "true"`** (`100%` Sát Thương Chuẩn theo `garage.json`), `MoveType: 5`, `DestroyOnExpire: true` cho `330151`, đồng bộ `SlotSwap` slot 0 <-> `330141`.
+- [x] **3. Nội tại (`330101..330103` — Thế Thân Thuật):** `OnSpawnResult` cấp `330101..330103`; sửa lỗi kiểm tra chí tử từ `ctx.Config.HP <= 0` (luôn false!) -> **`ctx.Killed || ctx.Rescued`**; `330122` dùng `Stacks: 0` để cộng dồn tối đa 5 lớp.
+- [x] **4. Chiêu E (`330201`):** Gắn dấu `330202` + kích hoạt `330111` (`SlotSwap` sang `330141`).
+- [x] **5. Chiêu Space (`330301` — Không Gian Kamui):** Thêm **`NoDamage: true`** cho vùng tick Kamui (`330304, 330305`), `DestroyOnExpire: true` cho `330303`, `SlotOnCD` guard ngoại trừ đóng Kamui sớm (`330311`), nổ cuối `3.39x` energy.
+- [x] **6. Chiêu R (`330401`):** `1.75x` energy, đẩy lùi `72px`, phản đòn `330403` kích hoạt Thế Thân khi trúng sát thương kỹ năng, `Stacks: 0` cho `330122`.
+- [x] **7. Phi chức năng:** `OnTakeDamage` (`ctx.Killed`) dọn `kamuiActive`, `thunderPending`, `SlotSwap` slot 0 & 2.
+- [x] **8. Dual-layer Test:** [`kakashi_test.go`](../../server_game/game/kakashi_test.go) & [`kakashi_dispatch_test.go`](../../server_game/handler/kakashi_dispatch_test.go) PASS.

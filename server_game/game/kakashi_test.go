@@ -41,10 +41,9 @@ func TestKakashiRegistrationAndSkills(t *testing.T) {
 	ctx := newKakashiTestCtx()
 	b.OnSpawn(ctx)
 
-	now := time.Now().UnixMilli()
-	tick := b.OnTick(ctx, now)
-	if len(tick.Buffs) != len(kkPassiveBuffs) {
-		t.Fatalf("expected %d passive buffs on spawn, got %+v", len(kkPassiveBuffs), tick.Buffs)
+	sp := b.(SpawnResultBehavior).OnSpawnResult(ctx)
+	if len(sp.Buffs) != len(kkPassiveBuffs) {
+		t.Fatalf("expected %d passive buffs on OnSpawnResult, got %+v", len(kkPassiveBuffs), sp.Buffs)
 	}
 
 	basic := b.OnUseSkill(ctx, 0, 0, 800, 500)
@@ -62,13 +61,13 @@ func TestKakashiRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("expected empowered thunder blink, got %+v", thRes)
 	}
 	thHit := b.OnTick(ctx, time.Now().UnixMilli()+550)
-	if len(thHit.AreaHits) != 1 || thHit.AreaHits[0].Template != kkSkillThunder {
-		t.Fatalf("expected thunder 120px AOE after 500ms, got %+v", thHit.AreaHits)
+	if len(thHit.AreaHits) != 1 || thHit.AreaHits[0].Template != kkSkillThunder || thHit.AreaHits[0].School != "true" {
+		t.Fatalf("expected thunder 120px true-dmg AOE after 500ms, got %+v", thHit.AreaHits)
 	}
 
 	// Space Kamui field -> ends at +3000ms with 3.39x blast
 	spRes := b.OnUseSkill(ctx, 2, 0, 500, 500)
-	if len(spRes.SlotSwaps) != 1 || spRes.SlotSwaps[0].SkillID != kkSkillSpClose {
+	if len(spRes.SlotSwaps) != 2 || spRes.SlotSwaps[1].SkillID != kkSkillSpClose {
 		t.Fatalf("expected Kamui slot swap to %d, got %+v", kkSkillSpClose, spRes.SlotSwaps)
 	}
 	spEnd := b.OnTick(ctx, time.Now().UnixMilli()+3100)

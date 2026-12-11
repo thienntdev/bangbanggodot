@@ -94,7 +94,8 @@ type BulletFlight struct {
 	Piercing        bool    // true = bullet passes through enemies (hits all along path)
 	PierceDecay     float64 // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit
 	ThroughWalls    bool    // true = bullet ignores static map walls
-	SkipStructures  bool    // true = bullet does not damage structures/turrets/bases
+	SkipStructures   bool    // true = bullet does not damage structures/turrets/bases
+	StructureDmgMult float64 // if > 0, multiply damage against structures/turrets/bases by this factor
 	IgnoreActors    bool    // true = bullet passes through tanks/NPCs until destination or wall
 	HitsWall        bool    // true = clipped endpoint is a wall (explode on expiry)
 	HitRadius       float64 // optional custom contact radius (0 = default HitboxRadius)
@@ -305,7 +306,7 @@ type BattleState struct {
 	// Intro lock / kill streak tracking
 	IntroUntil         int64
 	IntroCleared       bool
-	IntroBuffs         map[uint32][3]uint32 // charID -> [inst50353, inst336302, inst4083]
+	IntroBuffs         map[uint32][4]uint32 // charID -> [inst50353, inst336302, inst4083, inst1]
 	FirstBloodDone     bool
 	AssistContributors map[uint32]map[uint32]int64 // victimID -> attackerID -> lastHitAtMS
 
@@ -498,12 +499,12 @@ func (bs *BattleState) InitIntroBuffs(durationMS int64) []BuffEvent {
 	now := time.Now().UnixMilli()
 	bs.IntroUntil = now + durationMS
 	bs.IntroCleared = false
-	bs.IntroBuffs = make(map[uint32][3]uint32, len(bs.States))
+	bs.IntroBuffs = make(map[uint32][4]uint32, len(bs.States))
 	var out []BuffEvent
-	templates := [3]uint32{50353, 336302, 4083}
+	templates := [4]uint32{50353, 336302, 4083, 1}
 	for id, s := range bs.States {
 		s.DamageImmuneUntil = bs.IntroUntil
-		var insts [3]uint32
+		var insts [4]uint32
 		for idx, tpl := range templates {
 			inst := tpl*1000 + id%1000
 			insts[idx] = inst
@@ -2178,6 +2179,9 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 					if bullet.MinionDmgMult > 0 && npc.Type == 6 {
 						mult *= bullet.MinionDmgMult
 					}
+					if bullet.StructureDmgMult > 0 && isStructure {
+						mult *= bullet.StructureDmgMult
+					}
 					damage = int32(bullet.Power * mult)
 					if npcCrit {
 						cm := bullet.CritMultiplier
@@ -2648,7 +2652,9 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 	// Apply attacker ATK buffs/debuffs + pre-battle build bonuses
 	pierce := bullet.Pierce
 	var critBonus, critDmgMod, armorReduction float64
+	var inverseArmor bool
 	if attacker, ok := bs.States[bullet.OwnerID]; ok {
+		inverseArmor = attacker.TankID == 10000078 && bullet.School == "physical"
 		atkParam := AttrPhysAtk
 		pierceParam := AttrPhysPierce
 		flatBuildATK := float64(attacker.BonusATK)
@@ -2737,6 +2743,7 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 		DefBonusPct:    defBonusPct,
 		DefBonusFlat:   defBonusFlat,
 		ArmorReduction: armorReduction,
+		InverseArmor:   inverseArmor,
 		IncomingBonus:  incomingBonus,
 		Reductions:     reductions,
 		Critical:       isCrit,

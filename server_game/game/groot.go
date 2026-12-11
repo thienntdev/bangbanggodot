@@ -47,7 +47,26 @@ const (
 	grootBuffStealDef     = 416415 // -5%/stack Armor & EnergyDef (2s)
 	grootBuffStealAtk     = 416416 // -5%/stack Attack & EnergyAtk (2s)
 	grootBuffREndFX       = 416421 // R end FX (3s)
+	grootBuffMoveStage1   = 416341 // Space movement stage 1 (90px)
+	grootBuffMoveStage2   = 416342 // Space movement stage 2 (180px)
+	grootBuffMoveStage3   = 416343 // Space movement stage 3 (270px)
+	grootBuffMoveSilence  = 416351 // Space 360px punishment: silence 2s
+	grootBuffMoveSlow     = 416352 // Space 360px punishment: 100% decaying slow 2s
 )
+
+type grootMoveStep struct {
+	atMS int64
+	dist float64
+}
+
+type grootMoveMark struct {
+	lastX float64
+	lastY float64
+	endMS int64
+	steps []grootMoveStep
+	stage int
+	done  bool
+}
 
 // GrootBehavior implements Groot (10000002) combat logic matching BangBang_Offline/server/groot_actions.py.
 // Damage school: energy (except true damage on Space movement penalty). Resource: no Mana (MP = 0).
@@ -66,6 +85,11 @@ type GrootBehavior struct {
 	eExploded map[uint64]bool
 
 	fieldObjIDs map[uint32]int64 // active Space field scene object ID -> expireAtMS
+	fieldActive bool
+	fieldX      int16
+	fieldY      int16
+	fieldEndMS  int64
+	fieldMarks  map[uint32]*grootMoveMark
 
 	drainActive bool
 	drainEndMS  int64
@@ -92,6 +116,8 @@ func (g *GrootBehavior) OnSpawn(ctx *ActorContext) {
 	g.eCastGen++
 	g.eExploded = make(map[uint64]bool)
 	g.fieldObjIDs = make(map[uint32]int64)
+	g.fieldActive = false
+	g.fieldMarks = make(map[uint32]*grootMoveMark)
 	g.drainActive = false
 	g.drainEndMS = 0
 	g.drainNextMS = 0
@@ -263,6 +289,8 @@ func (g *GrootBehavior) useSkillSpace(ctx *ActorContext, targetX, targetY int16)
 			g.mu.Lock()
 			if g.fieldObjIDs == nil {
 				g.fieldObjIDs = make(map[uint32]int64)
+	g.fieldActive = false
+	g.fieldMarks = make(map[uint32]*grootMoveMark)
 			}
 			g.fieldObjIDs[objID] = time.Now().UnixMilli() + 1000
 			g.mu.Unlock()
@@ -274,6 +302,13 @@ func (g *GrootBehavior) useSkillSpace(ctx *ActorContext, targetX, targetY int16)
 		Run: func() ActionResult {
 			g.mu.Lock()
 			cancelled := g.castEpoch != epoch
+			if !cancelled {
+				g.fieldActive = true
+				g.fieldX = destX
+				g.fieldY = destY
+				g.fieldEndMS = time.Now().UnixMilli() + 4000
+				g.fieldMarks = make(map[uint32]*grootMoveMark)
+			}
 			g.mu.Unlock()
 			if cancelled {
 				return ActionResult{}
@@ -291,6 +326,8 @@ func (g *GrootBehavior) useSkillSpace(ctx *ActorContext, targetX, targetY int16)
 					g.mu.Lock()
 					if g.fieldObjIDs == nil {
 						g.fieldObjIDs = make(map[uint32]int64)
+	g.fieldActive = false
+	g.fieldMarks = make(map[uint32]*grootMoveMark)
 					}
 					g.fieldObjIDs[objID] = time.Now().UnixMilli() + 4000
 					g.mu.Unlock()
@@ -448,6 +485,8 @@ func (g *GrootBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damag
 			}
 		}
 		g.fieldObjIDs = make(map[uint32]int64)
+	g.fieldActive = false
+	g.fieldMarks = make(map[uint32]*grootMoveMark)
 		if wasDrain {
 			res.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: grootSkillR, CooldownMS: 8000}}
 		}
@@ -542,6 +581,81 @@ func (g *GrootBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 				BuffEvent{TargetID: actorID, TemplateID: grootBuffREndFX, InstID: grootBuffREndFX, Stacks: 1, DurationMS: 3000},
 			)
 			res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 10, SkillID: grootSkillR, CooldownMS: 8000})
+		}
+	}
+
+	// 3. Space field 360px movement punishment (25% CurrentHP True Damage + silence/slow)
+	if g.fieldActive || len(g.fieldMarks) > 0 {
+		if g.fieldActive && nowMS > g.fieldEndMS {
+			g.fieldActive = false
+		}
+		for _, a := range ctx.Actors {
+			if a.ID == ctx.ActorID || a.Camp == ctx.Camp || !a.Alive {
+				delete(g.fieldMarks, a.ID)
+				continue
+			}
+			inField := g.fieldActive && math.Hypot(float64(a.X-g.fieldX), float64(a.Y-g.fieldY)) <= 264
+			mk := g.fieldMarks[a.ID]
+			if inField && (mk == nil || (nowMS > mk.endMS && !mk.done)) {
+				mk = &grootMoveMark{lastX: float64(a.X), lastY: float64(a.Y), endMS: nowMS + 2000}
+				g.fieldMarks[a.ID] = mk
+			} else if inField && mk != nil && !mk.done {
+				mk.endMS = nowMS + 2000
+			}
+			if mk == nil || mk.done {
+				continue
+			}
+			if nowMS > mk.endMS {
+				delete(g.fieldMarks, a.ID)
+				continue
+			}
+			d := math.Hypot(float64(a.X)-mk.lastX, float64(a.Y)-mk.lastY)
+			if d > 0 {
+				mk.steps = append(mk.steps, grootMoveStep{atMS: nowMS, dist: d})
+			}
+			mk.lastX, mk.lastY = float64(a.X), float64(a.Y)
+			kept := mk.steps[:0]
+			total := 0.0
+			for _, st := range mk.steps {
+				if st.atMS > nowMS-2000 {
+					kept = append(kept, st)
+					total += st.dist
+				}
+			}
+			mk.steps = kept
+			stage := int(total / 90.0)
+			if stage > 3 {
+				stage = 3
+			}
+			if stage != mk.stage {
+				for _, tid := range []uint32{grootBuffMoveStage1, grootBuffMoveStage2, grootBuffMoveStage3} {
+					res.Buffs = append(res.Buffs, BuffEvent{TargetID: a.ID, TemplateID: tid, InstID: tid, Remove: true})
+				}
+				if stage > 0 {
+					tid := uint32(416340 + stage)
+					res.Buffs = append(res.Buffs, BuffEvent{TargetID: a.ID, TemplateID: tid, InstID: tid, Stacks: 1, DurationMS: 2000})
+				}
+				mk.stage = stage
+			}
+			if total >= 360 {
+				mk.done = true
+				res.Buffs = append(res.Buffs,
+					BuffEvent{TargetID: a.ID, TemplateID: grootBuffMoveSilence, InstID: grootBuffMoveSilence, Stacks: 1, DurationMS: 2000},
+					BuffEvent{TargetID: a.ID, TemplateID: grootBuffMoveSlow, InstID: grootBuffMoveSlow, Stacks: 1, DurationMS: 2000},
+				)
+				res.AreaHits = append(res.AreaHits, AreaHitEvent{
+					Shape:            "circle",
+					Template:         grootSkillField,
+					StartX:           a.X,
+					StartY:           a.Y,
+					DestX:            a.X,
+					DestY:            a.Y,
+					Radius:           32,
+					School:           "true",
+					TargetID:         a.ID,
+					TargetCurrentPct: 0.25,
+				})
+			}
 		}
 	}
 

@@ -42,9 +42,9 @@ func TestIchigoRegistrationAndBankai(t *testing.T) {
 	b.OnSpawn(ctx)
 
 	now := time.Now().UnixMilli()
-	tick := b.OnTick(ctx, now)
-	if len(tick.Buffs) != len(icPassiveBuffs) {
-		t.Fatalf("expected %d passive buffs on spawn, got %+v", len(icPassiveBuffs), tick.Buffs)
+	sp := b.(SpawnResultBehavior).OnSpawnResult(ctx)
+	if len(sp.Buffs) != len(icPassiveBuffs) {
+		t.Fatalf("expected %d passive buffs on OnSpawnResult, got %+v", len(icPassiveBuffs), sp.Buffs)
 	}
 
 	basic := b.OnUseSkill(ctx, 0, 0, 800, 500)
@@ -59,8 +59,8 @@ func TestIchigoRegistrationAndBankai(t *testing.T) {
 		t.Fatalf("expected 1.25x Shunpo hit at +50ms, got %+v", eTick.AreaHits)
 	}
 	slash := b.OnUseSkill(ctx, 0, 0, 800, 500)
-	if len(slash.AreaHits) != 1 || slash.AreaHits[0].Template != icSkillSlash {
-		t.Fatalf("expected empowered slash 339121, got %+v", slash)
+	if len(slash.AreaHits) != 2 || slash.AreaHits[0].Template != icSkillSlash || slash.AreaHits[1].DamageMult != 1.5 {
+		t.Fatalf("expected empowered slash 339121 near+tip, got %+v", slash)
 	}
 
 	// Space Bankai -> upgrades R & Space
@@ -84,8 +84,8 @@ func TestIchigoRegistrationAndBankai(t *testing.T) {
 	tCut := time.Now().UnixMilli() + 400
 	for i := 1; i <= 4; i++ {
 		ct := b.OnTick(ctx, tCut)
-		if len(ct.AreaHits) != 1 || !ct.AreaHits[0].ForceCrit || ct.AreaHits[0].DamageMult != 1.5 {
-			t.Fatalf("cut %d expected 1.5x ForceCrit, got %+v", i, ct.AreaHits)
+		if len(ct.AreaHits) != 1 || !ct.AreaHits[0].ForceCrit || ct.AreaHits[0].DamageMult != 0.75 {
+			t.Fatalf("cut %d expected 0.75x ForceCrit, got %+v", i, ct.AreaHits)
 		}
 		tCut += 375
 	}
