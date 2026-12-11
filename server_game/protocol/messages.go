@@ -253,6 +253,24 @@ func EncodeNotifyCharProtectInfo(hasPwd uint8, delPwdTicket uint32) []byte {
 	return BuildFrame(MsgNotifyCharProtectInfo, 0, w.Bytes())
 }
 
+// EncodeNotifyProtectPwdOpResult builds message 1034 (CharMessage.NotifyProtectPwdOpResult).
+// Fields: m_nOpType(u32), m_bResult(u8: 1=ok, 0=fail)
+func EncodeNotifyProtectPwdOpResult(opType uint32, ok bool) []byte {
+	w := NewWriter()
+	w.PutU32(opType)
+	if ok {
+		w.PutU8(1)
+	} else {
+		w.PutU8(0)
+	}
+	return BuildFrame(MsgNotifyProtectPwdOpResult, 0, w.Bytes())
+}
+
+// EncodeNotifyNeedCheckProtectPwd builds message 1035 (CharMessage.NotifyNeedCheckProtectPwd).
+func EncodeNotifyNeedCheckProtectPwd() []byte {
+	return BuildFrame(MsgNotifyNeedCheckProtectPwd, 0, nil)
+}
+
 // EncodeNotifyTankList builds message 1150 (TankMessage.NotifyTankList).
 // Fields: m_tankVec(array of TankInstance), m_notifyType(u8), m_contType(u8)
 // For initial load: notifyType=1 (clear + load)

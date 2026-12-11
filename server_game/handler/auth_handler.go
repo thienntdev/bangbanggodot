@@ -1,18 +1,32 @@
 package handler
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
+	"sync"
+	"time"
 
 	"bangbang-server/game"
 
 	"github.com/google/uuid"
 )
 
-// AuthHandler handles POST /api/auth for HTTP-based login.
+const resumeTokenTTL = 7 * 24 * time.Hour
+
+type resumeEntry struct {
+	username  string
+	expiresAt time.Time
+}
+
+// AuthHandler handles POST /api/auth for HTTP-based login and resume-token reconnect.
 type AuthHandler struct {
 	Store *game.Store
+
+	mu           sync.RWMutex
+	resumeTokens map[string]resumeEntry
 }
 
 type authRequest struct {
@@ -47,6 +61,11 @@ func (h *AuthHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Resume != "" {
+		h.handleResume(w, req.Resume)
+		return
+	}
+
 	if req.Username == "" || req.Password == "" {
 		writeJSON(w, http.StatusBadRequest, authResponse{
 			OK:    false,
@@ -70,7 +89,7 @@ func (h *AuthHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	authToken := uuid.New().String()
-	resumeToken := uuid.New().String()
+	resumeToken := h.issueResumeToken(req.Username)
 
 	log.Printf("[auth] login success: user=%s charID=%d", char.Name, char.CharID)
 
@@ -83,6 +102,96 @@ func (h *AuthHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 		ResumeToken: resumeToken,
 	})
+}
+
+func (h *AuthHandler) handleResume(w http.ResponseWriter, ticket string) {
+	username, ok := h.lookupResumeToken(ticket)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, authResponse{
+			OK:    false,
+			Error: "Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.",
+			Code:  "RESUME",
+		})
+		return
+	}
+
+	user := h.Store.GetUser(username)
+	if user == nil || user.Status != 0 {
+		writeJSON(w, http.StatusUnauthorized, authResponse{
+			OK:    false,
+			Error: "Tài khoản không hợp lệ hoặc đã bị khóa.",
+			Code:  "RESUME",
+		})
+		return
+	}
+
+	char := h.Store.GetActiveCharacterByUsername(username)
+	charName := username
+	if char != nil && char.Name != "" {
+		charName = char.Name
+	}
+
+	authToken := uuid.New().String()
+	newResume := h.issueResumeToken(username)
+	log.Printf("[auth] resume success: user=%s name=%s", username, charName)
+
+	writeJSON(w, http.StatusOK, authResponse{
+		OK:        true,
+		AuthToken: authToken,
+		Account: map[string]interface{}{
+			"username": username,
+			"name":     charName,
+		},
+		ResumeToken: newResume,
+	})
+}
+
+func (h *AuthHandler) issueResumeToken(username string) string {
+	buf := make([]byte, 24) // 48 hex chars: satisfies client auth_client.gd#resume_shape (40..64)
+	if _, err := rand.Read(buf); err != nil {
+		return uuid.New().String() + uuid.New().String()[:12]
+	}
+	token := hex.EncodeToString(buf)
+	now := time.Now()
+
+	h.mu.Lock()
+	if h.resumeTokens == nil {
+		h.resumeTokens = make(map[string]resumeEntry)
+	}
+	// Prune expired tokens opportunistically when map grows.
+	if len(h.resumeTokens) > 1024 {
+		for k, v := range h.resumeTokens {
+			if now.After(v.expiresAt) {
+				delete(h.resumeTokens, k)
+			}
+		}
+	}
+	h.resumeTokens[token] = resumeEntry{
+		username:  username,
+		expiresAt: now.Add(resumeTokenTTL),
+	}
+	h.mu.Unlock()
+	return token
+}
+
+func (h *AuthHandler) lookupResumeToken(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	now := time.Now()
+	h.mu.RLock()
+	entry, ok := h.resumeTokens[token]
+	h.mu.RUnlock()
+	if !ok {
+		return "", false
+	}
+	if now.After(entry.expiresAt) {
+		h.mu.Lock()
+		delete(h.resumeTokens, token)
+		h.mu.Unlock()
+		return "", false
+	}
+	return entry.username, true
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {

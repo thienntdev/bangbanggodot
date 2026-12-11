@@ -122,8 +122,10 @@ const (
 	MsgRequestPresentGoods    int16 = 252
 	MsgRequestChangeHonor     int16 = 429
 
-	MsgNotifySkinChipResult   int16 = 1164
-	MsgNotifyGetTankSkinRes   int16 = 1165
+	MsgNotifySkinChipResult         int16 = 1164
+	MsgNotifyGetTankSkinRes         int16 = 1165
+	MsgNotifyReceivePresentHireTank int16 = 1158
+	MsgNotifyPresentHireTankOK      int16 = 1159
 )
 
 func EncodeNotifyBattleBooster(uuid string) []byte {
@@ -145,4 +147,23 @@ func EncodeNotifyGetTankSkinResult(result, skinID uint32) []byte {
 	w.PutU32(result)
 	w.PutU32(skinID)
 	return BuildFrame(MsgNotifyGetTankSkinRes, 0, w.Bytes())
+}
+
+// EncodeNotifyReceivePresentHireTank builds msg 1158.
+func EncodeNotifyReceivePresentHireTank(presentName string, tankID, level, hireTime uint32) []byte {
+	w := NewWriter()
+	w.PutUTF8(presentName)
+	w.PutU32(tankID)
+	w.PutU32(level)
+	w.PutU32(hireTime)
+	return BuildFrame(MsgNotifyReceivePresentHireTank, 0, w.Bytes())
+}
+
+// EncodeNotifyPresentHireTankOK builds msg 1159.
+func EncodeNotifyPresentHireTankOK(tankID, level, hireTime uint32) []byte {
+	w := NewWriter()
+	w.PutU32(tankID)
+	w.PutU32(level)
+	w.PutU32(hireTime)
+	return BuildFrame(MsgNotifyPresentHireTankOK, 0, w.Bytes())
 }

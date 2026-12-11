@@ -36,7 +36,9 @@ const (
 	MsgNotifyCharExp         int16 = 1017 // S→C: exp update (legacy id)
 	MsgNotifyAddLevel        int16 = 1019 // S→C: character level update (CharMessage.NotifyAddLevel)
 	MsgNotifyCharExpUpdate   int16 = 1020 // S→C: character exp update (CharMessage.NotifyCharExp)
-	MsgNotifyCharProtectInfo int16 = 1033 // S→C: password protect info
+	MsgNotifyCharProtectInfo    int16 = 1033 // S→C: password protect info
+	MsgNotifyProtectPwdOpResult int16 = 1034 // S→C: secondary password op result (m_nOpType u32, m_bResult u8)
+	MsgNotifyNeedCheckProtectPwd int16 = 1035 // S→C: prompt client to unlock secondary password
 	MsgNotifyFirstCharge     int16 = 1031 // S→C: first charge info
 	MsgNotifySettingFlag     int16 = 1036 // S→C: setting flags
 	MsgNotifyCharCurrency    int16 = 1039 // S→C: currency update
@@ -96,6 +98,7 @@ const (
 	// === Rooms & Hall ===
 	MsgRequestMoveForward    int16 = 501  // C→S: move forward
 	MsgRequestUseSkill       int16 = 503  // C→S: use skill / shoot
+	MsgRequestBuyLife        int16 = 506  // C→S: buy instant respawn in battle/PvE
 	MsgRequestOpSpray        int16 = 507  // C→S: use spray paint
 	MsgRequestSignalInfo     int16 = 511  // C→S: minimap signal (attack/retreat/rally)
 	MsgRequestCreateRoom     int16 = 600  // C→S: create room

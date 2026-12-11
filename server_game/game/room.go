@@ -605,6 +605,49 @@ func (m *RoomManager) RemoveMember(charID uint32) uint32 {
 	return rid
 }
 
+// TransferOwner transfers room ownership from actorID to newOwnerID if actorID is the current owner
+// and newOwnerID is a member of the room.
+func (m *RoomManager) TransferOwner(roomID, actorID, newOwnerID uint32) bool {
+	if actorID == 0 || newOwnerID == 0 || actorID == newOwnerID {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rooms[roomID]
+	if !ok || r.OwnerID != actorID {
+		return false
+	}
+	for _, mid := range r.Members {
+		if mid == newOwnerID {
+			r.OwnerID = newOwnerID
+			return true
+		}
+	}
+	return false
+}
+
+// PickBalancedCamp returns camp 1 or 2 depending on which side currently has fewer members.
+func (m *RoomManager) PickBalancedCamp(roomID uint32) uint8 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.rooms[roomID]
+	if !ok {
+		return 2
+	}
+	var c1, c2 int
+	for _, mid := range r.Members {
+		if r.MemberCamps[mid] == 1 {
+			c1++
+		} else {
+			c2++
+		}
+	}
+	if c1 <= c2 {
+		return 1
+	}
+	return 2
+}
+
 // RemoveMemberWithTransfer removes a char from their room and, if they were the owner
 // and other members remain, transfers ownership to a random remaining member.
 // Returns (roomID, newOwnerID). newOwnerID is 0 if no transfer occurred or room is now empty.

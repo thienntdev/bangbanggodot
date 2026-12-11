@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,10 +15,6 @@ func RegisterExtraPhpRoutes(mux *http.ServeMux, store *game.Store) {
 	jsonEmptyArr := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_, _ = w.Write([]byte("[]"))
-	}
-	jsonEmptyObj := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte("{}"))
 	}
 
 	// Guild info & lists (register both lowercase and CamelCase paths for client compatibility)
@@ -248,25 +245,129 @@ func RegisterExtraPhpRoutes(mux *http.ServeMux, store *game.Store) {
 		})
 	})
 
+	// Territory War map status (/territory/map.txt — TMAP1 format)
+	mux.HandleFunc("/territory/map.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		var b strings.Builder
+		b.WriteString("TMAP1\n")
+		b.WriteString("Lãnh Thổ Chiến đang mở cửa — chọn thành trì để xuất chiến!\n")
+		b.WriteString("Chú thích: Thành trì tự do có thể chiếm đóng ngay.\n")
+		cities := []string{
+			"Thành Bắc Đẩu", "Pháo Đài Sắt", "Thung Lũng Gió", "Cảng Ánh Sáng", "Đỉnh Tuyết Sơn",
+			"Rừng Hổ Phách", "Hẻm Núi Đỏ", "Thành Bạch Hổ", "Đảo San Hô", "Sa Mạc Lửa",
+			"Thành Chu Tước", "Hồ Băng Giá", "Cao Nguyên Đá", "Thành Huyền Vũ", "Trung Tâm Vương Đô",
+		}
+		for i, name := range cities {
+			fmt.Fprintf(&b, "%d\tfree\t1\t%s\tChưa chiếm\tSẵn sàng giao chiến\n", i+1, name)
+		}
+		_, _ = w.Write([]byte(b.String()))
+	})
+
+	mux.HandleFunc("/cLeagueRoundTeams.php", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode([]map[string]any{})
+	})
+	mux.HandleFunc("/cLeagueRoundInfo.php", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(game.GetGlobalLeagueManager().GetInfo())
+	})
+	mux.HandleFunc("/cLeagueAward.php", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"bHas": 0, "nAwardId": 0})
+	})
+	mux.HandleFunc("/cLeagueAwardForPlayer.php", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"bHas": 0, "nAwardId": 0})
+	})
+
+	// Red Envelope (/api/red-envelope/bag, /send, /open)
+	mux.HandleFunc("/api/red-envelope/bag", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":        true,
+			"on":        true,
+			"wishMax":   30,
+			"sendsLeft": 5,
+			"grants":    []any{},
+			"own": map[string]any{
+				"sendsLeft": 5,
+				"cashgold": map[string]any{
+					"toCash":   1,
+					"toSilver": 1000,
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/api/red-envelope/send", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		envID := uint32(1001)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"id": envID,
+		})
+	})
+	mux.HandleFunc("/api/red-envelope/open", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":     true,
+			"amount": 500,
+			"money":  "silver",
+			"wish":   "Chúc mừng phát tài!",
+		})
+	})
+
+	// Match History (/api/match-history & /api/match-history/<key>)
+	mux.HandleFunc("/api/match-history", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		mode := r.URL.Query().Get("mode")
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		cid, _ := strconv.ParseUint(r.URL.Query().Get("charId"), 10, 32)
+		items, pages, total, wins := game.GetGlobalMatchHistory().ListForChar(uint32(cid), mode, page)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": items,
+			"pages": pages,
+			"total": total,
+			"wins":  wins,
+		})
+	})
+	mux.HandleFunc("/api/match-history/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		key := strings.TrimPrefix(r.URL.Path, "/api/match-history/")
+		if d, ok := game.GetGlobalMatchHistory().GetDetail(key); ok {
+			_ = json.NewEncoder(w).Encode(d)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	})
+
+	// Reputation XML (/reputation.xml, /reputation-claim.xml)
+	repXMLHandler := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?><reputation score="100" max="100" status="ok" tip="Uy tín tốt, đủ điều kiện tham gia mọi chế độ." notice=""><threshold value="60"/><threshold value="90"/></reputation>`))
+	}
+	mux.HandleFunc("/reputation.xml", repXMLHandler)
+	mux.HandleFunc("/reputation-claim.xml", repXMLHandler)
+
+	// Guild Match Ranks
+	guildMatchRankHandler := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(game.GetGlobalGuildManager().ListGuildRankRows(store))
+	}
+	mux.HandleFunc("/cGuildMatchRankList.php", guildMatchRankHandler)
+	mux.HandleFunc("/cQueryGuildMatchRank.php", guildMatchRankHandler)
+	mux.HandleFunc("/cGetGuildMatchPlayerRank.php", guildMatchRankHandler)
+	mux.HandleFunc("/cQueryGuildMatchCharRank.php", guildMatchRankHandler)
+
+	mux.HandleFunc("/cteamlastweekrank.php", guildMatchRankHandler)
+	mux.HandleFunc("/cteamserverlist.php", guildMatchRankHandler)
+
 	for _, path := range []string{
-		"/cteamlastweekrank.php",
-		"/cteamserverlist.php",
-		"/cGetGuildMatchPlayerRank.php",
-		"/cGuildMatchRankList.php",
-		"/cQueryGuildMatchCharRank.php",
-		"/cQueryGuildMatchRank.php",
 		"/cMysticBallRank.php",
-		"/cLeagueRoundTeams.php",
 		"/getCharSendMail.php",
 	} {
 		mux.HandleFunc(path, jsonEmptyArr)
 	}
 
-	for _, path := range []string{
-		"/cLeagueRoundInfo.php",
-		"/cLeagueAward.php",
-		"/cLeagueAwardForPlayer.php",
-	} {
-		mux.HandleFunc(path, jsonEmptyObj)
-	}
+	RegisterMiniEventRoutes(mux)
+	RegisterSocialExtendedRoutes(mux, store)
 }

@@ -51,9 +51,15 @@ type Character struct {
 	ExpTimes     [3]uint32
 	ExpTanks     [9]uint32
 	Elo          int32
-	CharOption   string          // JSON key binding / smartcast settings (persisted in DB `data` JSONB)
-	SettingFlag  uint32          // client setting flags (persisted in DB `data` JSONB)
-	Stats        *CharacterStats // combat & profile stats (persisted in DB `data` JSONB)
+	CharOption     string          // JSON key binding / smartcast settings (persisted in DB `data` JSONB)
+	SettingFlag    uint32          // client setting flags (persisted in DB `data` JSONB)
+	ProtectPwdHash string          // bcrypt hash of secondary password (persisted in DB `data` JSONB)
+	DelPwdTicket   uint32          // unix timestamp when secondary password will be deleted (persisted in DB `data` JSONB)
+	GmLevel        uint8             // GM moderation level (persisted in DB `data` JSONB)
+	MutedUntil     int64             // unix timestamp until chat ban expires (persisted in DB `data` JSONB)
+	BagCap         uint16            // expanded bag slot capacity for cont=2 (persisted in DB `data` JSONB)
+	SkinChips      map[uint32]uint32 // skinID -> chip schedule
+	Stats          *CharacterStats   // combat & profile stats (persisted in DB `data` JSONB)
 	Tanks        []PlayerTank
 	Items        []PlayerItem
 	Created      time.Time
@@ -473,6 +479,11 @@ func (s *Store) loadAllDataFromDB() error {
 		       COALESCE((data->>'card_until')::BIGINT, 0) AS card_until,
 		       COALESCE((data->>'card_picked')::BIGINT, 0) AS card_picked,
 		       COALESCE(data->>'expedition', '') AS exp_json,
+		       COALESCE(data->>'protect_pwd_hash', '') AS protect_pwd_hash,
+		       COALESCE((data->>'del_pwd_ticket')::BIGINT, 0) AS del_pwd_ticket,
+		       COALESCE((data->>'gm_level')::INT, 0) AS gm_level,
+		       COALESCE((data->>'muted_until')::BIGINT, 0) AS muted_until,
+		       COALESCE((data->>'bag_cap')::INT, 40) AS bag_cap,
 		       created_at
 		FROM characters
 	`)
@@ -485,12 +496,12 @@ func (s *Store) loadAllDataFromDB() error {
 	for charRows.Next() {
 		var cid, uid, avatar, decorate int64
 		var lvl, vip int16
-		var settingFlag, cardUntil, cardPicked int64
-		var statsJSON, expJSON string
+		var settingFlag, cardUntil, cardPicked, delPwdTicket, gmLevel, mutedUntil, bagCap int64
+		var statsJSON, expJSON, protectHash string
 		c := &Character{}
 		if err := charRows.Scan(
 			&cid, &uid, &c.CharUuid, &c.Name, &lvl, &c.Exp, &c.Cash, &c.Golden, &c.Silver,
-			&c.Thew, &avatar, &vip, &c.Elo, &c.CharOption, &settingFlag, &decorate, &statsJSON, &cardUntil, &cardPicked, &expJSON, &c.Created,
+			&c.Thew, &avatar, &vip, &c.Elo, &c.CharOption, &settingFlag, &decorate, &statsJSON, &cardUntil, &cardPicked, &expJSON, &protectHash, &delPwdTicket, &gmLevel, &mutedUntil, &bagCap, &c.Created,
 		); err != nil {
 			return fmt.Errorf("scan character: %w", err)
 		}
@@ -503,6 +514,14 @@ func (s *Store) loadAllDataFromDB() error {
 		c.SettingFlag = uint32(settingFlag)
 		c.CardUntil = uint32(cardUntil)
 		c.CardPicked = uint32(cardPicked)
+		c.ProtectPwdHash = protectHash
+		c.DelPwdTicket = uint32(delPwdTicket)
+		c.GmLevel = uint8(gmLevel)
+		c.MutedUntil = mutedUntil
+		if bagCap < 40 {
+			bagCap = 40
+		}
+		c.BagCap = uint16(bagCap)
 		if expJSON != "" {
 			var expState struct {
 				Times [3]uint32 `json:"times"`
@@ -874,6 +893,188 @@ func (s *Store) GetActiveCharacterByUsername(username string) *Character {
 		return nil
 	}
 	return s.getActiveCharLocked(u.UserID)
+}
+
+// ListAllCharacters returns a snapshot slice of all characters in the store.
+func (s *Store) ListAllCharacters() []*Character {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*Character, 0, len(s.characters))
+	for _, ch := range s.characters {
+		if ch != nil {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+// HireTank grants or extends a rented tank (ContType=1) for a character and persists to DB.
+func (s *Store) HireTank(charID, tankID, level, hours uint32) (PlayerTank, bool) {
+	if level < 1 {
+		level = 1
+	}
+	if level > 6 {
+		level = 6
+	}
+	if hours == 0 {
+		hours = 24
+	}
+	now := uint32(time.Now().Unix())
+	addSec := hours * 3600
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return PlayerTank{}, false
+	}
+
+	for i := range c.Tanks {
+		if c.Tanks[i].TankID == tankID && c.Tanks[i].ContType == 1 {
+			base := c.Tanks[i].ExistTime
+			if base < now {
+				base = now
+			}
+			c.Tanks[i].ExistTime = base + addSec
+			if uint8(level) > c.Tanks[i].TankLevel {
+				c.Tanks[i].TankLevel = uint8(level)
+			}
+			updated := c.Tanks[i]
+			if s.db != nil {
+				go func(t PlayerTank) {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					s.db.ExecContext(ctx, `UPDATE character_tanks SET tank_level = $1, exist_time = $2, updated_at = NOW() WHERE tank_uuid = $3`,
+						t.TankLevel, t.ExistTime, t.TankUuid)
+				}(updated)
+			}
+			return updated, true
+		}
+	}
+
+	newTank := PlayerTank{
+		TankUuid:   generateUUID(),
+		TankID:     tankID,
+		TankLevel:  uint8(level),
+		ContType:   1, // GarageModel.HIRE
+		ExistTime:  now + addSec,
+		OwnTime:    now,
+		ExternalID: tankID*100 + 1,
+	}
+	c.Tanks = append(c.Tanks, newTank)
+	if s.db != nil {
+		go func(cid uint32, t PlayerTank) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			s.db.ExecContext(ctx, `
+				INSERT INTO character_tanks (
+					tank_uuid, char_id, tank_id, tank_level, tank_exp, stth_level, stth_count,
+					ext_flag, external_id, halo_id, war_count, week_war_count, cont_type, exist_time,
+					proficiency_val, battle_gains, tal_page_uuid, created_at, updated_at
+				) VALUES ($1, $2, $3, $4, 0, 0, 0, 0, $5, 0, 0, 0, $6, $7, 0, 0, '', NOW(), NOW())
+			`, t.TankUuid, cid, t.TankID, t.TankLevel, t.ExternalID, t.ContType, t.ExistTime)
+		}(charID, newTank)
+	}
+	return newTank, true
+}
+
+// AddSkinChip increments a character's skin chip progress and returns the new schedule.
+func (s *Store) AddSkinChip(charID, skinID, amount uint32) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || skinID == 0 {
+		return 0
+	}
+	if c.SkinChips == nil {
+		c.SkinChips = make(map[uint32]uint32)
+	}
+	c.SkinChips[skinID] += amount
+	return c.SkinChips[skinID]
+}
+
+// ConsumeSkinChip checks and consumes accumulated chips for skinID (at least 1 chip).
+func (s *Store) ConsumeSkinChip(charID, skinID uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || skinID == 0 {
+		return false
+	}
+	if c.SkinChips == nil || c.SkinChips[skinID] == 0 {
+		return false
+	}
+	delete(c.SkinChips, skinID)
+	return true
+}
+
+// ExpandBag expands the character's main bag capacity (+10 slots up to 120) and deducts Silver.
+func (s *Store) ExpandBag(charID uint32, cost int32) (uint16, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return 0, fmt.Errorf("character not found")
+	}
+	if c.BagCap < 40 {
+		c.BagCap = 40
+	}
+	if c.BagCap >= 120 {
+		return c.BagCap, fmt.Errorf("Túi đồ đã đạt giới hạn tối đa (120 ô)!")
+	}
+	if c.Silver < cost {
+		return c.BagCap, fmt.Errorf("Không đủ Bạc (cần %d)!", cost)
+	}
+	c.Silver -= cost
+	c.BagCap += 10
+	newCap := c.BagCap
+	if s.db != nil {
+		go func(cid uint32, capVal uint16, silver int32) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			capJSON, _ := json.Marshal(capVal)
+			s.db.ExecContext(ctx, `
+				UPDATE characters
+				SET silver = $1, data = jsonb_set(COALESCE(data, '{}'::jsonb), '{bag_cap}', $2::jsonb), updated_at = NOW()
+				WHERE char_id = $3
+			`, silver, string(capJSON), cid)
+		}(charID, newCap, c.Silver)
+	}
+	return newCap, nil
+}
+
+// RemoveOneItemByTemplate removes 1 unit of templateID from cont 2 or 3 and persists to DB.
+func (s *Store) RemoveOneItemByTemplate(charID, templateID uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || templateID == 0 {
+		return false
+	}
+	for i := range c.Items {
+		it := &c.Items[i]
+		if (it.ContType == 2 || it.ContType == 3) && it.TemplateID == templateID && it.Count > 0 {
+			it.Count--
+			rem := it.Count
+			uid := it.ItemUuid
+			if rem <= 0 {
+				c.Items = append(c.Items[:i], c.Items[i+1:]...)
+			}
+			if s.db != nil {
+				go func(itemUUID string, newCnt int32) {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					if newCnt <= 0 {
+						s.db.ExecContext(ctx, `DELETE FROM character_items WHERE item_uuid = $1`, itemUUID)
+					} else {
+						s.db.ExecContext(ctx, `UPDATE character_items SET count = $1, updated_at = NOW() WHERE item_uuid = $2`, newCnt, itemUUID)
+					}
+				}(uid, rem)
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // GetCharacter retrieves character by charID.
@@ -2112,6 +2313,216 @@ func (s *Store) SetSettingFlag(charID uint32, flags uint32) {
 				WHERE char_id = $2
 			`, string(flagStr), charID)
 		}()
+	}
+}
+
+const protectPwdDeleteDelaySec uint32 = 7 * 86400
+
+func (s *Store) saveProtectPwdToDB(charID uint32, hash string, ticket uint32) {
+	if s.db == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hashJSON, _ := json.Marshal(hash)
+		ticketJSON, _ := json.Marshal(ticket)
+		s.db.ExecContext(ctx, `
+			UPDATE characters
+			SET data = jsonb_set(
+				jsonb_set(COALESCE(data, '{}'::jsonb), '{protect_pwd_hash}', $1::jsonb),
+				'{del_pwd_ticket}', $2::jsonb
+			), updated_at = NOW()
+			WHERE char_id = $3
+		`, string(hashJSON), string(ticketJSON), charID)
+	}()
+}
+
+// GetProtectPwdInfo returns (hasPwd 0/1, delPwdTicket). Auto-clears expired deletion tickets.
+func (s *Store) GetProtectPwdInfo(charID uint32) (uint8, uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || c.ProtectPwdHash == "" {
+		return 0, 0
+	}
+	now := uint32(time.Now().Unix())
+	if c.DelPwdTicket > 0 && now >= c.DelPwdTicket {
+		c.ProtectPwdHash = ""
+		c.DelPwdTicket = 0
+		s.saveProtectPwdToDB(charID, "", 0)
+		return 0, 0
+	}
+	return 1, c.DelPwdTicket
+}
+
+// SetProtectPwd sets a secondary password if none is currently set.
+func (s *Store) SetProtectPwd(charID uint32, pwd string) bool {
+	if len(pwd) < 6 {
+		return false
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(pwd), bcrypt.DefaultCost)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || c.ProtectPwdHash != "" {
+		return false
+	}
+	c.ProtectPwdHash = string(hash)
+	c.DelPwdTicket = 0
+	s.saveProtectPwdToDB(charID, c.ProtectPwdHash, 0)
+	return true
+}
+
+// VerifyProtectPwd checks whether pwd matches the character's secondary password.
+func (s *Store) VerifyProtectPwd(charID uint32, pwd string) bool {
+	s.mu.RLock()
+	c := s.characters[charID]
+	var hash string
+	if c != nil {
+		hash = c.ProtectPwdHash
+	}
+	s.mu.RUnlock()
+	if hash == "" || pwd == "" {
+		return false
+	}
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pwd)) == nil
+}
+
+// ChangeProtectPwd verifies oldPwd and updates to newPwd.
+func (s *Store) ChangeProtectPwd(charID uint32, oldPwd, newPwd string) bool {
+	if len(newPwd) < 6 || oldPwd == newPwd {
+		return false
+	}
+	if !s.VerifyProtectPwd(charID, oldPwd) {
+		return false
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPwd), bcrypt.DefaultCost)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return false
+	}
+	c.ProtectPwdHash = string(hash)
+	c.DelPwdTicket = 0
+	s.saveProtectPwdToDB(charID, c.ProtectPwdHash, 0)
+	return true
+}
+
+// RequestDeleteProtectPwd schedules deletion of the secondary password in 7 days.
+func (s *Store) RequestDeleteProtectPwd(charID uint32) (uint32, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || c.ProtectPwdHash == "" {
+		return 0, false
+	}
+	ticket := uint32(time.Now().Unix()) + protectPwdDeleteDelaySec
+	c.DelPwdTicket = ticket
+	s.saveProtectPwdToDB(charID, c.ProtectPwdHash, ticket)
+	return ticket, true
+}
+
+// CancelDeleteProtectPwd cancels a pending deletion request.
+func (s *Store) CancelDeleteProtectPwd(charID uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil || c.ProtectPwdHash == "" {
+		return false
+	}
+	c.DelPwdTicket = 0
+	s.saveProtectPwdToDB(charID, c.ProtectPwdHash, 0)
+	return true
+}
+
+// IsMuted reports whether a character currently has an active chat ban.
+func (s *Store) IsMuted(charID uint32) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.characters[charID]
+	return c != nil && c.MutedUntil > time.Now().Unix()
+}
+
+// ApplyGMCommand parses and executes a GM moderation command (`banchat`/`banaccount`).
+func (s *Store) ApplyGMCommand(gmCharID uint32, cmd string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	gm := s.characters[gmCharID]
+	if gm == nil || gm.GmLevel == 0 {
+		return "Bạn không có quyền GM.", false
+	}
+	parts := strings.Fields(cmd)
+	if len(parts) == 0 {
+		return "Lệnh GM trống.", false
+	}
+	action := strings.ToLower(parts[0])
+	var targetName string
+	var days int
+	for i := 1; i+1 < len(parts); i += 2 {
+		switch parts[i] {
+		case "-n":
+			targetName = parts[i+1]
+		case "-t":
+			days, _ = strconv.Atoi(parts[i+1])
+		}
+	}
+	if targetName == "" || days <= 0 {
+		return "Cú pháp lệnh GM không hợp lệ.", false
+	}
+	var target *Character
+	for _, ch := range s.characters {
+		if ch != nil && ch.Name == targetName {
+			target = ch
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Sprintf("Không tìm thấy người chơi %s.", targetName), false
+	}
+	switch action {
+	case "banchat":
+		until := time.Now().Add(time.Duration(days) * 24 * time.Hour).Unix()
+		target.MutedUntil = until
+		if s.db != nil {
+			cid := target.CharID
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				val, _ := json.Marshal(until)
+				s.db.ExecContext(ctx, `
+					UPDATE characters
+					SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{muted_until}', $1::jsonb), updated_at = NOW()
+					WHERE char_id = $2
+				`, string(val), cid)
+			}()
+		}
+		return fmt.Sprintf("Đã cấm chat %s trong %d ngày.", targetName, days), true
+	case "banaccount":
+		for _, u := range s.users {
+			if u != nil && u.UserID == target.UserID {
+				u.Status = 1
+				if s.db != nil {
+					uid := u.UserID
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						s.db.ExecContext(ctx, `UPDATE users SET status = 1 WHERE user_id = $1`, uid)
+					}()
+				}
+				break
+			}
+		}
+		return fmt.Sprintf("Đã khóa tài khoản %s (%d ngày).", targetName, days), true
+	default:
+		return "Lệnh GM không được hỗ trợ.", false
 	}
 }
 

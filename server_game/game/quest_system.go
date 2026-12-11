@@ -1105,7 +1105,7 @@ func (qm *QuestManager) SwitchRandQuest(charID, oldQuestID uint32) (*QuestEntry,
 	delete(pq, oldQuestID)
 	if qm.db != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = qm.db.ExecContext(ctx, "DELETE FROM quests WHERE char_id = $1 AND quest_id = $2", charID, oldQuestID)
+		_, _ = qm.db.ExecContext(ctx, "DELETE FROM character_quests WHERE char_id = $1 AND quest_id = $2", charID, oldQuestID)
 		cancel()
 	}
 

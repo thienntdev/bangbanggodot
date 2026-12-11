@@ -148,7 +148,16 @@ func (m *TalentManager) GetTalentInfo(charID uint32) *PlayerTalentData {
 	return m.getOrCreate(charID)
 }
 
-// AddPage adds a new talent page. Returns the new page or nil if limit reached.
+// NeedsPurchase returns true if the player has used all free+bought talent page slots.
+func (m *TalentManager) NeedsPurchase(charID uint32) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data := m.getOrCreate(charID)
+	maxPages := TalentMaxFreePages + int(data.BuyPageCount)
+	return len(data.Pages) >= maxPages
+}
+
+// AddPage adds a new talent page. If free slots are full and buyType > 0, increments BuyPageCount.
 func (m *TalentManager) AddPage(charID uint32, name string, buyType uint8) *TalentPage {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -156,7 +165,10 @@ func (m *TalentManager) AddPage(charID uint32, name string, buyType uint8) *Tale
 
 	maxPages := TalentMaxFreePages + int(data.BuyPageCount)
 	if len(data.Pages) >= maxPages {
-		return nil
+		if buyType == 0 {
+			return nil
+		}
+		data.BuyPageCount++
 	}
 
 	page := TalentPage{
@@ -168,6 +180,39 @@ func (m *TalentManager) AddPage(charID uint32, name string, buyType uint8) *Tale
 	data.Pages = append(data.Pages, page)
 	m.savePlayerLocked(charID, data)
 	return &data.Pages[len(data.Pages)-1]
+}
+
+// CopyPage duplicates an existing talent page (or the first page if srcUUID is empty).
+func (m *TalentManager) CopyPage(charID uint32, srcUUID string) *TalentPage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data := m.getOrCreate(charID)
+	maxPages := TalentMaxFreePages + int(data.BuyPageCount)
+	if len(data.Pages) >= maxPages || len(data.Pages) == 0 {
+		return nil
+	}
+	var src *TalentPage
+	for i := range data.Pages {
+		if data.Pages[i].UUID == srcUUID {
+			src = &data.Pages[i]
+			break
+		}
+	}
+	if src == nil {
+		src = &data.Pages[0]
+	}
+	copiedTree := make([]TalentGrid, len(src.Tree))
+	copy(copiedTree, src.Tree)
+	page := TalentPage{
+		UUID:       uuid.New().String(),
+		Name:       "Bản sao",
+		Tree:       copiedTree,
+		CreateTime: uint32(time.Now().Unix()),
+	}
+	data.Pages = append(data.Pages, page)
+	m.savePlayerLocked(charID, data)
+	cp := page
+	return &cp
 }
 
 // SavePage updates an existing talent page's tree and name.

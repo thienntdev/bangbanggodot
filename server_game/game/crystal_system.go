@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"sync"
+	"time"
 )
 
 // ============================================================================
@@ -203,16 +204,19 @@ func (m *CrystalManager) ForgeResult(charID uint32, sell bool, itemIDs []uint32)
 	return len(itemIDs) > 0
 }
 
-// CrystalMake processes a crystal make/gacha request. Returns cooldown timestamp.
-func (m *CrystalManager) CrystalMake(charID uint32, kind uint32) uint32 {
+// CrystalMake processes a crystal make/gacha request. Returns cooldown timestamp and whether free spin was allowed.
+func (m *CrystalManager) CrystalMake(charID uint32, kind uint32) (uint32, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	data := m.getOrCreate(charID)
+	now := uint32(time.Now().Unix())
 
-	// For free make (kind=2), set cooldown
 	if kind == 2 {
-		data.FreeAt = uint32(0) // no cooldown for now
+		if data.FreeAt > now {
+			return data.FreeAt, false
+		}
+		data.FreeAt = now + 7*86400
 		m.savePlayerLocked(charID, data)
 	}
-	return data.FreeAt
+	return data.FreeAt, true
 }

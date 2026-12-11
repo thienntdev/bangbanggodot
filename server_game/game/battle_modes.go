@@ -9,11 +9,12 @@ import (
 
 // WorldBossManager tracks shared server-wide HP for World Boss (map 40002).
 type WorldBossManager struct {
-	mu      sync.Mutex
-	db      *sql.DB
-	roundID int
-	hp      int64
-	maxHP   int64
+	mu         sync.Mutex
+	db         *sql.DB
+	roundID    int
+	hp         int64
+	maxHP      int64
+	playerHarm map[uint32]int64
 }
 
 var (
@@ -76,6 +77,47 @@ func (wb *WorldBossManager) ApplyDamage(dmg int64) (int64, bool) {
 		_, _ = wb.db.Exec(`UPDATE world_boss_rounds SET current_hp = $1 WHERE round_id = $2`, wb.hp, wb.roundID)
 	}
 	return retHP, defeated
+}
+
+// GetSnapshot returns the current World Boss HP, MaxHP, and the player's total harm and rank.
+func (wb *WorldBossManager) GetSnapshot(charID uint32) (int32, int32, int32, uint32) {
+	wb.mu.Lock()
+	defer wb.mu.Unlock()
+	hp := int32(wb.hp)
+	maxHP := int32(wb.maxHP)
+	if maxHP <= 0 {
+		maxHP = 5000000
+	}
+	if hp < 0 {
+		hp = 0
+	}
+	var harm int64
+	if wb.playerHarm != nil {
+		harm = wb.playerHarm[charID]
+	}
+	var rank uint32
+	if harm > 0 {
+		rank = 1
+		for otherID, otherHarm := range wb.playerHarm {
+			if otherID != charID && otherHarm > harm {
+				rank++
+			}
+		}
+	}
+	return hp, maxHP, int32(harm), rank
+}
+
+// RecordPlayerHarm accumulates a player's damage contribution for the active World Boss round.
+func (wb *WorldBossManager) RecordPlayerHarm(charID uint32, dmg int64) {
+	if charID == 0 || dmg <= 0 {
+		return
+	}
+	wb.mu.Lock()
+	defer wb.mu.Unlock()
+	if wb.playerHarm == nil {
+		wb.playerHarm = make(map[uint32]int64)
+	}
+	wb.playerHarm[charID] += dmg
 }
 
 // ModeState holds runtime state for Base, Death, Escort, and World Boss modes.

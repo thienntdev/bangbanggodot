@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -169,6 +170,36 @@ func main() {
 
 	authHandler := &handler.AuthHandler{Store: store}
 	mux.Handle("/api/auth", authHandler)
+
+	// --- Lobby Hall Theme XML ---
+	mux.HandleFunc("/hall-theme.xml", func(w http.ResponseWriter, r *http.Request) {
+		theme := strings.TrimSpace(os.Getenv("HALL_THEME"))
+		if theme == "" {
+			theme = "native"
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?><hall theme="%s"/>`, theme)
+	})
+
+	// --- Client Crash / Error Report API ---
+	mux.HandleFunc("/api/client-error", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		if err != nil {
+			http.Error(w, "read failed", http.StatusBadRequest)
+			return
+		}
+		if len(body) > 0 {
+			log.Printf("[client-error] %s", strings.TrimSpace(string(body)))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
 
 	// --- Registration API (with captcha) ---
 	regHandler := handler.NewRegisterHandler(store)

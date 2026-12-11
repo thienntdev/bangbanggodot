@@ -1674,7 +1674,29 @@ func (c *WSConn) sendSettlement(room *game.Room, bs *game.BattleState) {
 
 	// Custom room (room.Type == 1): no stats, Elo, FightScore, EXP, Silver, honors, or quest progress granted.
 	if room.Type == 1 {
-		settlementFrame := protocol.EncodeNotifySettlement(0, room.MapID, elapsed, room.Type, winner, 0, scores, players, honors)
+		// Record match history for /api/match-history
+	histPlayers := make([]game.MatchHistoryItem, 0, len(players))
+	histIDs := make([]uint32, 0, len(players))
+	for _, sp := range players {
+		won := winner != 0 && sp.Camp == winner
+		histPlayers = append(histPlayers, game.MatchHistoryItem{
+			Win:     won,
+			Kills:   int32(sp.Kills),
+			Deaths:  int32(sp.Deaths),
+			Assists: int32(sp.Assists),
+			TankID:  c.roomMgr.GetMemberTank(room.ID, sp.AcctID),
+		})
+		histIDs = append(histIDs, sp.AcctID)
+	}
+	modeStr := "pvp"
+	if game.IsPveRoom(room) {
+		modeStr = "pve"
+	} else if room.Type == 9 {
+		modeStr = "ladder"
+	}
+	game.GetGlobalMatchHistory().RecordMatch(modeStr, room.MapID, uint32(elapsed), histPlayers, histIDs)
+
+	settlementFrame := protocol.EncodeNotifySettlement(0, room.MapID, elapsed, room.Type, winner, 0, scores, players, honors)
 		c.broadcast.SendToAll(members, 0, settlementFrame)
 		log.Printf("[battle] custom room %d finished: skipping stats/quest rewards", room.ID)
 		return
@@ -1852,6 +1874,28 @@ func (c *WSConn) sendSettlement(room *game.Room, bs *game.BattleState) {
 			}
 		}
 	}
+
+	// Record match history for /api/match-history
+	histPlayers := make([]game.MatchHistoryItem, 0, len(players))
+	histIDs := make([]uint32, 0, len(players))
+	for _, sp := range players {
+		won := winner != 0 && sp.Camp == winner
+		histPlayers = append(histPlayers, game.MatchHistoryItem{
+			Win:     won,
+			Kills:   int32(sp.Kills),
+			Deaths:  int32(sp.Deaths),
+			Assists: int32(sp.Assists),
+			TankID:  c.roomMgr.GetMemberTank(room.ID, sp.AcctID),
+		})
+		histIDs = append(histIDs, sp.AcctID)
+	}
+	modeStr := "pvp"
+	if game.IsPveRoom(room) {
+		modeStr = "pve"
+	} else if room.Type == 9 {
+		modeStr = "ladder"
+	}
+	game.GetGlobalMatchHistory().RecordMatch(modeStr, room.MapID, uint32(elapsed), histPlayers, histIDs)
 
 	settlementFrame := protocol.EncodeNotifySettlement(0, room.MapID, elapsed, room.Type, winner, 0, scores, players, honors)
 	c.broadcast.SendToAll(members, 0, settlementFrame)

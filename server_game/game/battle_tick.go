@@ -70,40 +70,40 @@ type MemberState struct {
 
 // BulletFlight tracks an in-flight projectile for collision detection.
 type BulletFlight struct {
-	ID             uint32
-	OwnerID        uint32
-	Camp           uint8
-	Template       uint32
-	StartX         float64
-	StartY         float64
-	DestX          float64
-	DestY          float64
-	Speed          float64 // pixels per second
-	StartTime      int64   // unix ms
-	LifeMS         int64   // max lifetime ms (from SkillTemplate iLifeTime or distance/speed)
-	Power          float64 // ATK at fire time (snapshot)
-	School         string  // "physical" or "energy"
-	Pierce         float64 // attacker pierce stat at fire time (snapshot)
-	DamageMult     float64 // damage multiplier for this bullet (0 means 1.0)
-	Basic          bool    // true = basic attack (eligible for crit)
-	ForceCrit      bool    // true = guaranteed critical hit
-	Reflected      bool    // true = reflected damage (cannot trigger another reflect)
-	CritMultiplier float64 // custom crit multiplier (0 = use default 2.0)
-	Piercing       bool    // true = bullet passes through enemies (hits all along path)
-	PierceDecay    float64 // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit
-	ThroughWalls   bool    // true = bullet ignores static map walls
-	SkipStructures bool    // true = bullet does not damage structures/turrets/bases
-	IgnoreActors   bool    // true = bullet passes through tanks/NPCs until destination or wall
-	HitsWall       bool    // true = clipped endpoint is a wall (explode on expiry)
-	HitRadius      float64 // optional custom contact radius (0 = default HitboxRadius)
-	MinionDmgMult  float64 // if > 0, multiply damage against minions (npc.Type == 6) by this factor
-	TargetID       uint32  // non-zero = homing missile tracking this target
+	ID                   uint32
+	OwnerID              uint32
+	Camp                 uint8
+	Template             uint32
+	StartX               float64
+	StartY               float64
+	DestX                float64
+	DestY                float64
+	Speed                float64 // pixels per second
+	StartTime            int64   // unix ms
+	LifeMS               int64   // max lifetime ms (from SkillTemplate iLifeTime or distance/speed)
+	Power                float64 // ATK at fire time (snapshot)
+	School               string  // "physical" or "energy"
+	Pierce               float64 // attacker pierce stat at fire time (snapshot)
+	DamageMult           float64 // damage multiplier for this bullet (0 means 1.0)
+	Basic                bool    // true = basic attack (eligible for crit)
+	ForceCrit            bool    // true = guaranteed critical hit
+	Reflected            bool    // true = reflected damage (cannot trigger another reflect)
+	CritMultiplier       float64 // custom crit multiplier (0 = use default 2.0)
+	Piercing             bool    // true = bullet passes through enemies (hits all along path)
+	PierceDecay          float64 // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit
+	ThroughWalls         bool    // true = bullet ignores static map walls
+	SkipStructures       bool    // true = bullet does not damage structures/turrets/bases
+	IgnoreActors         bool    // true = bullet passes through tanks/NPCs until destination or wall
+	HitsWall             bool    // true = clipped endpoint is a wall (explode on expiry)
+	HitRadius            float64 // optional custom contact radius (0 = default HitboxRadius)
+	MinionDmgMult        float64 // if > 0, multiply damage against minions (npc.Type == 6) by this factor
+	TargetID             uint32  // non-zero = homing missile tracking this target
 	Lifesteal            float64 // per-skill lifesteal fraction (0 = none; from crystal or skill param)
 	NonTankLifestealHalf bool    // if true, non-tank NPC hits grant 0.5 * Lifesteal
-	LowHPThreshold float64 // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
-	LowHPBonusMult float64
-	Budget         *VolleyBudget   // optional shared per-target raw damage cap across a volley
-	HitTargets     map[uint32]bool // tracks targets already hit by piercing bullets (avoid re-hit)
+	LowHPThreshold       float64 // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
+	LowHPBonusMult       float64
+	Budget               *VolleyBudget   // optional shared per-target raw damage cap across a volley
+	HitTargets           map[uint32]bool // tracks targets already hit by piercing bullets (avoid re-hit)
 }
 
 // BulletPos computes the bullet's current position based on elapsed time.
@@ -1023,6 +1023,21 @@ func (bs *BattleState) ForceEnd(winner uint8) {
 // StopCh returns the stop channel for select.
 func (bs *BattleState) StopCh() <-chan struct{} {
 	return bs.stopCh
+}
+
+// ForceRespawnNow schedules a dead member to respawn on the very next battle tick.
+func (bs *BattleState) ForceRespawnNow(charID uint32) bool {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if bs.Finished {
+		return false
+	}
+	st := bs.States[charID]
+	if st == nil || st.Alive {
+		return false
+	}
+	st.RespawnAt = time.Now().UnixMilli()
+	return true
 }
 
 // RespawnEvent represents a member that just respawned.

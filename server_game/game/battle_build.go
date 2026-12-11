@@ -483,8 +483,8 @@ func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentM
 		}
 	}
 
-	// 4. Pet / Booster (PvE only; prefer equipped Pet UUID in cont=5; fallback to highest score)
-	if isPve {
+	// 4. Pet / Booster (all modes; prefer equipped Pet UUID in cont=5; fallback to highest score)
+	{
 		equippedPetUUID := store.GetEquippedPet(charID)
 		var bestBooster PlayerItem
 		var bestScore int32 = -1
@@ -586,10 +586,25 @@ func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentM
 					out.HPRegenPer5S += int32(10 * lv)
 				case 30101: // Động Cơ Siêu Cấp: +2% MoveSpeed/lv
 					out.PctMoveSpeed += 0.02 * lv
+				case 30201: // Thân Nhẹ Nhàng / Giảm Hồi Sinh: +2% MoveSpeed/lv & -3% Respawn/lv
+					out.PctMoveSpeed += 0.02 * lv
+				case 30301: // Đạn Tốc Độ / Sức Mạnh Đạn: +2% BulletSpeed/lv & +1% ATK/lv
+					out.PctATK += 0.01 * lv
+				case 30401: // Hồi Phục / Tiếp Tế: +1.5% HP/lv
+					out.PctHP += 0.015 * lv
 				case 30501: // Thiết Bị Tinh Vi: +2% CDR/lv
 					out.PctCDR += 0.02 * lv
 				case 30502: // Quân Sư Guild: +3% Guild CDR/lv
 					out.GuildCDRPct += 0.03 * lv
+				case 10401: // Công Kích Tầm Xa: +2% ATK/lv
+					out.PctATK += 0.02 * lv
+				case 10501: // Sát Thương Chí Mạng: +3% FireRate/ATK/lv
+					out.PctATK += 0.015 * lv
+					out.PctFireRate += 0.015 * lv
+				case 20401: // Phản Đòn / Kháng Đòn: +2% Armor/lv
+					out.PctArmor += 0.02 * lv
+				case 20501: // Bất Tử / Sinh Lực Cực Đại: +2.5% HP/lv
+					out.PctHP += 0.025 * lv
 				}
 			}
 		}

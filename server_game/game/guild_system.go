@@ -275,6 +275,10 @@ func (m *GuildManager) SetDB(db *sql.DB) {
 			slots_json TEXT NOT NULL DEFAULT '[0,0,0,0,0,0,0,0,0]',
 			flag INT NOT NULL DEFAULT 16
 		)`,
+		`CREATE TABLE IF NOT EXISTS guild_meta (
+			key TEXT PRIMARY KEY,
+			val INT NOT NULL DEFAULT 0
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -282,6 +286,10 @@ func (m *GuildManager) SetDB(db *sql.DB) {
 		}
 	}
 	m.loadFromDBLocked()
+	var cnt int
+	if err := db.QueryRow(`SELECT val FROM guild_meta WHERE key='bonfire_cnt'`).Scan(&cnt); err == nil && cnt >= 0 {
+		m.bonfireCnt = uint32(cnt)
+	}
 }
 
 func (m *GuildManager) loadFromDBLocked() {
@@ -856,7 +864,17 @@ func (m *GuildManager) TossBonfire() uint32 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.bonfireCnt++
-	return m.bonfireCnt
+	cnt := m.bonfireCnt
+	if m.db != nil {
+		if _, err := m.db.Exec(
+			`INSERT INTO guild_meta (key, val) VALUES ('bonfire_cnt', $1)
+			 ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val`,
+			int(cnt),
+		); err != nil {
+			log.Printf("[guild] save bonfire_cnt error: %v", err)
+		}
+	}
+	return cnt
 }
 
 func (m *GuildManager) GetBonfireCount() uint32 {
