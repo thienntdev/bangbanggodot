@@ -145,3 +145,74 @@ func TestDuplicateTankGrantsCardAndPetsUseSeparateSlots(t *testing.T) {
 		t.Fatalf("expected 2 separate pet slots, got %+v", petAdded)
 	}
 }
+
+func TestCaptainLevelUpAwardsLevelSkins(t *testing.T) {
+	staticDir := filepath.Join("..", "..", "server", "public")
+	LoadTankUpgradeXML(staticDir)
+
+	s := NewStore()
+	acc, err := s.Register("captain_skin_lv_tester", "pw")
+	if err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+	cat := NewItemCatalog()
+	_, addedTanks := s.GrantBoxRewardsEx(acc.CharID, []GrantedReward{
+		{Kind: "tank", ID: 10000031, Quantity: 1},
+	}, cat)
+	if len(addedTanks) != 1 {
+		t.Fatalf("expected Captain tank granted, got %d", len(addedTanks))
+	}
+	tankUUID := addedTanks[0].TankUuid
+
+	c := s.GetCharacter(acc.CharID)
+	hasSkin := func(tpl uint32) int {
+		cnt := 0
+		for _, it := range s.GetPlayerItems(acc.CharID, 6) {
+			if it.ContType == 6 && it.TemplateID == tpl && it.Count > 0 {
+				cnt++
+			}
+		}
+		return cnt
+	}
+
+	// Level Captain from 1 -> 5 through strengthen + level up
+	for targetLv := uint8(2); targetLv <= 5; targetLv++ {
+		curLv := targetLv - 1
+		steps := GetStrengthenStepCount(10000031, curLv)
+		s.mu.Lock()
+		for i := range c.Tanks {
+			if c.Tanks[i].TankUuid == tankUUID {
+				c.Tanks[i].StthLevel = steps
+				break
+			}
+		}
+		if curUp := GetTankUpEntry(10000031, curLv); curUp != nil {
+			for _, cost := range curUp.Costs {
+				s.addItemLocked(c, 3, cost.ItemID, cost.Count)
+			}
+		}
+		s.mu.Unlock()
+
+		leveled, err := s.LevelUpTank(acc.CharID, tankUUID)
+		if err != nil {
+			t.Fatalf("LevelUpTank to %d failed: %v", targetLv, err)
+		}
+		if leveled.TankLevel != targetLv {
+			t.Fatalf("expected TankLevel=%d, got %d", targetLv, leveled.TankLevel)
+		}
+	}
+
+	if got := hasSkin(2903111); got != 1 {
+		t.Fatalf("expected 1x Captain II (2903111) at Lv4+, got %d", got)
+	}
+	if got := hasSkin(2903112); got != 1 {
+		t.Fatalf("expected 1x Captain III (2903112) at Lv5+, got %d", got)
+	}
+	// EnsureTankLevelSkins is idempotent and does not duplicate already-owned skins.
+	if s.EnsureTankLevelSkins(acc.CharID) {
+		t.Fatalf("expected EnsureTankLevelSkins to be no-op when skins already owned")
+	}
+	if got := hasSkin(2903111); got != 1 || hasSkin(2903112) != 1 {
+		t.Fatalf("expected idempotent skin counts (1, 1), got (%d, %d)", got, hasSkin(2903112))
+	}
+}

@@ -81,6 +81,11 @@ func (c *WSConn) executeActorSkill(room *game.Room, charID, tankID uint32, slotN
 
 	startX, startY := c.roomMgr.GetMemberPos(room.ID, charID)
 	cfg := game.GetTankConfig(tankID)
+	if room.Battle != nil {
+		if upCfg := room.Battle.GetMemberTankConfig(charID); upCfg != nil {
+			cfg = upCfg
+		}
+	}
 	var mpCost int32
 	if cfg != nil {
 		switch slotNo {
@@ -96,29 +101,32 @@ func (c *WSConn) executeActorSkill(room *game.Room, charID, tankID uint32, slotN
 	var walls []game.WallRect
 	var bounds game.ArenaBounds
 	var actors []game.ActorPosSnapshot
+	var physAtk float64
 	if room.Battle != nil {
 		walls = room.Battle.MoveWalls
 		bounds = room.Battle.MapBounds
 		actors = c.buildActorSnapshots(room, room.Battle, nil)
+		physAtk = room.Battle.GetEffectivePhysAttack(charID, nowMS)
 	}
 	aimX, aimY := destX, destY
 	if aimX == 0 && aimY == 0 && targetID != 0 {
 		aimX, aimY = c.roomMgr.GetMemberPos(room.ID, targetID)
 	}
 	ctx := &game.ActorContext{
-		RoomID:   room.ID,
-		ActorID:  charID,
-		TankID:   tankID,
-		Camp:     c.roomMgr.GetMemberCamp(room.ID, charID),
-		PosX:     startX,
-		PosY:     startY,
-		TargetX:  aimX,
-		TargetY:  aimY,
-		Config:   cfg,
-		Walls:    walls,
-		Bounds:   bounds,
-		SlotOnCD: slotOnCD,
-		Actors:   actors,
+		RoomID:     room.ID,
+		ActorID:    charID,
+		TankID:     tankID,
+		Camp:       c.roomMgr.GetMemberCamp(room.ID, charID),
+		PosX:       startX,
+		PosY:       startY,
+		TargetX:    aimX,
+		TargetY:    aimY,
+		Config:     cfg,
+		Walls:      walls,
+		Bounds:     bounds,
+		SlotOnCD:   slotOnCD,
+		PhysAttack: physAtk,
+		Actors:     actors,
 	}
 	if room.Battle != nil {
 		room.Battle.BehaviorMu.Lock()
@@ -236,7 +244,10 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 			// Get attacker power & pierce snapshot for the resolved school
 			var power float64 = 100
 			var pierce float64 = 0
-			tankCfg := game.GetTankConfig(tankID)
+			tankCfg := room.Battle.GetMemberTankConfig(charID)
+			if tankCfg == nil {
+				tankCfg = game.GetTankConfig(tankID)
+			}
 			if tankCfg != nil {
 				if school == "energy" {
 					power = tankCfg.Combat.EnergyAtk
@@ -290,6 +301,9 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 				HitRadius:            ev.HitRadius,
 				MinionDmgMult:        ev.MinionDmgMult,
 				TargetID:             ev.TargetID,
+				ReturnToCaster:       ev.ReturnToCaster,
+				BlockEndsBullet:      ev.BlockEndsBullet,
+				OnEnd:                ev.OnEnd,
 				Lifesteal:            ls,
 				NonTankLifestealHalf: ev.NonTankLifestealHalf,
 				LowHPThreshold:       ev.LowHPThreshold,
@@ -328,13 +342,15 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 	for _, cd := range res.Cooldowns {
 		effCD := cd.CooldownMS
 		if room.Battle != nil {
-			cdrPct, _, _ := room.Battle.GetBuildCombatMods(charID)
-			if cdrPct > 0 && effCD > 0 {
-				scaled := uint32(float64(effCD) * (1.0 - cdrPct))
-				if scaled < 500 {
-					scaled = 500
+			if !cd.ExactCooldown {
+				cdrPct, _, _ := room.Battle.GetBuildCombatMods(charID)
+				if cdrPct > 0 && effCD > 0 {
+					scaled := uint32(float64(effCD) * (1.0 - cdrPct))
+					if scaled < 500 {
+						scaled = 500
+					}
+					effCD = scaled
 				}
-				effCD = scaled
 			}
 			if cd.CooldownMS > 0 {
 				room.Battle.SetSlotCooldown(charID, cd.SlotNo, effCD, nowMS)
@@ -406,6 +422,11 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 						ObjID  uint32
 						Shield int32
 					}{sh.TargetID, newShield})
+					if newShield == 0 {
+						for _, rm := range room.Battle.ClearZeroShieldBuffs(sh.TargetID) {
+							c.broadcast.SendToAll(room.Members, 0, protocol.EncodeNotifyRemoveBuff(rm.TargetID, rm.InstID))
+						}
+					}
 				}
 			}
 			if len(shieldChanges) > 0 {
@@ -494,6 +515,9 @@ func (c *WSConn) dispatchActionResult(room *game.Room, charID, tankID uint32, sl
 		mvTarget := charID
 		if mv.TargetID != 0 {
 			mvTarget = mv.TargetID
+		}
+		if mvTarget != charID && room.Battle != nil && room.Battle.ShouldBlockDisplacement(charID, mvTarget, nowMS) {
+			continue
 		}
 		if mv.Speed > 0 || mv.MoveType == 5 && mv.TargetID != 0 {
 			c.roomMgr.SetMemberPos(room.ID, mvTarget, mv.DestX, mv.DestY)
@@ -1183,18 +1207,23 @@ func (c *WSConn) processTick(room *game.Room) {
 		if _, isDefault := beh.(*game.DefaultBehavior); isDefault {
 			continue
 		}
+		tickCfg := bs.GetMemberTankConfig(mid)
+		if tickCfg == nil {
+			tickCfg = game.GetTankConfig(tankID)
+		}
 		mx, my := c.roomMgr.GetMemberPos(room.ID, mid)
 		ctx := &game.ActorContext{
-			RoomID:  room.ID,
-			ActorID: mid,
-			TankID:  tankID,
-			Camp:    c.roomMgr.GetMemberCamp(room.ID, mid),
-			PosX:    mx,
-			PosY:    my,
-			Config:     game.GetTankConfig(tankID),
+			RoomID:     room.ID,
+			ActorID:    mid,
+			TankID:     tankID,
+			Camp:       c.roomMgr.GetMemberCamp(room.ID, mid),
+			PosX:       mx,
+			PosY:       my,
+			Config:     tickCfg,
 			Walls:      bs.MoveWalls,
 			Bounds:     bs.MapBounds,
 			Controlled: bs.HasHardControl(mid, nowMS),
+			PhysAttack: bs.GetEffectivePhysAttack(mid, nowMS),
 			Actors:     tickActors,
 		}
 		if _, ex, ey, ok := ctx.NearestEnemy(mx, my, 0); ok {
@@ -1212,6 +1241,9 @@ func (c *WSConn) processTick(room *game.Room) {
 
 // broadcastTickResult broadcasts HP/shield/delta/death/respawn/score events and handles game over.
 func (c *WSConn) broadcastTickResult(room *game.Room, bs *game.BattleState, members []uint32, result game.TickResult) {
+	for _, bsEv := range result.BulletSteers {
+		c.broadcast.SendToAll(members, 0, protocol.EncodeNotifyBulletSteer(bsEv.BulletID, bsEv.StartX, bsEv.StartY, bsEv.DestX, bsEv.DestY))
+	}
 	if len(result.HpChanges) > 0 || len(result.Deaths) > 0 || len(result.BlownBullets) > 0 || len(result.ExpiredIDs) > 0 || len(result.Respawns) > 0 || len(result.NPCDamages) > 0 || len(result.ShieldChanges) > 0 {
 		// Build combined 1564 packet
 		hpEntries := make([]struct {

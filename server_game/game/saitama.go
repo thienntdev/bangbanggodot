@@ -47,6 +47,14 @@ const (
 	saiBuffChargeDR   = 377325
 	saiBuffWallStun   = 377332
 	saiBuffRSlow      = 377403
+
+	// Space charge tuning:
+	// Python gốc dùng 1.58 * (1 + fraction) để max tụ lực đạt 3.16 (316%).
+	// Đặt 1.58 * 2 = 3.16 làm mốc base khi nhả luôn (0ms), và vận max 3000ms nhân thêm saiSpaceXDame (x2 -> 6.32).
+	saiSpaceBaseMult    = 1.58 * 2.0
+	saiSpaceXDame       = 2.0
+	saiSpaceLockoutMS   = 0
+	saiSpaceMaxChargeMS = 3000
 )
 
 var saitamaChargeBuffs = []uint32{
@@ -395,7 +403,7 @@ func (s *SaitamaBehavior) useSkillSpace(ctx *ActorContext, now int64, aimX, aimY
 		res.DamageReduceMS = 3000
 		res.Moves = []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
 		// Do NOT attach Cooldowns when starting Space charge: Msg 1572 would overwrite Msg 1579 SlotSwap (377311) on client!
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpaceRel, CooldownMS: 0}}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpaceRel, CooldownMS: saiSpaceLockoutMS}}
 		res.Skills = []SkillEvent{{
 			Template: saiSkillSpace,
 			StartX:   ctx.PosX,
@@ -418,12 +426,12 @@ func (s *SaitamaBehavior) releaseSpaceLocked(ctx *ActorContext, now int64) Actio
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	if elapsed > 3000 {
-		elapsed = 3000
+	if elapsed > saiSpaceMaxChargeMS {
+		elapsed = saiSpaceMaxChargeMS
 	}
-	fraction := float64(elapsed) / 3000.0
+	fraction := float64(elapsed) / float64(saiSpaceMaxChargeMS)
 	radius := 240.0 + 360.0*fraction
-	dmgMult := 1.58 * (1.0 + fraction)
+	dmgMult := chargedDamageMult(elapsed, saiSpaceLockoutMS, saiSpaceMaxChargeMS, saiSpaceBaseMult, saiSpaceXDame)
 
 	destX, destY := s.chargeDestX, s.chargeDestY
 	s.charging = false

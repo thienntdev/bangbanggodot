@@ -1339,6 +1339,7 @@ func (s *Store) LevelUpTank(charID uint32, tankUUID string) (*PlayerTank, error)
 			target.ExternalID = nextUp.ExternalID
 		}
 	}
+	s.grantTankLevelSkinsLocked(c, target.TankID, target.TankLevel)
 
 	if s.db != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1352,6 +1353,52 @@ func (s *Store) LevelUpTank(charID uint32, tankUUID string) (*PlayerTank, error)
 
 	cp := *target
 	return &cp, nil
+}
+
+// grantTankLevelSkinsLocked awards any permanent skin items unlocked up to tankLevel (ContType 6) without duplicating existing ones.
+func (s *Store) grantTankLevelSkinsLocked(c *Character, tankID uint32, tankLevel uint8) bool {
+	if c == nil || tankID == 0 || tankLevel == 0 {
+		return false
+	}
+	added := false
+	for lvl := uint8(2); lvl <= tankLevel; lvl++ {
+		up := GetTankUpEntry(tankID, lvl)
+		if up == nil || up.AwardType != 2 || up.AwardParam < 2900000 || up.AwardParam >= 3000000 {
+			continue
+		}
+		owned := false
+		for _, it := range c.Items {
+			if it.ContType == 6 && it.TemplateID == up.AwardParam && it.Count > 0 {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			s.addItemSingleSlotLocked(c, 6, up.AwardParam, 1)
+			added = true
+		}
+	}
+	return added
+}
+
+// EnsureTankLevelSkins ensures all owned permanent tanks already at Lv4/Lv5+ have their unlocked level skins in container 6.
+func (s *Store) EnsureTankLevelSkins(charID uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.characters[charID]
+	if c == nil {
+		return false
+	}
+	added := false
+	for i := range c.Tanks {
+		if c.Tanks[i].ContType == 3 {
+			continue
+		}
+		if s.grantTankLevelSkinsLocked(c, c.Tanks[i].TankID, c.Tanks[i].TankLevel) {
+			added = true
+		}
+	}
+	return added
 }
 
 // StrengthenTank increases strengthen level using TankStrengthenTemplate_table.xml costs.

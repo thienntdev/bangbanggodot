@@ -126,7 +126,16 @@ const (
 	MsgNotifyGetTankSkinRes         int16 = 1165
 	MsgNotifyReceivePresentHireTank int16 = 1158
 	MsgNotifyPresentHireTankOK      int16 = 1159
+	MsgNotifyUseTankHaloRes         int16 = 1160
 )
+
+func EncodeNotifyUseTankHaloResult(success uint8, tankUUID string, haloID uint32) []byte {
+	w := NewWriter()
+	w.PutU8(success)
+	w.PutUTF8(tankUUID)
+	w.PutU32(haloID)
+	return BuildFrame(MsgNotifyUseTankHaloRes, 0, w.Bytes())
+}
 
 func EncodeNotifyBattleBooster(uuid string) []byte {
 	w := NewWriter()

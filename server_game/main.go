@@ -245,26 +245,9 @@ func main() {
 	// --- Static file server for game assets ---
 	log.Printf("[static] serving %s", absStatic)
 	game.InitTankConfigs(absStatic)
-	godotDir := filepath.Join(absStatic, "godot")
-	godotFS := http.FileServer(http.Dir(godotDir))
-	mux.HandleFunc("/godot/", func(w http.ResponseWriter, r *http.Request) {
-		rel := strings.TrimPrefix(r.URL.Path, "/godot/")
-		// Versioned bucket requests (/godot/av/<hash>/<rel>) fall back to /godot/a/<rel>
-		// if the versioned file is not present on disk.
-		if strings.HasPrefix(rel, "av/") {
-			if _, err := os.Stat(filepath.Join(godotDir, filepath.FromSlash(rel))); os.IsNotExist(err) {
-				rest := strings.TrimPrefix(rel, "av/")
-				if idx := strings.IndexByte(rest, '/'); idx >= 0 {
-					fallbackRel := "a/" + rest[idx+1:]
-					r2 := r.Clone(r.Context())
-					r2.URL.Path = "/" + fallbackRel
-					godotFS.ServeHTTP(w, r2)
-					return
-				}
-			}
-		}
-		http.StripPrefix("/godot/", godotFS).ServeHTTP(w, r)
-	})
+	assetHandler := handler.NewGodotAssetHandler(absStatic)
+	mux.HandleFunc("/hall-theme.xml", assetHandler.HandleHallTheme)
+	mux.HandleFunc("/godot/", assetHandler.HandleGodot)
 	mux.Handle("/", http.FileServer(http.Dir(absStatic)))
 
 	// --- CORS middleware ---

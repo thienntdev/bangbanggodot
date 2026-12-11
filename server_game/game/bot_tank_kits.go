@@ -467,10 +467,16 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 				return a, true
 			}
 		}
-		if a, ok := c.trySkill(1, 560, true, false); ok {
+		if a, ok := c.trySkill(1, 480, false, false); ok {
 			return a, true
 		}
-		return c.trySelf(10, false)
+		if aid, ax, ay, _, ok := c.lowestAlly(600, 0.85, false); ok {
+			return c.tryOnActor(10, aid, ax, ay, false)
+		}
+		if c.hpRatio < 0.70 || c.nearbySelf >= 1 {
+			return c.trySelf(10, false)
+		}
+		return BotActionChoice{}, false
 	case 10000065: // Mermaid
 		if a, ok := c.trySkill(1, 600, true, false); ok {
 			return a, true

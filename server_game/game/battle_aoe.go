@@ -5,6 +5,20 @@ import (
 	"math/rand"
 )
 
+func (s *MemberState) aoeBaseRaw(power, mult float64, school string, now int64) float64 {
+	if s == nil || school == "true" {
+		return power * mult
+	}
+	atkParam := AttrPhysAtk
+	flatBuildATK := float64(s.BonusATK)
+	if school == "energy" {
+		atkParam = AttrEnergyAtk
+		flatBuildATK = float64(s.BonusEnergyATK)
+	}
+	effAtk := (power+flatBuildATK)*(1+s.BonusPctATK+AttrBonusLocked(s, now, AttrAllAtk, atkParam)) + AttrFlatBonusLocked(s, now, AttrAllAtk, atkParam)
+	return effAtk * mult
+}
+
 func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitEvent, positions map[uint32]*MemberPos, now int64) (TickResult, []uint32) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
@@ -18,7 +32,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 	attacker, hasAttacker := bs.States[ownerID]
 	var power, pierce float64 = 100, 0
 	if hasAttacker {
-		if cfg := GetTankConfig(attacker.TankID); cfg != nil {
+		if cfg := attacker.tankConfig(); cfg != nil {
 			if ev.School == "energy" {
 				power = cfg.Combat.EnergyAtk
 				pierce = cfg.Combat.EnergyPen
@@ -38,6 +52,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		mult = 1.0
 	}
 	raw := power * mult
+	if hasAttacker && !ev.NoDamage && ev.TargetMissingPct == 0 {
+		raw = attacker.aoeBaseRaw(power, mult, ev.School, now)
+	}
 
 	sx, sy := float64(ev.StartX), float64(ev.StartY)
 	dxAim, dyAim := float64(ev.DestX)-sx, float64(ev.DestY)-sy
@@ -105,7 +122,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if ev.School == "energy" {
 			armorParam = AttrEnergyArmor
 		}
-		if cfg := GetTankConfig(state.TankID); cfg != nil {
+		if cfg := state.tankConfig(); cfg != nil {
 			if ev.School == "energy" {
 				targetArmor = cfg.Combat.EnergyDef
 			} else {
@@ -135,17 +152,12 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		hitPierce := pierce
 		var critBonus, armorReduction float64
 		if hasAttacker {
-			atkParam := AttrPhysAtk
 			pierceParam := AttrPhysPierce
-			flatBuildATK := float64(attacker.BonusATK)
 			flatBuildPierce := float64(attacker.BonusPierce)
 			if ev.School == "energy" {
-				atkParam = AttrEnergyAtk
 				pierceParam = AttrEnergyPierce
-				flatBuildATK = float64(attacker.BonusEnergyATK)
 				flatBuildPierce = float64(attacker.BonusEnergyPierce)
 			}
-			hitRaw = (hitRaw+flatBuildATK)*(1+attacker.BonusPctATK+AttrBonusLocked(attacker, now, AttrAllAtk, atkParam)) + AttrFlatBonusLocked(attacker, now, AttrAllAtk, atkParam)
 			hitPierce = (hitPierce+flatBuildPierce)*(1+AttrBonusLocked(attacker, now, AttrAllPierce, pierceParam)) + AttrFlatBonusLocked(attacker, now, AttrAllPierce, pierceParam)
 			critBonus = attacker.CritRateBonus
 			if ev.School != "energy" && ev.School != "true" {
@@ -211,14 +223,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			}
 		}
 		if ev.PushTargets {
-			ccImmune := false
-			for _, b := range state.ActiveBuffs {
-				if (b.ExpiresAt == 0 || now < b.ExpiresAt) && (b.EffectType == BuffEffectUnstoppable || b.EffectType == 21) {
-					ccImmune = true
-					break
-				}
-			}
-			if !ccImmune && state.DamageImmuneUntil <= now {
+			if !isCCImmuneLocked(state, now) {
 				destX, destY := ev.PushDestX, ev.PushDestY
 				if ev.PushDist > 0 {
 					endX := pos.X + (ev.DestX - ev.StartX)
@@ -261,8 +266,8 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 							estHP = 0
 						}
 						if estHP < state.MaxHP {
-							slamDmg := int32(math.Round(float64(state.MaxHP-estHP) * ev.WallSlamMissingPct))
-							if slamDmg > 0 {
+							slamRaw := float64(state.MaxHP-estHP) * ev.WallSlamMissingPct
+							if slamDmg, slamImmune := calculatePhysicalRawDamageLocked(attacker, state, slamRaw, now); !slamImmune && slamDmg > 0 {
 								damage += slamDmg
 							}
 						}
@@ -369,6 +374,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 						result.TakeDamages[n-1].ShieldBroken = true
 					}
+					result.Buffs = append(result.Buffs, ClearCaptainShieldBuffsLocked(state, memberID)...)
 				}
 				result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{
 					ObjID:  memberID,

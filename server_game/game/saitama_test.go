@@ -2,6 +2,7 @@ package game
 
 import (
 	"math"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -154,7 +155,14 @@ func TestSaitamaSpaceChargeWallAndR(t *testing.T) {
 		t.Fatalf("expected R blocked while charging Space, got %+v", blk)
 	}
 
-	// Release at 1500ms -> fraction=0.5, radius=420, dmgMult=1.58*1.5, ClearDamageReduce & WallSlamMissingPct=0.5
+	// Immediate release (0ms) -> dmgMult = 3.16, radius = 240
+	atZero := beh.OnUseSkill(ctx, 2, saiSkillSpaceRel, 800, 500)
+	if len(atZero.AreaHits) != 1 || math.Abs(atZero.AreaHits[0].DamageMult-3.16) > 0.05 || math.Abs(atZero.AreaHits[0].Radius-240) > 5 {
+		t.Fatalf("expected immediate 0ms Space dmgMult=3.16 radius=240, got %+v", atZero.AreaHits)
+	}
+
+	// Re-arm and release at 1500ms -> fraction=0.5, radius=420, dmgMult=3.16*1.5, ClearDamageReduce & WallSlamMissingPct=0.5
+	beh.OnUseSkill(ctx, 2, saiSkillSpace, 800, 500)
 	beh.mu.Lock()
 	beh.chargeStartMS = time.Now().UnixMilli() - 1500
 	beh.mu.Unlock()
@@ -162,11 +170,21 @@ func TestSaitamaSpaceChargeWallAndR(t *testing.T) {
 	if !rel.BypassCooldown || !rel.BypassMPCost || !rel.ClearDamageReduce {
 		t.Fatalf("expected BypassCooldown, BypassMPCost & ClearDamageReduce on Space release")
 	}
-	if len(rel.AreaHits) != 1 || math.Abs(rel.AreaHits[0].Radius-420) > 5 || math.Abs(rel.AreaHits[0].DamageMult-1.58*1.5) > 0.05 {
+	if len(rel.AreaHits) != 1 || math.Abs(rel.AreaHits[0].Radius-420) > 5 || math.Abs(rel.AreaHits[0].DamageMult-3.16*1.5) > 0.05 {
 		t.Fatalf("unexpected Space release AOE: %+v", rel.AreaHits)
 	}
 	if rel.AreaHits[0].WallSlamMissingPct != 0.5 || rel.AreaHits[0].WallSlamBuff != saiBuffWallStun || rel.AreaHits[0].PushDist != 360 || !rel.AreaHits[0].SkipStructures {
 		t.Fatalf("expected WallSlamMissingPct=0.5, WallSlamBuff=%d, PushDist=360, SkipStructures=true, got %+v", saiBuffWallStun, rel.AreaHits[0])
+	}
+
+	// Max charge (3000ms) -> dmgMult = 6.32 (2x of 3.16), radius = 600
+	beh.OnUseSkill(ctx, 2, saiSkillSpace, 800, 500)
+	beh.mu.Lock()
+	beh.chargeStartMS = time.Now().UnixMilli() - 3000
+	beh.mu.Unlock()
+	atMax := beh.OnUseSkill(ctx, 2, saiSkillSpaceRel, 800, 500)
+	if len(atMax.AreaHits) != 1 || math.Abs(atMax.AreaHits[0].DamageMult-6.32) > 0.05 || math.Abs(atMax.AreaHits[0].Radius-600) > 5 {
+		t.Fatalf("expected max 3000ms Space dmgMult=6.32 radius=600, got %+v", atMax.AreaHits)
 	}
 
 	// Skill R: 300ms windup -> 60deg cone 360px 1.75x physical, pulls toward cursor center (800,500) up to 120px, hitting 2 targets adds 2 stacks
@@ -270,12 +288,125 @@ func TestSaitamaShieldBlockRealtimeDashAndDelayedWallSlam(t *testing.T) {
 		t.Fatalf("expected 1 PendingWallSlam scheduled, got %d", len(bsWall.PendingWallSlams))
 	}
 	hpAfterPunch := bsWall.States[2002].HP
+	unmitigatedHalf := (4000 - hpAfterPunch) / 2
 	bsWall.PendingWallSlams[0].TriggerAt = now - 1
 	tickSlam := bsWall.Tick(map[uint32]*MemberPos{1002: {X: 500, Y: 500}, 2002: {X: 664, Y: 500}})
-	if bsWall.States[2002].HP >= hpAfterPunch {
-		t.Fatalf("expected delayed wall-slam damage to reduce HP from %d, got %d", hpAfterPunch, bsWall.States[2002].HP)
+	slamLost := hpAfterPunch - bsWall.States[2002].HP
+	if slamLost <= 0 || slamLost >= unmitigatedHalf {
+		t.Fatalf("expected delayed wall-slam damage to apply physical armor mitigation (0 < %d < %d)", slamLost, unmitigatedHalf)
 	}
 	if len(tickSlam.Buffs) == 0 || tickSlam.Buffs[0].TemplateID != saiBuffWallStun {
 		t.Fatalf("expected wall-slam stun buff %d on delayed impact, got %+v", saiBuffWallStun, tickSlam.Buffs)
+	}
+}
+
+func TestSaitamaUnstoppableBlocksAllCCAndDisplacement(t *testing.T) {
+	now := time.Now().UnixMilli()
+	bs := NewBattleState(60000)
+	bs.AddMember(1002, 4520, 1, 10000102, 500, 500)
+	bs.AddMember(2002, 4000, 2, 10000001, 600, 500)
+
+	checkImmunity := func(label string, buffID uint32) {
+		t.Helper()
+		bs.ApplyBuff(BuffEvent{TargetID: 1002, TemplateID: buffID, InstID: buffID, Stacks: 1, DurationMS: 3000}, 1002, now)
+		if !bs.IsCCImmune(1002, now) {
+			t.Fatalf("%s: expected IsCCImmune=true", label)
+		}
+		if !bs.ShouldBlockDisplacement(2002, 1002, now) {
+			t.Fatalf("%s: expected enemy displacement blocked", label)
+		}
+		if bs.ShouldBlockDisplacement(1002, 1002, now) {
+			t.Fatalf("%s: expected self MoveEvent not blocked", label)
+		}
+		for _, ccBuff := range []uint32{303132, 314303, 357402} { // Charm (62), Taunt (88), Strange R Exile (56)
+			if applied, _, _ := bs.ApplyBuff(BuffEvent{TargetID: 1002, TemplateID: ccBuff, InstID: ccBuff, Stacks: 1, DurationMS: 1000}, 2002, now); applied {
+				t.Fatalf("%s: expected CC buff %d to be blocked by Unstoppable", label, ccBuff)
+			}
+		}
+		bs.ApplyBuff(BuffEvent{TargetID: 1002, InstID: buffID, Remove: true}, 1002, now)
+	}
+
+	checkImmunity("SeriousMode(377123)", saiBuffSeriousCC)
+	checkImmunity("SpaceCharge(377321)", saiBuffChargeCC)
+}
+
+func TestAOEScalesWithTankLevelAndBonusATK(t *testing.T) {
+	LoadTankUpgradeXML(filepath.Join("..", "..", "server", "public"))
+	now := time.Now().UnixMilli()
+
+	runSpace := func(tankLv uint8, bonusATK int32) int32 {
+		bs := NewBattleState(60000)
+		bs.AddMember(1002, 4520, 1, 10000102, 500, 500)
+		bs.ApplyBuildBonus(1002, BattleBuildBonus{TankLevel: tankLv, FlatATK: bonusATK})
+		bs.AddMember(2002, 5000, 2, 10000001, 600, 500)
+		hit := AreaHitEvent{
+			Shape: "cone", Template: saiSkillSpace, StartX: 500, StartY: 500, DestX: 800, DestY: 500,
+			Radius: 600, AngleDeg: 60, School: "physical", DamageMult: saiSpaceBaseMult * saiSpaceXDame,
+		}
+		bs.ApplyAreaHit(1002, 1, hit, map[uint32]*MemberPos{1002: {X: 500, Y: 500}, 2002: {X: 600, Y: 500}}, now)
+		return 5000 - bs.States[2002].HP
+	}
+
+	dmgLv1 := runSpace(1, 0)
+	dmgLv6 := runSpace(6, 0)
+	dmgLv6Build := runSpace(6, 150)
+
+	if dmgLv6 <= dmgLv1 {
+		t.Fatalf("expected Lv6 Space damage (%d) > Lv1 (%d)", dmgLv6, dmgLv1)
+	}
+	// Adding +150 BonusATK at 6.32x multiplier must increase final post-armor damage by ~150*6.32*armorFactor (> 400, NOT just +80 from 1x!)
+	diff := dmgLv6Build - dmgLv6
+	if diff <= 350 {
+		t.Fatalf("expected +150 BonusATK to be multiplied by 6.32x before armor, got only +%d (%d vs %d)", diff, dmgLv6Build, dmgLv6)
+	}
+}
+
+func TestPvEBuildIncludesPetAttackInAOE(t *testing.T) {
+	staticDir := filepath.Join("..", "..", "server", "public")
+	LoadBuildCatalog(staticDir)
+	LoadTankUpgradeXML(staticDir)
+
+	s := NewStore()
+	acc, err := s.Register("pve_pet_tester", "pw")
+	if err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+	ch := s.GetCharacter(acc.CharID)
+	s.mu.Lock()
+	ch.Items = append(ch.Items, PlayerItem{
+		ItemUuid: "pet-uuid-1", ContType: 5, SlotNo: 0, TemplateID: 4440004, Count: 1, Level: 10, Rank: 2, UpLevel: 1,
+	})
+	s.mu.Unlock()
+	s.SetEquippedPet(acc.CharID, "pet-uuid-1")
+
+	pvpBuild := ComputePlayerBuildForMode(s, nil, nil, acc.CharID, 10000102, false)
+	pveBuild := ComputePlayerBuildForMode(s, nil, nil, acc.CharID, 10000102, true)
+	if pvpBuild.FlatATK != 0 || pveBuild.FlatATK <= 0 || pveBuild.FlatEnergyATK != pveBuild.FlatATK {
+		t.Fatalf("expected PvE pet to boost both FlatATK & FlatEnergyATK only in PvE: pvp=%+v pve=%+v", pvpBuild, pveBuild)
+	}
+
+	now := time.Now().UnixMilli()
+	runVsNPC := func(b BattleBuildBonus) int32 {
+		bs := NewBattleState(60000)
+		bs.Mode.IsPve = true
+		bs.AddMember(acc.CharID, 4520, 1, 10000102, 500, 500)
+		bs.ApplyBuildBonus(acc.CharID, b)
+		bs.NPCs = map[uint32]*MapNPC{
+			901: {ID: 901, Camp: 2, X: 600, Y: 500, Width: 72, Height: 72, HP: 50000, MaxHP: 50000, Type: 6, Alive: true},
+		}
+		hit := AreaHitEvent{
+			Shape: "cone", Template: saiSkillSpace, StartX: 500, StartY: 500, DestX: 800, DestY: 500,
+			Radius: 600, AngleDeg: 60, School: "physical", DamageMult: saiSpaceBaseMult * saiSpaceXDame,
+		}
+		bs.ApplyAreaHit(acc.CharID, 1, hit, map[uint32]*MemberPos{acc.CharID: {X: 500, Y: 500}}, now)
+		return 50000 - bs.NPCs[901].HP
+	}
+
+	dmgNoPet := runVsNPC(pvpBuild)
+	dmgWithPet := runVsNPC(pveBuild)
+	expectedGain := int32(float64(pveBuild.FlatATK) * saiSpaceBaseMult * saiSpaceXDame)
+	actualGain := dmgWithPet - dmgNoPet
+	if actualGain < expectedGain-5 {
+		t.Fatalf("expected PvE pet FlatATK (%d) to scale by %.2fx against NPC (expected >= %d, got %d)", pveBuild.FlatATK, saiSpaceBaseMult*saiSpaceXDame, expectedGain, actualGain)
 	}
 }

@@ -1953,3 +1953,15 @@ func EncodeNotifySkillStop(casterID, skillID uint32) []byte {
 	w.PutU32(skillID)
 	return BuildFrame(1583, 0, w.Bytes())
 }
+
+// EncodeNotifyBulletSteer builds message 1562 to steer an active returning/homing bullet on the client.
+// Fields: m_bullteId (u32), m_startX (i16), m_startY (i16), m_destX (i16), m_destY (i16).
+func EncodeNotifyBulletSteer(bulletID uint32, startX, startY, destX, destY int16) []byte {
+	w := NewWriter()
+	w.PutU32(bulletID)
+	w.PutI16(startX)
+	w.PutI16(startY)
+	w.PutI16(destX)
+	w.PutI16(destY)
+	return BuildFrame(1562, 0, w.Bytes())
+}

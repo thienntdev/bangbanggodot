@@ -266,6 +266,8 @@ func toFloat(v interface{}) float64 {
 
 // BattleBuildBonus holds aggregated pre-battle bonuses from Crystal, Military Rank, Booster, Guild Skill, and Skin.
 type BattleBuildBonus struct {
+	TankLevel         uint8
+	StthLevel         uint8
 	FlatHP            int32
 	PctHP             float64
 	FlatMP            int32
@@ -367,6 +369,8 @@ func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentM
 	var talentPageUUID string
 	for _, t := range ch.Tanks {
 		if t.TankID == tankID {
+			out.TankLevel = t.TankLevel
+			out.StthLevel = t.StthLevel
 			out.ExternalID = t.ExternalID
 			talentPageUUID = t.TalPageUuid
 			if t.CrystalSchemeID > 0 {
@@ -508,7 +512,9 @@ func ComputePlayerBuildForMode(store *Store, crystalMgr *CrystalManager, talentM
 				upScale := 1.0 + float64(bestBooster.UpLevel)*0.03
 				rankScale := 1.0 + float64(bestBooster.Rank)*0.08
 				petScale := lvlScale * upScale * rankScale
-				out.FlatATK += int32(float64(tpl.ATK) * petScale)
+				petAtkBonus := int32(float64(tpl.ATK) * petScale)
+				out.FlatATK += petAtkBonus
+				out.FlatEnergyATK += petAtkBonus
 				out.FlatArmor += int32(float64(tpl.Armor) * petScale)
 				out.FlatEnergyArmor += int32(float64(tpl.EnergyArmor) * petScale)
 				out.FlatHP += int32(float64(tpl.HP) * petScale)
@@ -656,6 +662,7 @@ func PickBotSkinExternalID(botID, tankID uint32) uint32 {
 // ComputeBotBuild returns a full max-military-rank + skin build for an AI bot.
 func ComputeBotBuild(tankID, extID uint32) BattleBuildBonus {
 	var out BattleBuildBonus
+	out.TankLevel = 6
 	out.ExternalID = extID
 	bc := GetBuildCatalog()
 	bc.mu.RLock()

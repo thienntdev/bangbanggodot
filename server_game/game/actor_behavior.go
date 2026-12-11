@@ -32,9 +32,12 @@ type FireEvent struct {
 	ThroughWalls   bool          // true = bullet ignores static map walls
 	SkipStructures bool          // true = bullet does not damage structures/turrets/bases
 	IgnoreActors   bool          // true = bullet passes through tanks/NPCs until destination or wall (e.g. Groot E)
-	HitRadius      float64       // optional custom contact radius (0 = default HitboxRadius)
-	MinionDmgMult  float64       // if > 0, multiply damage against minions (npc.Type == 6) by this factor
-	TargetID       uint32        // non-zero = homing missile tracking this target ID
+	HitRadius            float64 // optional custom contact radius (0 = default HitboxRadius)
+	MinionDmgMult        float64 // if > 0, multiply damage against minions (npc.Type == 6) by this factor
+	TargetID             uint32  // non-zero = homing missile tracking this target ID
+	ReturnToCaster       bool    // true = boomerang bullet steers toward OwnerID while piercing enemies
+	BlockEndsBullet      bool    // true = projectile block destroys bullet immediately (even if Piercing)
+	OnEnd                func(endX, endY int16) ActionResult // optional callback when bullet reaches natural end (not blocked)
 	Lifesteal            float64       // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
 	NonTankLifestealHalf bool          // if true, bullet hits on non-tank NPCs grant 0.5 * Lifesteal
 	LowHPThreshold float64       // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
@@ -118,12 +121,13 @@ type MoveEvent struct {
 
 // CooldownEvent triggers a skill cooldown timer on client (msg 1572).
 type CooldownEvent struct {
-	SlotNo       uint8
-	SkillID      uint32
-	CooldownMS   uint32
-	HasCount     bool   // true when carrying explicit charge count (iCount)
-	Count        int8   // remaining charge count when HasCount is true
-	NextChargeMS uint64 // unix ms when next charge restores (0 if full)
+	SlotNo        uint8
+	SkillID       uint32
+	CooldownMS    uint32
+	ExactCooldown bool   // true = skip CDR% scaling (used for cooldown/charge updates)
+	HasCount      bool   // true when carrying explicit charge count (iCount)
+	Count         int8   // remaining charge count when HasCount is true
+	NextChargeMS  uint64 // unix ms when next charge restores (0 if full)
 }
 
 // BuffEvent adds (1558) or removes (1559) a buff on an actor.
@@ -307,9 +311,10 @@ type ActorContext struct {
 	ShieldBroken    bool               // true if this hit broke the target's shield in BattleState
 	Rescued       bool               // true if lethal damage was just prevented by BuffEffectRescue (58)
 	Killed     bool               // true if this hit reduced target HP to 0 without rescue
-	Controlled bool               // true if actor currently has Stun (30), BanSkills (35), or BanActions (66)
-	SlotOnCD   bool               // true if the requested slot is currently on cooldown in BattleState
-	Actors     []ActorPosSnapshot // optional snapshot of arena actors for turret/aura queries
+	Controlled      bool               // true if actor currently has Stun (30), BanSkills (35), or BanActions (66)
+	SlotOnCD        bool               // true if the requested slot is currently on cooldown in BattleState
+	PhysAttack      float64            // optional live physical attack (with build/buffs; falls back to Config.Combat.Attack)
+	Actors          []ActorPosSnapshot // optional snapshot of arena actors for turret/aura queries
 }
 
 // NearestEnemy returns the closest living enemy actor within maxRange (<=0 means unlimited) from (fromX, fromY).
@@ -797,4 +802,17 @@ func ClearTankLanding(walls []WallRect, startX, startY, destX, destY int16, boun
 	}
 
 	return startX, startY
+}
+
+// chargedDamageMult computes linear damage scaling from baseMult (at lockoutMS)
+// up to baseMult*xDame (at maxChargeMS).
+func chargedDamageMult(elapsedMS, lockoutMS, maxChargeMS int64, baseMult, xDame float64) float64 {
+	if xDame <= 1.0 || maxChargeMS <= lockoutMS || elapsedMS <= lockoutMS {
+		return baseMult
+	}
+	if elapsedMS >= maxChargeMS {
+		return baseMult * xDame
+	}
+	progress := float64(elapsedMS-lockoutMS) / float64(maxChargeMS-lockoutMS)
+	return baseMult * (1.0 + (xDame-1.0)*progress)
 }

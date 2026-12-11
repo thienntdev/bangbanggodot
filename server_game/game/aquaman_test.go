@@ -181,7 +181,17 @@ func TestAquamanSpaceChargeShieldAndRelease(t *testing.T) {
 		t.Fatalf("expected recast at 300ms to be ignored, got %+v", tooEarly.AreaHits)
 	}
 
-	// Recast after 1500ms -> ratio = 0.5, radius = 240, dmgMult = 1.145 * 1.5
+	// Recast right at 750ms (right after lockout) -> dmgMult = 2.29, radius = 180
+	beh.mu.Lock()
+	beh.chargeStartMS = time.Now().UnixMilli() - 750
+	beh.mu.Unlock()
+	atMin := beh.OnUseSkill(ctx, 2, aquaSkillSpaceRel, 500, 500)
+	if len(atMin.AreaHits) != 1 || math.Abs(atMin.AreaHits[0].DamageMult-2.29) > 0.05 {
+		t.Fatalf("expected dmgMult=2.29 right after 750ms lockout, got %+v", atMin.AreaHits)
+	}
+
+	// Re-arm Space and recast after 1500ms -> ratio = 0.5 (radius = 240), dmgRatio = 1/3 -> dmgMult = 2.29*(1 + 1/3)
+	beh.OnUseSkill(ctx, 2, aquaSkillSpace, 500, 500)
 	beh.mu.Lock()
 	beh.chargeStartMS = time.Now().UnixMilli() - 1500
 	beh.mu.Unlock()
@@ -189,8 +199,19 @@ func TestAquamanSpaceChargeShieldAndRelease(t *testing.T) {
 	if !rel.BypassCooldown || !rel.BypassMPCost {
 		t.Fatalf("expected BypassCooldown & BypassMPCost on Space release")
 	}
-	if len(rel.AreaHits) != 1 || !rel.AreaHits[0].SkipStructures || math.Abs(rel.AreaHits[0].Radius-240) > 5 || math.Abs(rel.AreaHits[0].DamageMult-1.145*1.5) > 0.05 {
+	wantMidMult := 2.29 * (1.0 + 750.0/2250.0)
+	if len(rel.AreaHits) != 1 || !rel.AreaHits[0].SkipStructures || math.Abs(rel.AreaHits[0].Radius-240) > 5 || math.Abs(rel.AreaHits[0].DamageMult-wantMidMult) > 0.05 {
 		t.Fatalf("unexpected Space release AOE: %+v", rel.AreaHits)
+	}
+
+	// Re-arm and auto-release at max 3000ms -> dmgMult = 4.58 (2x of 2.29)
+	beh.OnUseSkill(ctx, 2, aquaSkillSpace, 500, 500)
+	beh.mu.Lock()
+	beh.chargeStartMS = time.Now().UnixMilli() - 3000
+	beh.mu.Unlock()
+	atMax := beh.OnUseSkill(ctx, 2, aquaSkillSpaceRel, 500, 500)
+	if len(atMax.AreaHits) != 1 || math.Abs(atMax.AreaHits[0].Radius-360) > 5 || math.Abs(atMax.AreaHits[0].DamageMult-4.58) > 0.05 {
+		t.Fatalf("expected max 3000ms dmgMult=4.58 and radius=360, got %+v", atMax.AreaHits)
 	}
 	// Verify SkipStructures skips turret (Type 4) in BattleState.ResolveAreaHit
 	bsSpace := NewBattleState(60000)

@@ -38,6 +38,9 @@ var vmap: Dictionary = {}
 var _vplain: Dictionary = {}
 var _vseen: Dictionary = {}
 var _vprobe: Dictionary = {}
+var _pv_http: HTTPRequest = null
+var _pv_busy: bool = false
+var _k3_disabled: bool = false
 var local: bool = false
 var state: String = "none"
 var index: Dictionary = {}
@@ -608,22 +611,24 @@ func _init() -> void :
 	attach_cjk_font()
 
 func configure(root: String = "") -> void :
-	if root.is_empty():
-		root = str(JavaScriptBridge.eval("new URL('a/', document.baseURI).href", true)) if OS.has_feature("web") else OS.get_environment("BB_ASSET_DIR")
-		if root.is_empty() and (OS.has_feature("android") or OS.has_feature("pc_app") or OS.has_feature("editor")):
+	if OS.has_feature("web"):
+		root = str(JavaScriptBridge.eval("new URL('a/', document.baseURI).href", true))
+	else:
+		var env_root: String = OS.get_environment("BB_ASSET_DIR")
+		if not env_root.is_empty():
+			root = env_root
+		elif root.is_empty():
 			root = str(ProjectSettings.get_setting("bangbang/android_asset_root", AVC_ROOT))
 	if root.is_empty() or root == "null":
 		return
 	base = root if root.ends_with("/") else root + "/"
 	local = not base.begins_with("http")
-	_load_pack_ver()
+	_load_pack_ver("user://pack_ver.json" if not local and FileAccess.file_exists("user://pack_ver.json") else PACK_VER)
 	_load_veil()
 	_load_veil_ext()
 	_k3_setup()
 	_bg_on = OS.has_feature("web")
-	_avc_on = (OS.has_feature("android") or OS.has_feature("pc_app")) and not local and not vbase.is_empty()
-	if _avc_on:
-		_avc_open()
+	_avc_on = not local and not vbase.is_empty() and not OS.has_feature("web")
 	if not local and _idle.is_empty():
 		for i in range(PARALLEL_WEB if OS.has_feature("web") else PARALLEL):
 			var http: HTTPRequest = HTTPRequest.new()
@@ -648,6 +653,52 @@ func configure(root: String = "") -> void :
 		add_child(_stall_timer)
 	_dl_setup()
 	state = "loading"
+	if not local and base.ends_with("/a/"):
+		_sync_pack_ver()
+	else:
+		if _avc_on:
+			_avc_open()
+		_start_startup_fetches()
+
+func _sync_pack_ver() -> void :
+	if _pv_busy:
+		return
+	if _pv_http == null:
+		_pv_http = HTTPRequest.new()
+		_pv_http.timeout = 4.0
+		_pv_http.accept_gzip = not OS.has_feature("web")
+		_pv_http.request_completed.connect(_on_pack_ver_done)
+		add_child(_pv_http)
+	var pv_url: String = base.substr(0, base.length() - 2) + "pack_ver.json?t=%d" % int(Time.get_unix_time_from_system())
+	_pv_busy = _pv_http.request(pv_url, AppSession.headers(pv_url)) == OK
+	if not _pv_busy:
+		if _avc_on:
+			_avc_open()
+		_start_startup_fetches()
+
+func _on_pack_ver_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void :
+	_pv_busy = false
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and not body.is_empty():
+		var raw_text: String = body.get_string_from_utf8()
+		var doc: Variant = SafeJson.parse(raw_text)
+		if doc is Dictionary and int((doc as Dictionary).get("v", 0)) == 1 and (doc as Dictionary).get("buckets") is Dictionary:
+			var buckets: Dictionary = (doc as Dictionary).buckets
+			if not buckets.is_empty():
+				vmap = buckets
+				vbase = base.substr(0, base.length() - 2) + "av/"
+				_avc_on = not local and not vbase.is_empty() and not OS.has_feature("web")
+				if _avc_on:
+					var part: String = "user://pack_ver.json.part"
+					var out: FileAccess = FileAccess.open(part, FileAccess.WRITE)
+					if out != null:
+						out.store_string(raw_text)
+						out.close()
+						DirAccess.rename_absolute(part, "user://pack_ver.json")
+	if _avc_on:
+		_avc_open()
+	_start_startup_fetches()
+
+func _start_startup_fetches() -> void :
 	_fetch("i/index.json", false, func(value: Variant) -> void :
 		hud = value if value is Dictionary and value.get("skills") is Dictionary else {}
 		_settle("hud", "i/index.json"), false, false, false, "", false, true)
@@ -2241,11 +2292,17 @@ func _fetch(path: String, image: bool, done: Callable, audio: bool = false, font
 func _load_pack_ver(source: String = PACK_VER) -> void :
 	vbase = ""
 	vmap = {}
-	if local or not base.ends_with("/a/") or not FileAccess.file_exists(source):
+	if local or not base.ends_with("/a/"):
 		return
-	var doc: Variant = SafeJson.parse(FileAccess.get_file_as_string(source))
+	var target: String = source if FileAccess.file_exists(source) else PACK_VER
+	if not FileAccess.file_exists(target):
+		return
+	var doc: Variant = SafeJson.parse(FileAccess.get_file_as_string(target))
 	if not (doc is Dictionary) or int((doc as Dictionary).get("v", 0)) != 1 or not ((doc as Dictionary).get("buckets") is Dictionary):
-		return
+		if target != PACK_VER and FileAccess.file_exists(PACK_VER):
+			doc = SafeJson.parse(FileAccess.get_file_as_string(PACK_VER))
+		if not (doc is Dictionary) or int((doc as Dictionary).get("v", 0)) != 1 or not ((doc as Dictionary).get("buckets") is Dictionary):
+			return
 	var buckets: Dictionary = (doc as Dictionary).buckets
 	if buckets.is_empty():
 		return
@@ -2874,6 +2931,7 @@ const AVC_DIR: String = "user://avc/"
 const AVC_CAP: int = 600 << 20
 const AVC_FLUSH: int = 40
 var _avc_on: bool = false
+var _avc_ready: bool = false
 var _avc_index: Dictionary = {}
 var _avc_total: int = 0
 var _avc_dirty: int = 0
@@ -2938,6 +2996,7 @@ func _avc_open() -> void :
 	DirAccess.make_dir_recursive_absolute(AVC_DIR)
 	_avc_dirty = 1
 	_avc_flush()
+	_avc_ready = true
 
 func _avc_rmtree(path: String) -> void :
 	var dir: DirAccess = DirAccess.open(path)
@@ -2950,7 +3009,7 @@ func _avc_rmtree(path: String) -> void :
 	DirAccess.remove_absolute(path)
 
 func _avc_hit(path: String, image: bool, done: Callable, audio: bool, font: bool, slow: bool, tag: String) -> bool:
-	if not _lv_full(path).is_empty():
+	if not _avc_ready or not _lv_full(path).is_empty():
 		return false
 	var file: String = avc_file(vmap, _vplain, path)
 	if file.is_empty() or not FileAccess.file_exists(file):
@@ -2987,6 +3046,8 @@ func _avc_drop(path: String, file: String, size: int) -> void :
 	heal_stats.avc_bad += 1
 
 func _avc_put(path: String, body: PackedByteArray) -> void :
+	if not _avc_ready:
+		return
 	var file: String = avc_file(vmap, _vplain, path)
 	if file.is_empty() or body.is_empty():
 		return
@@ -3084,7 +3145,8 @@ func k3_take(doc: Variant) -> bool:
 
 
 func _k3_kick() -> void :
-	if local or k3_url().is_empty() or not ClassDB.class_exists(&"AESContext") or not is_inside_tree():
+	if _k3_disabled or local or k3_url().is_empty() or not ClassDB.class_exists(&"AESContext") or not is_inside_tree():
+		_k3_release()
 		return
 	_k3_gen += 1
 	_k3_tries = 0
@@ -3098,7 +3160,7 @@ func _k3_timer(gen: int) -> void :
 		_k3_release()
 
 func _k3_ask() -> void :
-	if _k3_busy or not is_inside_tree():
+	if _k3_disabled or _k3_busy or not is_inside_tree():
 		return
 	if _k3_http == null:
 		_k3_http = HTTPRequest.new()
@@ -3112,7 +3174,12 @@ func _k3_ask() -> void :
 
 func _k3_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void :
 	_k3_busy = false
-	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and k3_take(SafeJson.parse(body.get_string_from_utf8())):
+	var doc: Variant = SafeJson.parse(body.get_string_from_utf8()) if result == HTTPRequest.RESULT_SUCCESS and code == 200 else null
+	if doc is Dictionary and bool((doc as Dictionary).get("off", false)):
+		_k3_disabled = true
+		_k3_release()
+		return
+	if doc != null and k3_take(doc):
 		k3_stats.key += 1
 		_k3_release()
 		return
