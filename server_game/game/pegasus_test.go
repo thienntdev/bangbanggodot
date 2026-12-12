@@ -38,6 +38,17 @@ func TestPegasusEVanishAppearSpaceKillResetRAndWards(t *testing.T) {
 	beh := NewTankBehavior(10000035).(*PegasusBehavior)
 	beh.OnSpawn(ctx)
 
+	// 0. OnSpawnResult grants 309101..309105 + 309111 + R 2 charges; Basic emits Slot 0 exact CD
+	spRes := beh.OnSpawnResult(ctx)
+	if len(spRes.Buffs) < 6 {
+		t.Fatalf("expected 309101..309105 + 309111 spawn buffs, got %+v", spRes.Buffs)
+	}
+	ctx.FireIntervalMS = 690
+	basicRes := beh.OnUseSkill(ctx, 0, pegBasicNormal, 800, 500)
+	if len(basicRes.Cooldowns) != 1 || basicRes.Cooldowns[0].SlotNo != 0 || basicRes.Cooldowns[0].CooldownMS != 690 || !basicRes.Cooldowns[0].ExactCooldown {
+		t.Fatalf("expected exact Slot 0 cooldown 690ms, got %+v", basicRes.Cooldowns)
+	}
+
 	// 1. E vanish: BypassMPCost + ImmuneMS=3000 + ward skill buff
 	eVanish := beh.OnUseSkill(ctx, 1, pegSkillE, 800, 500)
 	if !eVanish.BypassMPCost || eVanish.ImmuneMS != 3000 {
@@ -68,9 +79,23 @@ func TestPegasusEVanishAppearSpaceKillResetRAndWards(t *testing.T) {
 		t.Fatalf("expected 12 Space rays, got %d", len(burst.Fires))
 	}
 	for i, b := range burst.Fires {
-		if !b.Piercing || b.DamageMult != 2.1 || b.School != "energy" {
+		if !b.Piercing || !b.ThroughWalls || b.DamageMult != 2.1 || b.School != "energy" || b.Budget == nil || b.Budget.PerTargetDecay != 0.95 {
 			t.Fatalf("unexpected Space ray[%d]: %+v", i, b)
 		}
+	}
+
+	// Space CC interrupt during 150ms windup
+	sp2 := beh.OnUseSkill(ctx, 2, pegSkillSpace, 800, 500)
+	ccCtx := *ctx
+	ccCtx.Controlled = true
+	beh.mu.Lock()
+	ccTime := beh.spaceReadyUntil - 50
+	beh.mu.Unlock()
+	if ccTick := beh.OnTick(&ccCtx, ccTime); len(ccTick.SkillStops) != 1 || ccTick.SkillStops[0].SkillID != pegSkillSpace {
+		t.Fatalf("expected Space SkillStop on CC during windup, got %+v", ccTick.SkillStops)
+	}
+	if cancelled := sp2.Delayed[0].Run(); len(cancelled.Fires) != 0 {
+		t.Fatalf("expected interrupted Space volley to be cancelled, got %+v", cancelled)
 	}
 
 	// Kill within 5s window resets E cooldown

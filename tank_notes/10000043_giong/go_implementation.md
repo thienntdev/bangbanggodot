@@ -1,73 +1,64 @@
-# Thánh Gióng (`10000043`) — Triển khai Go & Kiểm kê Assets
+# Báo cáo Parity Audit — Thánh Gióng (`10000043`)
 
-## 1. So sánh Chỉ số cấu hình (XML/Python vs Go)
+## 1. Thông tin chung & Chỉ số cấu hình
 
-### Chỉ số Tank (`TankUpTemplate_table.xml` Lv.1 vs `tank_stats.go` / `tank_skills.go`)
+- **TankID:** `10000043` — **Thánh Gióng** (`GiongBehavior` / `GiongActions`)
+- **Phân loại:** Xạ Thủ Khống Chế Tiếp Viện (`cls: 1`, `type: 1`, `hard: 1`)
+- **Hệ sát thương:** Vật Lý (`physical`) + Sát Thương Chuẩn (`true` trên Space `317301`)
+- **Danh sách SkillID & BuffID:**
+  - `317100` (Đánh thường phát 1, 2 — Trúc Tử `1.5x`)
+  - `317101` (Nội tại — Bạo Trúc)
+  - `317102` (Đánh thường phát 3 — Bạo Trúc nổ `144px`, `2.5x -> 1.25x` theo khoảng cách)
+  - `317103` (Hiệu ứng nổ Bạo Trúc — `500ms`)
+  - `317201` (Chiêu E — Tre Trận / Trúc Tử Trận Pháp, xuyên tường & xuyên địch, `2.15x` physical)
+  - `317211` (Choáng `1000ms`)
+  - `317301` (Chiêu Space — Tre Nổ Tung / Bạo Liệt Cự Trúc, ngắm `<=960px` gồng `1s`, đạn homing bị địch khác chặn được, nổ `168px`: `3.0x` cho mục tiêu khóa / `2.0x` cho địch xung quanh + `20%` máu đã mất sát thương chuẩn)
+  - `317304` (Hiệu ứng nổ Space — `500ms`)
+  - `317311` (Khóa mục tiêu Space — `8s`)
+  - `317401` (Chiêu R — Sức Mạnh Thánh Gióng / Thánh Dũng Lực Lượng, giải khống chế, gồng `50ms` bắn pháo tre xuyên tường, `+50%` tốc chạy `2s`, 3 phát đánh thường tăng `+25%` tầm & tốc độ bắn trong `4s`)
+  - `317402` (`+25%` tầm đánh thường, `4s`), `317403` (`+25%` tốc độ bắn, `4s`)
 
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Kết quả |
-| :--- | :---: | :---: | :---: |
-| `HP` | `2425` | `2425` | Khớp |
-| `Armor` | `147` | `147` | Khớp |
-| `Attack` | `261` | `261` | Khớp |
-| `Pierce` | `32` | `32` | Khớp |
-| `EnergyDef` | `140` | `140` | Khớp |
-| `EnergyAtk` | `107` | `107` | Khớp |
-| `EnergyPen` | `18` | `18` | Khớp |
-| `FireRateMS` | `500` | `500` | Khớp |
-| `MoveSpeed` | `155` | `155` | Khớp |
-| `Range` | `552` | `552` | Khớp |
-| `MP` | `—` (không tốn MP) | `100` (`BypassMPCost: true`) | Khớp |
-| `Slots {E, Space, Passive, R}` | `{317201, 317301, 317101, 317401}` | `{317201, 317301, 317101, 317401}` | Khớp |
-
-### Cấu hình Skill & Buff (`SkillTemplate` / `BuffTemplate` vs `skill_effect_data.go` / `buff_data.go`)
-
-- `skill_effect_data.go`:
-  - `317100`: `MpCost=0`, `Range=580`, `LifeTime=700`, `1.5x physical`. Khớp.
-  - `317102`: `Range=552`, `LifeTime=700`, `2.5x physical`, `Radius=144`. Khớp.
-  - `317201`: `CoolTime=8000`, `Range=480`, `LifeTime=1000`, `2.15x physical`. Khớp.
-  - `317301`: `CoolTime=25000`, `Range=960`, `LifeTime=3000`, `Ready=1000`, `Radius=168`. Khớp.
-  - `317401`: `CoolTime=6000`, `Range=552`, `LifeTime=700`, `Ready=50`. Khớp.
-- `buff_data.go`: Đầy đủ `317101`, `317103`, `317211`, `317303`, `317304`, `317311`, `317401`, `317402`, `317403`.
+| Chỉ số | XML / `garage.json` | Go (`tank_stats.go:41`) | Trạng thái |
+|---|---:|---:|---|
+| HP | 2425 (base `nAttr1=815` scaled) | 2425 | Khớp |
+| Attack | 261 | 261 | Khớp |
+| Pierce | 32 | 32 | Khớp |
+| Armor / EnergyDef | 147 / 140 | 147 / 140 | Khớp |
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/giong.go`)
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
 
-- **Struct `GiongBehavior`:**
-  - `spawnBuffSent bool`, `castEpoch uint64`: gắn `317101` ở tick đầu tiên và hủy `DelayedAction` của Space/R khi bị ngắt.
-  - `shotCount int`: đếm 3 phát đánh thường (`1, 2 -> 317100`; `3 -> 317102`).
-  - `enhancedCount int`, `enhancedEndMS int64`: đếm 3 phát đánh thường được cường hóa tầm bắn `+25%` từ chiêu R.
-  - `readySlot uint8`, `spaceTarget uint32`: theo dõi trạng thái gồng Space (`1000ms`) / R (`50ms`).
-- **Tích hợp `ActorBehavior`:**
-  - `OnSpawn`: reset toàn bộ state.
-  - `OnUseSkill`:
-    - `0`: xoay vòng `shotCount`, tăng tầm `+25%` nếu còn `enhancedCount`, bắn `317100` hoặc `317102` (`1.5x physical`, `Speed: 1243`, `BypassMPCost: true`).
-    - `1` (`317201` E): bắn đạn xuyên `2.15x physical`, `Speed: 480`, `Piercing: true`.
-    - `2` (`317301` Space): gắn `317311` lên `targetID`, gồng `1000ms` (`Ready: 1`), `DelayedAction` `1000ms` bắn tên homing `317301` (`3.0x physical`, `Speed: 320`, `TargetID: targetID`).
-    - `10` (`317401` R): `CleanseCC: true`, gắn `317401`, `317402`, `317403`, đặt `enhancedCount = 3`, gồng `50ms`, `DelayedAction` `50ms` bắn đạn `317401` (`Speed: 1183`, `Basic: true`).
-  - `OnBulletHit`:
-    - `317102` / `317401`: nổ `AreaHitEvent` `144px` (`2.5x physical`) + gắn `317103`.
-    - `317201` (E): gắn `317211` (Choáng `1000ms`).
-    - `317301` (Space): nổ `AreaHitEvent` `168px` (`2.0x physical` xung quanh) + gắn `317304`.
-  - `OnTakeDamage`: nếu đang gồng Space (`readySlot == 2`) và bị gián đoạn → hủy gồng, gửi `SkillStops` `317301`, đặt CD `6000ms`.
-
-### Bảng đối chiếu Python vs Go
-
-| Cơ chế | Trạng thái | Ghi chú chi tiết |
-| :--- | :---: | :--- |
-| Chỉ số gốc & hệ `physical`, `MpCost=0` | **Khớp** | Đầy đủ chỉ số Lv.1 và `BypassMPCost: true` |
-| Đánh thường `317100`/`317102` (phát 3 nổ `144px`) | **Xấp xỉ** | Khớp chu kỳ 3 phát và phát 3 nổ `144px`; dùng hệ số `2.5x` đồng nhất trong `144px` thay vì giảm tuyến tính theo khoảng cách |
-| Chiêu E `317201` (xuyên `2.15x` + choáng `317211`) | **Khớp** | `Piercing: true`, `2.15x physical`, `Speed: 480`, gắn `317211` `1000ms` |
-| Chiêu Space `317301` (gồng `1s` -> homing nổ `168px`) | **Xấp xỉ** | Khớp gồng `1s`, ngắt gồng đặt CD `6s`, đạn homing `TargetID` `3.0x` + nổ `168px` `2.0x` + `317304`; chưa cộng `20% missingHP` sát thương chuẩn của mục tiêu |
-| Chiêu R `317401` (Cleanse + 3 buff + bắn nổ `2.5x`) | **Khớp** | Đủ `CleanseCC`, `317401..317403`, 3 phát cường hóa `+25%` tầm bắn, và phát nổ `50ms` `2.5x` |
+| Hạng mục / Nhánh | Mô tả chiêu FULL TEXT (`garage.json` & `SkillTemplate`) | Python (`giong_actions.py`) & XML | Go (`server_game/game/giong.go`) | Trạng thái |
+|---|---|---|---|---|
+| **Đánh thường (`317100`/`317102`) & Nội tại (`317101`)** | **garage.json `317101`:** `["Pháo Tre", "Đòn đánh thứ ba của Đánh thường sẽ phát nổ gây sát thương diện tích.", "Tính chất: Không Loại sát thương: #COLOR_ffae0d_Vật Lý_END##ENTER#Vật thể bay: #COLOR_1bc38e_Không_END##ENTER##ENTER##COLOR_fff333_Bị động_END#:#ENTER#Tốc độ bay của đạn đánh thường tăng #COLOR_00ff00_50%_END#, sát thương đánh thường tăng #COLOR_00ff00_50%_END#.#ENTER#Cứ mỗi #COLOR_00ff00_3_END# đòn đánh thường, đòn thứ #COLOR_00ff00_3_END# sẽ phát nổ sau khi trúng kẻ địch, kẻ địch càng gần tâm nổ chịu sát thương càng cao. Gây tối đa #PH_250%_IC# #COLOR_ffae0d_Sát Thương Vật Lý_END#.", 0]` | Chu kỳ 3 phát (`shot_count`): phát 1/2 `317100` (`580px`, `Speed=1243`, `1.5x`), phát 3 `317102` (`552px`, `Speed=1183`, dừng ở tường, không gây direct dmg mà chỉ nổ `_bamboo`: `ratio = 2.5 - 1.25 * d / 144` trong `144px` `ExactCenter`, `basic=True`, + `317103` `500ms`). | `giong.go:75-120` (`Speed: 1183`, `SkipDirectDamage: true` cho `317102`), `giong.go:229-289` (`_bamboo` giảm tuyến tính `2.5 - 1.25*d/144`, `ExactCenter: true`). | **Khớp 100%** |
+| **Chiêu E (`317201`)** | **garage.json `317201`:** `["Tre Trận", "Gây sát thương cho tất cả kẻ địch trong khu vực hình chữ nhật phía trước và đẩy chúng đi", "Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: #COLOR_ffae0d_Vật Lý_END##ENTER#Vật thể bay: #COLOR_1bc38e_Có_END##ENTER##ENTER#Tung trận tre vào vùng chữ nhật phía trước; kẻ địch bị trúng chịu #PH_215%_IC# #COLOR_ffae0d_Sát Thương Vật Lý_END# và bị hất tung #COLOR_00ff00_1 giây_END#.", 8000]` | CD `8000ms`, `Piercing=True`, `through_walls=True`, `HitRadius=72`, `Speed=480`, `2.15x` physical + gắn choáng `317211` (`1000ms`). | `giong.go:121-137` (`ThroughWalls: true`, `HitRadius: 72`, `Piercing: true`, `2.15x`), `giong.go:291-296` (`317211` `1000ms`). | **Khớp 100%** |
+| **Chiêu Space (`317301`)** | **garage.json `317301`:** `["Tre Nổ Tung", "Khi viên đạn theo dõi được thả ra chắc chắn sẽ trúng đích. HP của kẻ địch càng thấp thì sát thương hắn nhận được càng cao.", ..., "Ngắm vào kẻ địch chỉ định; sau #COLOR_00ff00_1 giây_END# phóng ra một cây tre khổng lồ truy đuổi kẻ địch đó, gây #PH_200%_IC# #COLOR_ffae0d_Sát Thương Vật Lý_END# lên mục tiêu và kẻ địch trong phạm vi quanh nó, kèm #COLOR_fff333_Sát Thương Chuẩn_END# bằng #COLOR_00ff00_20%_END# máu đã mất của mục tiêu.#ENTER##ENTER#Sát thương tre khổng lồ gây lên kẻ địch bị ngắm tăng #COLOR_00ff00_50%_END#, nhưng tre có thể bị các mục tiêu địch khác chặn lại.", 25000]` | Target địch sống `!Untargetable`, `<=960px`, gắn `317311` (8s), cancel motion + khóa hành động `1000ms`. Bị CC/chết/target chết -> `SkillStop` + hoàn CD `6000ms`. Bắn `317301` `homing` (`through_walls=True`, `Speed=320`, địch khác chặn được). Nổ `168px` (`ExactCenter`): `3.0x` cho target khóa / `2.0x` địch khác + `20%` máu đã mất sát thương chuẩn + `317304`. | `giong.go:146-197` (`<=960px`, `MoveType: 5`, `Ready: 1`, `317311`), `giong.go:365-437` (`OnTick` check CC/target death -> `6000ms` CD, bắn `HomingInterceptable: true`, `SkipDirectDamage: true`, `ThroughWalls: true`), `giong.go:298-362` (`3.0x`/`2.0x` + `ExtraTrueMissingPct: 0.20` + `317304`). | **Khớp 100%** |
+| **Chiêu R (`317401`)** | **garage.json `317401`:** `["Sức Mạnh Thánh Gióng", ..., "#COLOR_fff333_Chủ động_END#: Lập tức phóng pháo tre về hướng chỉ định; pháo phát nổ sau khi trúng kẻ địch, kẻ địch càng gần tâm nổ chịu sát thương càng cao. Gây tối đa #PH_250%_IC# #COLOR_ffae0d_Sát Thương Vật Lý_END#.#ENTER#Khi thi triển sẽ xóa mọi trạng thái bất lợi, tăng #COLOR_00ff00_50%_END# tốc độ di chuyển trong #COLOR_00ff00_2 giây_END#, đồng thời #COLOR_00ff00_3_END# đòn đánh thường tiếp theo được tăng #COLOR_00ff00_25%_END# tầm bắn và tốc độ bắn.", 6000]` | `cleanse`, buff `317401` (2s) + `317402` (4s) + `317403` (4s), `enhanced_count=3`, `50ms` windup (`MoveType: 5`, `Ready: 1`) -> bắn `317401` `through_walls=True` `Speed=1183` nổ `_bamboo`. | `giong.go:199-227` (`CleanseCC`, `MoveType: 5`, 3 buffs, `enhancedCount=3`), `giong.go:438-456` (`50ms` -> `ThroughWalls: true`, `SkipDirectDamage: true`, nổ `_bamboo`). | **Khớp 100%** |
 
 ---
 
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
+## 3. Bảng kiểm kê Assets, Skin & Âm thanh
 
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
-| :--- | :--- | :--- | :---: | :--- |
-| Model / Skin | `c/5317.{json,webp}`, `c/6317.{json,webp}` | External `284`, `285` | Đã dùng | Khung & thân xe skin Thánh Gióng |
-| Buff / Skill FX | `e/buff/thanh_giong_e_air_1000_v1`, `e/use/thanh_giong_r_flash_v1` | E (`317201`) và R (`317401`) | Đã dùng | FX chiêu E và R |
-| Âm thanh | `s/f/thanh_giong_r_full_v1.mp3` | Chiêu R (`317401`) | Đã dùng | Audio chiêu R |
-| Map / Minimap | `m/*/npc-4317*.webp` | Minimap & các map PvE/PvP | Đã dùng | Icon minimap |
+| Asset / ID | Thời điểm phát | Hiển thị trên ai | Trạng thái trong Go |
+|---|---|---|---|
+| `317100` / `317102` | Đánh thường 1,2 / phát 3 | Đạn bay | Đã map đầy đủ |
+| `317101` / `317103` | Spawn / Nổ Bạo Trúc | Bản thân / Mục tiêu | Đã map đầy đủ |
+| `317201` / `317211` | Chiêu E | Đạn / Địch choáng | Đã map đầy đủ |
+| `317301` / `317311` / `317304` | Chiêu Space | Đạn homing / Mục tiêu khóa / Nổ | Đã map đầy đủ |
+| `317401..317403` | Chiêu R | Bản thân & Pháo tre R | Đã map đầy đủ |
+
+---
+
+## 4. Checklist 8 đầu mục & Parity Score
+
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`317100`/`317102`, `Speed=1183`, `SkipDirectDamage`, `_bamboo` giảm tuyến tính `2.5->1.25`): **100%**
+3. Nội tại & Spawn (`OnSpawnResult` `317101`): **100%**
+4. Chiêu E (`ThroughWalls`, `HitRadius=72`, `Piercing`, `2.15x`, stun `317211`): **100%**
+5. Chiêu Space (`<=960px`, `1000ms` windup, CC/target death hoàn CD `6000ms`, `HomingInterceptable`, `3.0x/2.0x` + `20%` missing HP true): **100%**
+6. Chiêu R (`CleanseCC`, `ThroughWalls`, `SkipDirectDamage`, 3 phát cường hóa `+25%` tầm/tốc bắn): **100%**
+7. Phi chức năng & Bot AI: **100%**
+8. Dual-layer Test (`giong_test.go` + `giong_dispatch_test.go`): **100%**
+
+**Tổng Parity Score: 100%**

@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -42,9 +43,22 @@ type ThorBehavior struct {
 	fieldNextMS int64
 	fieldTicks  int
 
-	chargeStacks map[uint32]int
-	chargeExpiry map[uint32]int64
-	immuneUntil  map[uint32]int64
+	chargeStacks  map[uint32]int
+	chargeExpiry  map[uint32]int64
+	immuneUntil   map[uint32]int64
+	eChainVisited map[uint32]bool
+	eChainHop     int
+}
+
+func thorScaledCD(base uint32, cdrPct float64) uint32 {
+	if cdrPct <= 0 {
+		return base
+	}
+	v := uint32(math.Round(float64(base) * (1.0 - cdrPct)))
+	if v < 500 {
+		v = 500
+	}
+	return v
 }
 
 func init() {
@@ -67,6 +81,22 @@ func (t *ThorBehavior) OnSpawn(ctx *ActorContext) {
 	t.chargeStacks = make(map[uint32]int)
 	t.chargeExpiry = make(map[uint32]int64)
 	t.immuneUntil = make(map[uint32]int64)
+	t.eChainVisited = make(map[uint32]bool)
+	t.eChainHop = 0
+}
+
+func (t *ThorBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	t.mu.Lock()
+	t.spawnBuffSent = true
+	t.mu.Unlock()
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID: ctx.ActorID, TemplateID: thorPassiveBuff, InstID: thorPassiveBuff, Stacks: 1,
+		}},
+		Cooldowns: []CooldownEvent{{
+			SlotNo: 1, SkillID: thorSkillE, CooldownMS: 0, HasCount: true, Count: int8(t.eCount),
+		}},
+	}
 }
 
 func (t *ThorBehavior) applyChargeLocked(targetID uint32, now int64) []BuffEvent {
@@ -121,6 +151,9 @@ func (t *ThorBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo: 0, SkillID: thorBasicNormal, CooldownMS: ctx.FireIntervalMS, ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   thorBasicNormal,
 				StartX:     ctx.PosX,
@@ -139,12 +172,21 @@ func (t *ThorBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 		}
 		t.eCount--
 		if t.eNextChargeMS == 0 {
-			t.eNextChargeMS = now + 6000
+			t.eNextChargeMS = now + int64(thorScaledCD(6000, ctx.CDRPct))
+		}
+		t.eChainVisited = make(map[uint32]bool)
+		t.eChainHop = 0
+		cdMS := uint32(3000)
+		if t.eCount == 0 && t.eNextChargeMS > now {
+			cdMS = uint32(t.eNextChargeMS - now)
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
 		return ActionResult{
 			BypassMPCost: true,
-			Cooldowns:    []CooldownEvent{{SlotNo: 1, SkillID: thorSkillE, CooldownMS: 3000}},
+			Cooldowns: []CooldownEvent{{
+				SlotNo: 1, SkillID: thorSkillE, CooldownMS: cdMS,
+				HasCount: true, Count: int8(t.eCount), NextChargeMS: uint64(t.eNextChargeMS),
+			}},
 			Fires: []FireEvent{{
 				Template:   thorSkillE,
 				StartX:     ctx.PosX,
@@ -194,50 +236,17 @@ func (t *ThorBehavior) useSkillSpace(ctx *ActorContext, destX, destY int16) Acti
 
 				return ActionResult{
 					Fires: []FireEvent{{
-						Template:   thorSkillSpace,
-						StartX:     ctx.PosX,
-						StartY:     ctx.PosY,
-						DestX:      tx,
-						DestY:      ty,
-						Speed:      900,
-						DamageMult: 1.7,
-						School:     "energy",
-					}},
-					Delayed: []DelayedAction{{
-						DelayMS: 800,
-						Run: func() ActionResult {
-							now := time.Now().UnixMilli()
-							t.mu.Lock()
-							t.fieldActive = true
-							t.fieldX = tx
-							t.fieldY = ty
-							t.fieldEndMS = now + 4000
-							t.fieldNextMS = now + 900
-							t.fieldTicks = 0
-							t.mu.Unlock()
-
-							return ActionResult{
-								Objects: []ObjectEvent{{
-									Template:        thorFieldObj,
-									PosX:            tx,
-									PosY:            ty,
-									Camp:            ctx.Camp,
-									OwnerID:         ctx.ActorID,
-									LifeMS:          4000,
-									DestroyOnExpire: true,
-								}},
-								AreaHits: []AreaHitEvent{{
-									Shape:      "circle",
-									Template:   thorSkillSpace,
-									StartX:     tx,
-									StartY:     ty,
-									DestX:      tx,
-									DestY:      ty,
-									Radius:     192,
-									School:     "energy",
-									DamageMult: 1.7,
-								}},
-							}
+						Template:         thorSkillSpace,
+						StartX:           ctx.PosX,
+						StartY:           ctx.PosY,
+						DestX:            tx,
+						DestY:            ty,
+						Speed:            900,
+						DamageMult:       1.7,
+						School:           "energy",
+						SkipDirectDamage: true,
+						OnEnd: func(endX, endY int16) ActionResult {
+							return t.spaceExplodeAt(ctx.Camp, ctx.ActorID, endX, endY)
 						},
 					}},
 				}
@@ -268,21 +277,81 @@ func (t *ThorBehavior) useSkillR(ctx *ActorContext, destX, destY int16) ActionRe
 				}
 				return ActionResult{
 					AreaHits: []AreaHitEvent{{
-						Shape:      "circle",
-						Template:   thorSkillR,
-						StartX:     tx,
-						StartY:     ty,
-						DestX:      tx,
-						DestY:      ty,
-						Radius:     120,
-						School:     "energy",
-						DamageMult: 2.29,
-						OnHitBuffs: []uint32{thorBuffRStun},
+						Shape:             "circle",
+						Template:          thorSkillR,
+						StartX:            tx,
+						StartY:            ty,
+						DestX:             tx,
+						DestY:             ty,
+						Radius:            120,
+						School:            "energy",
+						DamageMult:        2.29,
+						ExtraTrueMaxHPPct: 0.03,
+						OnHitBuffs:        []uint32{thorBuffRStun},
+						OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+							return t.applyChargeBatch(hitTargets)
+						},
 					}},
 				}
 			},
 		}},
 	}
+}
+
+func (t *ThorBehavior) spaceExplodeAt(camp uint8, actorID uint32, px, py int16) ActionResult {
+	now := time.Now().UnixMilli()
+	t.mu.Lock()
+	t.fieldActive = true
+	t.fieldX = px
+	t.fieldY = py
+	t.fieldEndMS = now + 4000
+	t.fieldNextMS = now + 900
+	t.fieldTicks = 0
+	t.mu.Unlock()
+
+	return ActionResult{
+		Objects: []ObjectEvent{{
+			Template:        thorFieldObj,
+			PosX:            px,
+			PosY:            py,
+			Camp:            camp,
+			OwnerID:         actorID,
+			LifeMS:          4000,
+			DestroyOnExpire: true,
+		}},
+		AreaHits: []AreaHitEvent{{
+			Shape:             "circle",
+			Template:          thorSkillSpace,
+			StartX:            px,
+			StartY:            py,
+			DestX:             px,
+			DestY:             py,
+			Radius:            192,
+			School:            "energy",
+			DamageMult:        1.7,
+			ExtraTrueMaxHPPct: 0.03,
+			OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+				return t.applyChargeBatch(hitTargets)
+			},
+		}},
+	}
+}
+
+func (t *ThorBehavior) applyChargeBatch(hitTargets []uint32) ActionResult {
+	if len(hitTargets) == 0 {
+		return ActionResult{}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now().UnixMilli()
+	var buffs []BuffEvent
+	for _, tid := range hitTargets {
+		buffs = append(buffs, t.applyChargeLocked(tid, now)...)
+	}
+	if len(buffs) == 0 {
+		return ActionResult{}
+	}
+	return ActionResult{Buffs: buffs}
 }
 
 func (t *ThorBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
@@ -291,41 +360,88 @@ func (t *ThorBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID 
 
 	now := time.Now().UnixMilli()
 	switch template {
-	case thorSkillE:
+	case thorSkillE, thorSkillEChain:
+		if t.eChainVisited == nil {
+			t.eChainVisited = make(map[uint32]bool)
+		}
+		t.eChainVisited[targetID] = true
+		t.eChainHop++
+
 		res := ActionResult{
 			Buffs: t.applyChargeLocked(targetID, now),
 			AreaHits: []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   thorSkillEChain,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      ctx.PosX,
-				DestY:      ctx.PosY,
-				Radius:     336,
-				School:     "energy",
-				DamageMult: 1.93 * 0.75,
+				Shape:             "circle",
+				Template:          thorPassiveBuff,
+				TargetID:          targetID,
+				StartX:            ctx.PosX,
+				StartY:            ctx.PosY,
+				DestX:             ctx.PosX,
+				DestY:             ctx.PosY,
+				Radius:            5000,
+				School:            "true",
+				NoDamage:          true,
+				ExtraTrueMaxHPPct: 0.03,
 			}},
+		}
+		if t.eChainHop < 5 && len(ctx.Actors) > 0 {
+			sx, sy := ctx.PosX, ctx.PosY
+			for _, a := range ctx.Actors {
+				if a.ID == targetID {
+					sx, sy = a.X, a.Y
+					break
+				}
+			}
+			var nextID uint32
+			var nx, ny int16
+			bestDist := 336.001
+			for _, a := range ctx.Actors {
+				if !a.Alive || a.Camp == ctx.Camp || a.Untargetable || t.eChainVisited[a.ID] {
+					continue
+				}
+				d := math.Hypot(float64(a.X-sx), float64(a.Y-sy))
+				if d <= bestDist {
+					bestDist = d
+					nextID = a.ID
+					nx, ny = a.X, a.Y
+				}
+			}
+			if nextID != 0 {
+				res.Fires = append(res.Fires, FireEvent{
+					Template:   thorSkillEChain,
+					StartX:     sx,
+					StartY:     sy,
+					DestX:      nx,
+					DestY:      ny,
+					Speed:      600,
+					DamageMult: 1.93 * math.Pow(0.75, float64(t.eChainHop)),
+					School:     "energy",
+					TargetID:   nextID,
+				})
+			}
 		}
 		return res
 	case thorSkillSpace:
-		return ActionResult{
-			Buffs: t.applyChargeLocked(targetID, now),
+		px, py := ctx.PosX, ctx.PosY
+		for _, a := range ctx.Actors {
+			if a.ID == targetID {
+				px, py = a.X, a.Y
+				break
+			}
 		}
+		t.mu.Unlock()
+		res := t.spaceExplodeAt(ctx.Camp, ctx.ActorID, px, py)
+		t.mu.Lock()
+		return res
 	}
 	return ActionResult{}
 }
 
 func (t *ThorBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if t.spaceReady && damage > 0 {
+	if ctx.Killed {
+		t.mu.Lock()
 		t.spaceReady = false
 		t.castEpoch++
-		return ActionResult{
-			SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: thorSkillSpace}},
-			Cooldowns:  []CooldownEvent{{SlotNo: 2, SkillID: thorSkillSpace, CooldownMS: 10000}},
-		}
+		t.mu.Unlock()
 	}
 	return ActionResult{}
 }
@@ -342,14 +458,31 @@ func (t *ThorBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 	}
 
+	// CC interrupt during Space 150ms windup -> 10s CD + SkillStop
+	if t.spaceReady && ctx.Controlled {
+		t.spaceReady = false
+		t.castEpoch++
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: thorSkillSpace})
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: thorSkillSpace, CooldownMS: 10000})
+	}
+
 	if t.eNextChargeMS > 0 && nowMs >= t.eNextChargeMS {
+		stepMS := int64(thorScaledCD(6000, ctx.CDRPct))
+		recharged := false
 		for t.eCount < 2 && nowMs >= t.eNextChargeMS {
 			t.eCount++
-			t.eNextChargeMS += 6000
+			t.eNextChargeMS += stepMS
+			recharged = true
 		}
 		if t.eCount >= 2 {
 			t.eCount = 2
 			t.eNextChargeMS = 0
+		}
+		if recharged {
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+				SlotNo: 1, SkillID: thorSkillE, CooldownMS: 0,
+				HasCount: true, Count: int8(t.eCount), NextChargeMS: uint64(t.eNextChargeMS),
+			})
 		}
 	}
 
@@ -357,16 +490,20 @@ func (t *ThorBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		t.fieldTicks++
 		t.fieldNextMS += 900
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:      "circle",
-			Template:   thorFieldObj,
-			StartX:     t.fieldX,
-			StartY:     t.fieldY,
-			DestX:      t.fieldX,
-			DestY:      t.fieldY,
-			Radius:     192,
-			School:     "energy",
-			DamageMult: 0.85,
-			OnHitBuffs: []uint32{thorBuffSpSlow},
+			Shape:             "circle",
+			Template:          thorFieldObj,
+			StartX:            t.fieldX,
+			StartY:            t.fieldY,
+			DestX:             t.fieldX,
+			DestY:             t.fieldY,
+			Radius:            192,
+			School:            "energy",
+			DamageMult:        0.85,
+			ExtraTrueMaxHPPct: 0.03,
+			OnHitBuffs:        []uint32{thorBuffSpSlow},
+			OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+				return t.applyChargeBatch(hitTargets)
+			},
 		})
 		if t.fieldTicks >= 4 || nowMs >= t.fieldEndMS {
 			t.fieldActive = false

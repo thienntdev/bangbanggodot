@@ -99,6 +99,17 @@ func (h *HuluBehavior) OnSpawn(ctx *ActorContext) {
 	h.turretY = 0
 }
 
+func (h *HuluBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	h.mu.Lock()
+	h.spawnBuffSent = true
+	h.mu.Unlock()
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID: ctx.ActorID, TemplateID: huluPassiveBuff, InstID: huluPassiveBuff, Stacks: 1,
+		}},
+	}
+}
+
 func (h *HuluBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -109,6 +120,9 @@ func (h *HuluBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo: 0, SkillID: huluBasicNormal, CooldownMS: ctx.FireIntervalMS, ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   huluBasicNormal,
 				StartX:     ctx.PosX,
@@ -132,8 +146,19 @@ func (h *HuluBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 }
 
 func (h *HuluBehavior) useSkillE(ctx *ActorContext, targetID uint32, destX, destY int16, now int64) ActionResult {
-	if targetID == 0 {
+	if targetID == 0 || targetID == huluSkillE {
 		targetID = ctx.ActorID
+	} else if targetID != ctx.ActorID && len(ctx.Actors) > 0 {
+		validAlly := false
+		for _, a := range ctx.Actors {
+			if a.ID == targetID && a.Alive && a.Camp == ctx.Camp && math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) <= 480 {
+				validAlly = true
+				break
+			}
+		}
+		if !validAlly {
+			return ActionResult{}
+		}
 	}
 	energyAtk, _ := huluStats(ctx)
 	shieldAmt := math.Round(2.25 * energyAtk)
@@ -156,8 +181,10 @@ func (h *HuluBehavior) useSkillE(ctx *ActorContext, targetID uint32, destX, dest
 			DestY:    destY,
 		}},
 		Shields: []ShieldEvent{{
-			TargetID: targetID,
-			Amount:   int32(shieldAmt),
+			TargetID:   targetID,
+			TemplateID: huluSkillE,
+			Amount:     int32(shieldAmt),
+			DurationMS: 6000,
 		}},
 		Buffs: []BuffEvent{
 			{TargetID: targetID, TemplateID: huluSkillE, InstID: huluSkillE, Stacks: 1, DurationMS: 6000},
@@ -195,12 +222,18 @@ func (h *HuluBehavior) useSkillSpace(ctx *ActorContext, destX, destY int16, now 
 			LifeMS:          4000,
 			DestroyOnExpire: true,
 		}},
-	}
-	if math.Hypot(float64(ctx.PosX-dx), float64(ctx.PosY-dy)) <= 264 {
-		res.Buffs = []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: huluBuffSpDR, InstID: huluBuffSpDR, Stacks: 1, DurationMS: 550},
-			{TargetID: ctx.ActorID, TemplateID: huluBuffSpCC, InstID: huluBuffSpCC, Stacks: 1, DurationMS: 550},
-		}
+		AreaHits: []AreaHitEvent{{
+			Shape:     "circle",
+			Template:  huluSkillSpace,
+			StartX:    dx,
+			StartY:    dy,
+			DestX:     dx,
+			DestY:     dy,
+			Radius:    264,
+			School:    "energy",
+			NoDamage:  true,
+			AllyBuffs: []uint32{huluBuffSpDR, huluBuffSpCC},
+		}},
 	}
 	return res
 }
@@ -245,7 +278,7 @@ func (h *HuluBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID 
 	if template == huluTurretRay {
 		return ActionResult{
 			Buffs: []BuffEvent{{
-				TargetID: targetID, TemplateID: huluBuffRSlow, InstID: huluBuffRSlow, Stacks: 1, DurationMS: 2000,
+				TargetID: targetID, TemplateID: huluBuffRSlow, InstID: huluBuffRSlow, Stacks: 0, DurationMS: 2000,
 			}},
 		}
 	}
@@ -277,7 +310,7 @@ func (h *HuluBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer h.mu.Unlock()
 
 	var res ActionResult
-	energyAtk, maxHP := huluStats(ctx)
+	energyAtk, _ := huluStats(ctx)
 
 	if !h.spawnBuffSent {
 		h.spawnBuffSent = true
@@ -286,7 +319,7 @@ func (h *HuluBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 	}
 
-	// 1. Passive Hóa Sinh Thuật (311111): every 3000ms heal 0.5 * EnergyAtk
+	// 1. Passive Hóa Sinh Thuật (311111): every 3000ms heal allies + self within 360px by 0.5 * EnergyAtk
 	if h.passiveNextMS > 0 && nowMs >= h.passiveNextMS {
 		h.passiveNextMS += 3000
 		if h.passiveNextMS <= nowMs {
@@ -300,7 +333,18 @@ func (h *HuluBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			DestX:    ctx.PosX,
 			DestY:    ctx.PosY,
 		})
-		res.HealSelfMaxPct += (0.5 * energyAtk) / maxHP
+		res.AreaHits = append(res.AreaHits, AreaHitEvent{
+			Shape:        "circle",
+			Template:     huluPassiveHeal,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        ctx.PosX,
+			DestY:        ctx.PosY,
+			Radius:       360,
+			School:       "energy",
+			NoDamage:     true,
+			AllyHealMult: 0.5,
+		})
 	}
 
 	// 2. E Shield Conversion (311201): up to 5 ticks every 1200ms converting 0.45 * EnergyAtk
@@ -314,9 +358,19 @@ func (h *HuluBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 				TargetID: h.eShieldTarget,
 				Amount:   -int32(math.Round(convert)),
 			})
-			if h.eShieldTarget == ctx.ActorID {
-				res.HealSelfMaxPct += convert / maxHP
-			}
+			res.AreaHits = append(res.AreaHits, AreaHitEvent{
+				Shape:        "circle",
+				Template:     huluSkillE,
+				TargetID:     h.eShieldTarget,
+				StartX:       ctx.PosX,
+				StartY:       ctx.PosY,
+				DestX:        ctx.PosX,
+				DestY:        ctx.PosY,
+				Radius:       5000,
+				School:       "energy",
+				NoDamage:     true,
+				AllyHealMult: convert / energyAtk,
+			})
 		}
 		if h.eShieldRemain <= 0 || h.eConvertTicks >= 5 {
 			h.eShieldActive = false
@@ -327,45 +381,63 @@ func (h *HuluBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		}
 	}
 
-	// 3. Space Thanh Mộc Bảo Hồ (311301): every 500ms over 4000ms
+	// 3. Space Thanh Mộc Bảo Hồ (311301): every 500ms over 4000ms heals & buffs allies + self within 264px
 	if h.spaceActive && nowMs >= h.spaceNextHealMS {
 		h.spaceNextHealMS += 500
-		if math.Hypot(float64(ctx.PosX-h.spaceX), float64(ctx.PosY-h.spaceY)) <= 264 {
-			res.HealSelfMaxPct += (0.5 * energyAtk) / maxHP
-			rem := uint32(550)
-			if h.spaceEndMS-nowMs < 550 && h.spaceEndMS > nowMs {
-				rem = uint32(h.spaceEndMS - nowMs)
-			}
-			res.Buffs = append(res.Buffs,
-				BuffEvent{TargetID: ctx.ActorID, TemplateID: huluBuffSpDR, InstID: huluBuffSpDR, Stacks: 1, DurationMS: rem},
-				BuffEvent{TargetID: ctx.ActorID, TemplateID: huluBuffSpCC, InstID: huluBuffSpCC, Stacks: 1, DurationMS: rem},
-			)
-		}
+		res.AreaHits = append(res.AreaHits, AreaHitEvent{
+			Shape:        "circle",
+			Template:     huluSkillSpace,
+			StartX:       h.spaceX,
+			StartY:       h.spaceY,
+			DestX:        h.spaceX,
+			DestY:        h.spaceY,
+			Radius:       264,
+			School:       "energy",
+			NoDamage:     true,
+			AllyHealMult: 0.5,
+			AllyBuffs:    []uint32{huluBuffSpDR, huluBuffSpCC},
+		})
 		if nowMs >= h.spaceEndMS {
 			h.spaceActive = false
 		}
 	}
 
-	// 4. R Turret (311411): every 1000ms up to 9 shots over 10000ms
+	// 4. R Turret (311411): every 1000ms up to 9 shots over 10000ms at nearest enemy within 360px
 	if h.turretActive && nowMs >= h.turretNextTickMS {
 		h.turretTicks++
 		h.turretNextTickMS += 1000
 		if h.turretTicks >= 10 || nowMs >= h.turretEndMS {
 			h.turretActive = false
 		} else {
-			tx, ty := Aimed(h.turretX, h.turretY, ctx.TargetX, ctx.TargetY, 360, false)
-			res.Fires = append(res.Fires, FireEvent{
-				Template:   huluTurretRay,
-				StartX:     h.turretX,
-				StartY:     h.turretY,
-				DestX:      tx,
-				DestY:      ty,
-				Speed:      1800,
-				DamageMult: 0.5,
-				School:     "energy",
-				Basic:      true,
-				Piercing:   true,
-			})
+			aimX, aimY := ctx.TargetX, ctx.TargetY
+			shouldFire := len(ctx.Actors) == 0
+			bestDist := 360.001
+			for _, a := range ctx.Actors {
+				if !a.Alive || a.Camp == ctx.Camp || a.Untargetable {
+					continue
+				}
+				d := math.Hypot(float64(a.X-h.turretX), float64(a.Y-h.turretY))
+				if d <= bestDist {
+					bestDist = d
+					aimX, aimY = a.X, a.Y
+					shouldFire = true
+				}
+			}
+			if shouldFire {
+				tx, ty := Aimed(h.turretX, h.turretY, aimX, aimY, 360, false)
+				res.Fires = append(res.Fires, FireEvent{
+					Template:   huluTurretRay,
+					StartX:     h.turretX,
+					StartY:     h.turretY,
+					DestX:      tx,
+					DestY:      ty,
+					Speed:      1800,
+					DamageMult: 0.5,
+					School:     "energy",
+					Basic:      true,
+					Piercing:   true,
+				})
+			}
 		}
 	}
 

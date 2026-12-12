@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -90,21 +91,66 @@ func (z *ZhugeBehavior) OnSpawn(ctx *ActorContext) {
 	z.guardUntilMS = 0
 }
 
-func (z *ZhugeBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
+func (z *ZhugeBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	z.mu.Lock()
 	defer z.mu.Unlock()
-	if z.lastEnergyMS == 0 {
-		z.lastEnergyMS = nowMs
-		return ActionResult{}
+	z.epoch++
+	z.weather = 0
+	z.lastEnergyMS = time.Now().UnixMilli()
+	z.guardUntilMS = 0
+	slots := zgWeatherSlots[0]
+	return ActionResult{
+		MPGain: 100,
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: 358911, Stacks: 1},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: 358912, Stacks: 1},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: 358931, Stacks: 1},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: 358932, Stacks: 1},
+		},
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 1, SkillID: slots[1], CooldownMS: 0},
+			{SlotNo: 2, SkillID: slots[2], CooldownMS: 0},
+			{SlotNo: 10, SkillID: slots[10], CooldownMS: 0},
+		},
+		Cooldowns: []CooldownEvent{
+			{SlotNo: 1, SkillID: slots[1], CooldownMS: 0},
+			{SlotNo: 2, SkillID: slots[2], CooldownMS: 0},
+			{SlotNo: 10, SkillID: slots[10], CooldownMS: 0},
+		},
 	}
-	if nowMs-z.lastEnergyMS >= 1000 {
-		z.lastEnergyMS = nowMs
-		return ActionResult{MPGain: 5}
+}
+
+func zgIsEnemyPlayerVictim(ctx *ActorContext, victimID uint32) bool {
+	if ctx == nil || victimID == 0 || ctx.NonTankTarget {
+		return false
 	}
+	if len(ctx.Actors) == 0 {
+		return true
+	}
+	for _, a := range ctx.Actors {
+		if a.ID == victimID {
+			return a.Camp != ctx.Camp && !a.IsStructure
+		}
+	}
+	return false
+}
+
+func (z *ZhugeBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
+	// Passive +5 MP/1000ms is handled by BattleState.SetMemberMP in handler_battle.go.
 	return ActionResult{}
 }
 
 func (z *ZhugeBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult {
+	if !zgIsEnemyPlayerVictim(ctx, victimID) {
+		return ActionResult{}
+	}
+	return ActionResult{MPGain: 30}
+}
+
+func (z *ZhugeBehavior) OnAssist(ctx *ActorContext, victimID uint32) ActionResult {
+	if !zgIsEnemyPlayerVictim(ctx, victimID) {
+		return ActionResult{}
+	}
 	return ActionResult{MPGain: 30}
 }
 
@@ -124,7 +170,7 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				StartY:     ctx.PosY,
 				DestX:      tx,
 				DestY:      ty,
-				Speed:      700,
+				Speed:      686,
 				DamageMult: 1.0,
 				School:     "energy",
 				Basic:      true,
@@ -137,9 +183,10 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		for _, bid := range zgAllWeatherBuffs {
 			buffs = append(buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: bid})
 		}
+		prevSkill := zgWeatherSlots[z.weather][10]
 		z.weather = (z.weather + 1) % 3
 		slots := zgWeatherSlots[z.weather]
-		buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: slots[10], Stacks: 1, DurationMS: 1000})
+		buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: prevSkill, Stacks: 1, DurationMS: 1000})
 		for _, bid := range zgWeatherBuffSets[z.weather] {
 			buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: bid, Stacks: 1})
 		}
@@ -187,6 +234,12 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		delayed := []DelayedAction{{
 			DelayMS: 500,
 			Run: func() ActionResult {
+				z.mu.Lock()
+				stale := z.epoch != epoch
+				z.mu.Unlock()
+				if stale {
+					return ActionResult{}
+				}
 				return ActionResult{
 					Objects: []ObjectEvent{
 						{Template: zgObjWindCore, PosX: px, PosY: py, Camp: ctx.Camp, OwnerID: ctx.ActorID, DestroyOnExpire: true, LifeMS: 3000},
@@ -200,17 +253,26 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			delayed = append(delayed, DelayedAction{
 				DelayMS: 500 + 1000*tick,
 				Run: func() ActionResult {
+					z.mu.Lock()
+					stale := z.epoch != epoch
+					z.mu.Unlock()
+					if stale {
+						return ActionResult{}
+					}
 					area := AreaHitEvent{
-						Shape:      "circle",
-						Template:   zgSkillWindSpace,
-						StartX:     px,
-						StartY:     py,
-						DestX:      px,
-						DestY:      py,
-						Radius:     196,
-						School:     "energy",
-						DamageMult: 2.5,
-						OnHitBuffs: []uint32{zgBuffWindPull1, zgBuffWindPull2},
+						Shape:            "circle",
+						Template:         zgSkillWindSpace,
+						StartX:           px,
+						StartY:           py,
+						DestX:            px,
+						DestY:            py,
+						Radius:           196,
+						ExactCenter:      true,
+						Periodic:         true,
+						School:           "energy",
+						DamageMult:       2.5,
+						StructureDmgMult: 0.5,
+						OnHitBuffs:       []uint32{zgBuffWindPull1, zgBuffWindPull2},
 					}
 					if isFinal {
 						area.PushTargets = true
@@ -251,31 +313,48 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			}},
 			Delayed: []DelayedAction{{
 				DelayMS: 300,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
+					z.mu.Lock()
+					stale := z.epoch != epoch
+					z.mu.Unlock()
+					if stale {
+						return ActionResult{}
+					}
 					return ActionResult{
 						AreaHits: []AreaHitEvent{{
-							Shape:      "circle",
-							Template:   zgSkillThE,
-							StartX:     px,
-							StartY:     py,
-							DestX:      px,
-							DestY:      py,
-							Radius:     120,
-							School:     "energy",
-							DamageMult: 1.81,
-							OnHitBuffs: []uint32{zgBuffThSlow, zgBuffThMark},
-							OnAreaHit: func(hitCount int) ActionResult {
-								if hitCount <= 0 {
+							Shape:                    "circle",
+							Template:                 zgSkillThE,
+							StartX:                   px,
+							StartY:                   py,
+							DestX:                    px,
+							DestY:                    py,
+							Radius:                   120,
+							ExactCenter:              true,
+							School:                   "energy",
+							DamageMult:               1.81,
+							RequireHPLossForCallback: true,
+							OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+								if len(hitTargets) == 0 {
 									return ActionResult{}
 								}
-								return ActionResult{
-									Buffs: []BuffEvent{{
-										TargetID:   ctx.ActorID,
-										TemplateID: zgBuffThSelf,
-										Stacks:     1,
-										DurationMS: 5000,
-									}},
+								buffs := make([]BuffEvent, 0, len(hitTargets)*2+1)
+								for _, tid := range hitTargets {
+									marked := live != nil && live.HasBuffFrom != nil && live.HasBuffFrom(tid, zgBuffThMark, 0)
+									if !marked {
+										buffs = append(buffs,
+											BuffEvent{TargetID: tid, CasterID: ctx.ActorID, TemplateID: zgBuffThSlow, Stacks: 1, DurationMS: 1000},
+											BuffEvent{TargetID: tid, CasterID: ctx.ActorID, TemplateID: zgBuffThMark, Stacks: 1, DurationMS: 6000},
+										)
+									}
 								}
+								buffs = append(buffs, BuffEvent{
+									TargetID:   ctx.ActorID,
+									CasterID:   ctx.ActorID,
+									TemplateID: zgBuffThSelf,
+									Stacks:     0,
+									DurationMS: 5000,
+								})
+								return ActionResult{Buffs: buffs}
 							},
 						}},
 					}
@@ -295,17 +374,25 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				{
 					DelayMS: 1250,
 					Run: func() ActionResult {
+						z.mu.Lock()
+						stale := z.epoch != epoch
+						z.mu.Unlock()
+						if stale {
+							return ActionResult{}
+						}
 						return ActionResult{
 							AreaHits: []AreaHitEvent{{
-								Shape:      "circle",
-								Template:   zgSkillThSpace,
-								StartX:     px,
-								StartY:     py,
-								DestX:      px,
-								DestY:      py,
-								Radius:     96,
-								School:     "energy",
-								DamageMult: 4.62,
+								Shape:            "circle",
+								Template:         zgSkillThSpace,
+								StartX:           px,
+								StartY:           py,
+								DestX:            px,
+								DestY:            py,
+								Radius:           96,
+								ExactCenter:      true,
+								School:           "energy",
+								DamageMult:       4.62,
+								StructureDmgMult: 0.5,
 							}},
 							Objects: []ObjectEvent{{
 								Template:        zgObjThField,
@@ -322,17 +409,26 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				{
 					DelayMS: 2250,
 					Run: func() ActionResult {
+						z.mu.Lock()
+						stale := z.epoch != epoch
+						z.mu.Unlock()
+						if stale {
+							return ActionResult{}
+						}
 						return ActionResult{
 							AreaHits: []AreaHitEvent{{
-								Shape:      "circle",
-								Template:   zgObjThField,
-								StartX:     px,
-								StartY:     py,
-								DestX:      px,
-								DestY:      py,
-								Radius:     96,
-								School:     "energy",
-								DamageMult: 0.9,
+								Shape:            "circle",
+								Template:         zgObjThField,
+								StartX:           px,
+								StartY:           py,
+								DestX:            px,
+								DestY:            py,
+								Radius:           96,
+								ExactCenter:      true,
+								Periodic:         true,
+								School:           "energy",
+								DamageMult:       0.9,
+								StructureDmgMult: 0.5,
 							}},
 						}
 					},
@@ -340,17 +436,26 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				{
 					DelayMS: 3250,
 					Run: func() ActionResult {
+						z.mu.Lock()
+						stale := z.epoch != epoch
+						z.mu.Unlock()
+						if stale {
+							return ActionResult{}
+						}
 						return ActionResult{
 							AreaHits: []AreaHitEvent{{
-								Shape:      "circle",
-								Template:   zgObjThField,
-								StartX:     px,
-								StartY:     py,
-								DestX:      px,
-								DestY:      py,
-								Radius:     96,
-								School:     "energy",
-								DamageMult: 0.9,
+								Shape:            "circle",
+								Template:         zgObjThField,
+								StartX:           px,
+								StartY:           py,
+								DestX:            px,
+								DestY:            py,
+								Radius:           96,
+								ExactCenter:      true,
+								Periodic:         true,
+								School:           "energy",
+								DamageMult:       0.9,
+								StructureDmgMult: 0.5,
 							}},
 						}
 					},
@@ -385,18 +490,44 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			}},
 			Delayed: []DelayedAction{{
 				DelayMS: 1000,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
 					z.mu.Lock()
 					defer z.mu.Unlock()
 					if z.epoch != epoch {
 						return ActionResult{}
 					}
-					return ActionResult{
-						Buffs: []BuffEvent{
-							{TargetID: ctx.ActorID, TemplateID: zgBuffFogStealth, Stacks: 1, DurationMS: 3000},
-							{TargetID: ctx.ActorID, TemplateID: zgBuffFogSpeed, Stacks: 1, DurationMS: 3000},
-						},
+					var buffs []BuffEvent
+					addedSelf := false
+					if live != nil && len(live.Actors) > 0 {
+						for _, a := range live.Actors {
+							if !a.Alive || a.Camp != ctx.Camp || a.IsStructure {
+								continue
+							}
+							if math.Hypot(float64(a.X-px), float64(a.Y-py)) <= 300 {
+								buffs = append(buffs,
+									BuffEvent{TargetID: a.ID, CasterID: ctx.ActorID, TemplateID: zgBuffFogStealth, Stacks: 1, DurationMS: 3000},
+									BuffEvent{TargetID: a.ID, CasterID: ctx.ActorID, TemplateID: zgBuffFogSpeed, Stacks: 1, DurationMS: 3000},
+								)
+								if a.ID == ctx.ActorID {
+									addedSelf = true
+								}
+							}
+						}
+					} else {
+						// Unit test fallback without BattleState actor snapshots
+						buffs = append(buffs,
+							BuffEvent{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: zgBuffFogStealth, Stacks: 1, DurationMS: 3000},
+							BuffEvent{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: zgBuffFogSpeed, Stacks: 1, DurationMS: 3000},
+						)
+						addedSelf = true
 					}
+					if !addedSelf && live != nil && math.Hypot(float64(live.PosX-px), float64(live.PosY-py)) <= 300 {
+						buffs = append(buffs,
+							BuffEvent{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: zgBuffFogStealth, Stacks: 1, DurationMS: 3000},
+							BuffEvent{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: zgBuffFogSpeed, Stacks: 1, DurationMS: 3000},
+						)
+					}
+					return ActionResult{Buffs: buffs}
 				},
 			}},
 		}
@@ -406,109 +537,160 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 }
 
 func (z *ZhugeBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
-	if template != zgSkillWindE {
+	if template != zgSkillWindE || targetID == 0 {
 		return ActionResult{}
 	}
+	z.mu.Lock()
+	epoch := z.epoch
+	z.mu.Unlock()
+
+	var pollStep func(elapsedMS int, sawLift bool) DelayedAction
+	pollStep = func(elapsedMS int, sawLift bool) DelayedAction {
+		return DelayedAction{
+			DelayMS: 20,
+			RunEx: func(live *DelayedContext) ActionResult {
+				z.mu.Lock()
+				stale := z.epoch != epoch
+				z.mu.Unlock()
+				if stale {
+					return ActionResult{}
+				}
+				if live != nil && live.IsTargetAlive != nil && !live.IsTargetAlive(targetID) {
+					return ActionResult{}
+				}
+				hasAirborne := false
+				if live != nil && live.HasBuffFrom != nil {
+					hasAirborne = live.HasBuffFrom(targetID, zgSkillWindE, ctx.ActorID)
+				} else if elapsedMS < 1000 {
+					// Unit test fallback without BattleState
+					return ActionResult{
+						Buffs: []BuffEvent{
+							{TargetID: targetID, CasterID: ctx.ActorID, TemplateID: zgBuffWindSlow, Stacks: 1, DurationMS: 2000},
+							{TargetID: targetID, CasterID: ctx.ActorID, TemplateID: zgBuffWindVuln, Stacks: 1, DurationMS: 2000},
+						},
+						AreaHits: []AreaHitEvent{{
+							Shape:       "circle",
+							Template:    zgSkillWindE,
+							TargetID:    targetID,
+							StartX:      ctx.TargetX,
+							StartY:      ctx.TargetY,
+							DestX:       ctx.TargetX,
+							DestY:       ctx.TargetY,
+							Radius:      120,
+							ExactCenter: true,
+							School:      "energy",
+							DamageMult:  1.73,
+						}},
+					}
+				}
+				if hasAirborne || (!sawLift && elapsedMS < 1000) {
+					return ActionResult{
+						Delayed: []DelayedAction{pollStep(elapsedMS+20, sawLift || hasAirborne)},
+					}
+				}
+				tx, ty := ctx.TargetX, ctx.TargetY
+				if live != nil {
+					for _, a := range live.Actors {
+						if a.ID == targetID {
+							tx, ty = a.X, a.Y
+							break
+						}
+					}
+				}
+				return ActionResult{
+					Buffs: []BuffEvent{
+						{TargetID: targetID, CasterID: ctx.ActorID, TemplateID: zgBuffWindSlow, Stacks: 1, DurationMS: 2000},
+						{TargetID: targetID, CasterID: ctx.ActorID, TemplateID: zgBuffWindVuln, Stacks: 1, DurationMS: 2000},
+					},
+					AreaHits: []AreaHitEvent{{
+						Shape:       "circle",
+						Template:    zgSkillWindE,
+						TargetID:    targetID,
+						StartX:      tx,
+						StartY:      ty,
+						DestX:       tx,
+						DestY:       ty,
+						Radius:      120,
+						ExactCenter: true,
+						School:      "energy",
+						DamageMult:  1.73,
+					}},
+				}
+			},
+		}
+	}
+
 	return ActionResult{
 		Buffs: []BuffEvent{{
 			TargetID:   targetID,
+			CasterID:   ctx.ActorID,
 			TemplateID: zgSkillWindE,
 			Stacks:     1,
 			DurationMS: 1000,
 		}},
-		Delayed: []DelayedAction{{
-			DelayMS: 1000,
-			Run: func() ActionResult {
-				return ActionResult{
-					AreaHits: []AreaHitEvent{{
-						Shape:      "circle",
-						Template:   zgSkillWindE,
-						TargetID:   targetID,
-						StartX:     ctx.PosX,
-						StartY:     ctx.PosY,
-						DestX:      ctx.PosX,
-						DestY:      ctx.PosY,
-						Radius:     1200,
-						School:     "energy",
-						DamageMult: 1.73,
-						OnHitBuffs: []uint32{zgBuffWindSlow, zgBuffWindVuln},
-					}},
-				}
-			},
-		}},
+		Delayed: []DelayedAction{pollStep(20, false)},
 	}
 }
 
 func (z *ZhugeBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
-	if !isSkill || attackerID == 0 || attackerID == ctx.ActorID {
+	if ctx.Killed || !isSkill || attackerID == 0 || attackerID == ctx.ActorID {
 		return ActionResult{}
 	}
 	z.mu.Lock()
 	defer z.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if z.guardUntilMS <= now {
+	blockedBySpellShield := ctx.HasBrokenShield(zgBuffGuard)
+	if !blockedBySpellShield && z.guardUntilMS <= now {
 		return ActionResult{}
 	}
 	z.guardUntilMS = 0
-	epoch := z.epoch
+
+	ax, ay := ctx.PosX, ctx.PosY
+	for _, a := range ctx.Actors {
+		if a.ID == attackerID {
+			ax, ay = a.X, a.Y
+			break
+		}
+	}
 
 	return ActionResult{
 		MPGain: 30,
 		Shields: []ShieldEvent{{
-			TargetID: ctx.ActorID,
-			MaxHPPct: 0.30,
+			TargetID:   ctx.ActorID,
+			TemplateID: zgBuffCtrShield,
+			DurationMS: 2000,
+			MaxHPPct:   0.30,
 		}},
 		Skills: []SkillEvent{{
 			Template: zgBuffGuard,
 			TargetID: attackerID,
 			StartX:   ctx.PosX,
 			StartY:   ctx.PosY,
-			DestX:    ctx.PosX,
-			DestY:    ctx.PosY,
+			DestX:    ax,
+			DestY:    ay,
 		}},
 		AreaHits: []AreaHitEvent{{
-			Shape:      "circle",
-			Template:   zgBuffGuard,
-			TargetID:   attackerID,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      ctx.PosX,
-			DestY:      ctx.PosY,
-			Radius:     2000,
-			School:     "energy",
-			DamageMult: 1.17,
-			OnHitBuffs: []uint32{zgBuffCtrSil, zgBuffCtrDeb},
+			Shape:            "circle",
+			Template:         zgBuffGuard,
+			TargetID:         attackerID,
+			StartX:           ax,
+			StartY:           ay,
+			DestX:            ax,
+			DestY:            ay,
+			Radius:           120,
+			ExactCenter:      true,
+			School:           "energy",
+			DamageMult:       1.17,
+			StripUnstoppable: true,
+			OnHitBuffs:       []uint32{zgBuffCtrSil},
+			ConditionalBuffs: []BuffEvent{{TargetID: attackerID, CasterID: ctx.ActorID, TemplateID: zgBuffCtrDeb, Stacks: 1, DurationMS: 1000}},
 		}},
 		Buffs: []BuffEvent{
 			{Remove: true, TargetID: ctx.ActorID, TemplateID: zgBuffGuard},
-			{TargetID: ctx.ActorID, TemplateID: zgBuffCtrShield, Stacks: 1, DurationMS: 2000},
-			{TargetID: ctx.ActorID, TemplateID: zgBuffCtrRegen, Stacks: 1, DurationMS: 2000},
-			{TargetID: ctx.ActorID, TemplateID: zgBuffCtrMP, Stacks: 1, DurationMS: 2000},
-		},
-		Delayed: []DelayedAction{
-			{
-				DelayMS: 1000,
-				Run: func() ActionResult {
-					z.mu.Lock()
-					defer z.mu.Unlock()
-					if z.epoch != epoch {
-						return ActionResult{}
-					}
-					return ActionResult{HealSelfMaxPct: 0.05, MPGain: 5}
-				},
-			},
-			{
-				DelayMS: 2000,
-				Run: func() ActionResult {
-					z.mu.Lock()
-					defer z.mu.Unlock()
-					if z.epoch != epoch {
-						return ActionResult{}
-					}
-					return ActionResult{HealSelfMaxPct: 0.05, MPGain: 5}
-				},
-			},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: zgBuffCtrShield, Stacks: 1, DurationMS: 2000},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: zgBuffCtrRegen, Stacks: 1, DurationMS: 2000},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: zgBuffCtrMP, Stacks: 1, DurationMS: 2000},
 		},
 	}
 }

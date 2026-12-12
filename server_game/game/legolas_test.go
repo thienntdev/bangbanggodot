@@ -2,6 +2,7 @@ package game
 
 import (
 	"testing"
+	"time"
 )
 
 func newLegolasTestCtx() *ActorContext {
@@ -36,11 +37,14 @@ func TestLegolasRegistrationAndConfig(t *testing.T) {
 func TestLegolasMarksE3ChargesSpaceRootAndRRain(t *testing.T) {
 	ctx := newLegolasTestCtx()
 	beh := NewTankBehavior(10000041).(*LegolasBehavior)
-	beh.OnSpawn(ctx)
+	spawnRes := beh.OnSpawnResult(ctx)
+	if len(spawnRes.Cooldowns) != 1 || !spawnRes.Cooldowns[0].HasCount || spawnRes.Cooldowns[0].Count != 3 {
+		t.Fatalf("expected OnSpawnResult E 3 charges, got %+v", spawnRes.Cooldowns)
+	}
 
-	// 0. Basic attack 315100: 1.5x physical, stacks 315101..315103 & grants 315121
+	// 0. Basic attack 315100: 1.5x physical, ThroughWalls=true, stacks 315101..315103 & grants 315121
 	b := beh.OnUseSkill(ctx, 0, 0, 800, 500)
-	if !b.BypassMPCost || len(b.Fires) != 1 || b.Fires[0].School != "physical" || b.Fires[0].DamageMult != 1.5 {
+	if !b.BypassMPCost || len(b.Fires) != 1 || b.Fires[0].School != "physical" || b.Fires[0].DamageMult != 1.5 || !b.Fires[0].ThroughWalls || b.Fires[0].HitRadius != 36 {
 		t.Fatalf("unexpected basic attack: %+v", b)
 	}
 	h1 := beh.OnBulletHit(ctx, legBasicNormal, 2002)
@@ -52,59 +56,96 @@ func TestLegolasMarksE3ChargesSpaceRootAndRRain(t *testing.T) {
 		t.Fatalf("unexpected mark progression: h1=%+v h2=%+v h3=%+v", h1.Buffs, h2.Buffs, h3.Buffs)
 	}
 
-	// 1. E (315201): 3 charges, piercing 2.01x, detonates 3-stack mark (400ms blast 144px 2.0x)
+	// 1. E (315201): 3 charges, piercing, ThroughWalls, HitRadius 84, 2.01x, detonates 3-stack mark (400ms blast 144px 2.0x)
 	e1 := beh.OnUseSkill(ctx, 1, 0, 900, 500)
 	e2 := beh.OnUseSkill(ctx, 1, 0, 900, 500)
 	e3 := beh.OnUseSkill(ctx, 1, 0, 900, 500)
 	e4 := beh.OnUseSkill(ctx, 1, 0, 900, 500)
-	if len(e1.Fires) != 1 || !e1.Fires[0].Piercing || e1.Fires[0].DamageMult != 2.01 ||
+	if len(e1.Fires) != 1 || !e1.Fires[0].Piercing || !e1.Fires[0].ThroughWalls || e1.Fires[0].HitRadius != 84 || e1.Fires[0].DamageMult != 2.01 ||
+		!e1.Cooldowns[0].HasCount || e1.Cooldowns[0].Count != 2 ||
 		len(e2.Fires) != 1 || len(e3.Fires) != 1 || len(e4.Fires) != 0 {
 		t.Fatalf("unexpected E 3-charge behavior: e1=%+v e4=%+v", e1, e4)
 	}
 	det := beh.OnBulletHit(ctx, legSkillE, 2002)
-	if len(det.Delayed) != 1 || len(det.Objects) != 1 || det.Objects[0].Template != legMarkBlast {
-		t.Fatalf("expected 3-stack mark blast on E hit, got %+v", det)
+	if len(det.Objects) != 1 || det.Objects[0].Template != legMarkBlast {
+		t.Fatalf("expected 3-stack mark blast object on E hit, got %+v", det)
 	}
-	blast := det.Delayed[0].Run()
-	if len(blast.AreaHits) != 1 || blast.AreaHits[0].Radius != 144 || blast.AreaHits[0].DamageMult != 2.0 {
+	beh.mu.Lock()
+	blastAt := beh.markBlasts[0].fireAtMS
+	beh.mu.Unlock()
+	if pre := beh.OnTick(ctx, blastAt-10); len(pre.AreaHits) != 0 {
+		t.Fatalf("mark blast must not fire before 400ms, got %+v", pre.AreaHits)
+	}
+	blast := beh.OnTick(ctx, blastAt)
+	if len(blast.AreaHits) != 1 || blast.AreaHits[0].Radius != 144 || !blast.AreaHits[0].ExactCenter || blast.AreaHits[0].DamageMult != 2.0 {
 		t.Fatalf("unexpected 3-stack mark blast AOE: %+v", blast)
 	}
 
-	// Second E hit within 5s triggers push
+	// Second E hit within 5s triggers push ONLY on targetID using PushDist=72 from flight start
 	pushHit := beh.OnBulletHit(ctx, legSkillE, 2002)
-	if len(pushHit.AreaHits) != 1 || !pushHit.AreaHits[0].PushTargets {
-		t.Fatalf("expected second E hit to push target, got %+v", pushHit)
+	if len(pushHit.AreaHits) != 1 || !pushHit.AreaHits[0].PushTargets || pushHit.AreaHits[0].TargetID != 2002 || pushHit.AreaHits[0].PushDist != 72 {
+		t.Fatalf("expected second E hit to push only targetID=2002 with PushDist=72, got %+v", pushHit)
 	}
 
-	// 2. Space (315301): 4.37x arrow + root field 315304
+	// 2. Space (315301): ThroughWalls=true, HitRadius=84, 4.37x arrow + 200ms root_start -> 2000ms root_field
 	sp := beh.OnUseSkill(ctx, 2, 0, 900, 500)
-	if !sp.BypassMPCost || len(sp.Fires) != 1 || sp.Fires[0].DamageMult != 4.37 {
+	if !sp.BypassMPCost || len(sp.Fires) != 1 || !sp.Fires[0].ThroughWalls || sp.Fires[0].HitRadius != 84 || sp.Fires[0].DamageMult != 4.37 {
 		t.Fatalf("unexpected Space arrow: %+v", sp)
 	}
 	spHit := beh.OnBulletHit(ctx, legSkillSpace, 2002)
-	if len(spHit.Objects) != 2 || len(spHit.AreaHits) != 1 || spHit.AreaHits[0].OnHitBuffs[0] != legBuffRoot {
-		t.Fatalf("expected Space root field on hit, got %+v", spHit)
+	if len(spHit.Objects) != 1 || spHit.Objects[0].Template != legRootStart || len(spHit.AreaHits) != 0 {
+		t.Fatalf("expected Space t=0 only legRootStart (no instant root), got %+v", spHit)
+	}
+	beh.mu.Lock()
+	rootStartAt := beh.rootFields[0].startAt
+	beh.mu.Unlock()
+	rTick1 := beh.OnTick(ctx, rootStartAt)
+	if len(rTick1.Objects) != 1 || rTick1.Objects[0].Template != legRootField || len(rTick1.AreaHits) != 1 || !rTick1.AreaHits[0].NoDamage {
+		t.Fatalf("expected Space root_field + first root tick at +200ms, got %+v", rTick1)
+	}
+	if rootBuffs := rTick1.AreaHits[0].OnAreaHitTargets([]uint32{2002}); len(rootBuffs.Buffs) != 1 || rootBuffs.Buffs[0].TemplateID != legBuffRoot || rootBuffs.Buffs[0].DurationMS != 750 {
+		t.Fatalf("expected 750ms root buff on tick 1, got %+v", rootBuffs)
 	}
 
-	// 3. R (315401): 200ms windup -> 500ms -> 4 rain ticks of 0.75x physical
+	// 3. R (315401): >600px rejected; <=600px -> 200ms windup (can be CC interrupted, NOT damage interrupted) -> 500ms -> 4 rain ticks
+	if rFar := beh.OnUseSkill(ctx, 10, 0, 1200, 500); len(rFar.Skills) != 0 {
+		t.Fatalf("expected R >600px to be rejected, got %+v", rFar)
+	}
 	rRes := beh.OnUseSkill(ctx, 10, 0, 800, 500)
-	if !rRes.BypassMPCost || len(rRes.Delayed) != 1 || rRes.Skills[0].Ready != 1 {
+	if !rRes.BypassMPCost || len(rRes.Skills) != 1 || rRes.Skills[0].Ready != 1 || !beh.IsMoveLocked(time.Now().UnixMilli()) {
 		t.Fatalf("unexpected R windup: %+v", rRes)
 	}
-	rStart := rRes.Delayed[0].Run()
-	if len(rStart.Delayed) != 1 || len(rStart.Objects) != 1 {
-		t.Fatalf("unexpected R rain start: %+v", rStart)
+	// Non-CC non-lethal damage must NOT interrupt R windup
+	if dmgNoCC := beh.OnTakeDamage(ctx, 2002, 50, false); len(dmgNoCC.SkillStops) != 0 {
+		t.Fatalf("non-CC damage must not interrupt Legolas R, got %+v", dmgNoCC)
 	}
-	rField := rStart.Delayed[0].Run()
+	beh.mu.Lock()
+	rCastAt := beh.rCastAtMS
+	beh.mu.Unlock()
+	rStart := beh.OnTick(ctx, rCastAt)
+	if len(rStart.Objects) != 1 || rStart.Objects[0].Template != legRainStart {
+		t.Fatalf("expected R rain_start at +200ms, got %+v", rStart)
+	}
+	beh.mu.Lock()
+	rainFieldAt := beh.rainStartAtMS
+	beh.mu.Unlock()
+	rField := beh.OnTick(ctx, rainFieldAt)
 	if len(rField.Objects) != 1 || rField.Objects[0].Template != legRainField {
-		t.Fatalf("unexpected R rain field: %+v", rField)
+		t.Fatalf("expected R rain_field at +700ms, got %+v", rField)
 	}
 	for tick := 1; tick <= 4; tick++ {
 		beh.mu.Lock()
 		tRain := beh.rainNextMS
 		beh.mu.Unlock()
 		tk := beh.OnTick(ctx, tRain)
-		if len(tk.AreaHits) != 1 || tk.AreaHits[0].DamageMult != 0.75 || tk.AreaHits[0].Radius != 144 {
+		var rainHit *AreaHitEvent
+		for i := range tk.AreaHits {
+			if tk.AreaHits[i].Template == legRainField {
+				rainHit = &tk.AreaHits[i]
+				break
+			}
+		}
+		if rainHit == nil || rainHit.DamageMult != 0.75 || rainHit.Radius != 144 || !rainHit.Periodic {
 			t.Fatalf("unexpected R rain tick %d: %+v", tick, tk)
 		}
 	}

@@ -1,66 +1,38 @@
 # Triển khai Go & Kiểm kê Assets: Thủy Tinh (`10000079`)
 
-## 1. Đối chiếu Chỉ số & Cấu hình (XML/Python vs Go)
-
-### 1.1. Chỉ số cơ bản (`TankUpTemplate_table.xml` Lv1 vs `tank_stats.go` / `tank_skills.go`)
-
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Trạng thái |
-|---|---|---|---|
-| HP | `2639` | `2639` | ✅ Khớp |
-| Giáp VL (`Armor`) | `156` | `156` | ✅ Khớp |
-| Công VL (`Attack`) | `107` | `107` | ✅ Khớp |
-| Xuyên VL (`Pierce`) | `18` | `18` | ✅ Khớp |
-| Giáp NL (`EnergyDef`) | `158` | `158` | ✅ Khớp |
-| Công NL (`EnergyAtk`) | `249` | `249` | ✅ Khớp |
-| Xuyên NL (`EnergyPen`) | `30` | `30` | ✅ Khớp |
-| Tốc bắn (`FireRateMS`) | `800` | `800` | ✅ Khớp |
-| Tốc chạy (`MoveSpeed`) | `160` | `160` | ✅ Khớp |
-| Tầm bắn (`Range`) | `480` | `480` | ✅ Khớp |
-| MP | `100` | `100` | ✅ Khớp |
-| Slots `{E, Space, Passive, R}` | `{353201, 353301, 353111, 353101}` | `{353201, 353301, 353111, 353101}` | ✅ Khớp |
-
-### 1.2. Dữ liệu Skill, Buff & Skin (`skill_effect_data.go`, `buff_data.go`, `skin_catalog.go`)
-- Đầy đủ Skill ID (`353100..353601`), Buff ID (`353111..353601`), và skin `10651` (`353xxx -> 477xxx`).
+## 1. Thông tin chung & Chỉ số cấu hình
+- **TankID:** `10000079` (Thủy Tinh / ThuyTinh)
+- **File Go:** [thuytinh.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/thuytinh.go), [thuytinh_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/thuytinh_test.go), [thuytinh_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/thuytinh_dispatch_test.go)
+- **Python tham chiếu:** [thuytinh_actions.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/thuytinh_actions.py)
+- **ID chính:** `353100` (Đánh thường), `353111` (Nội tại Trái Tim Băng Phong), `353121..353125` (Băng phong 2s + CD 15s), `353131` (Hết băng), `353200/353201/353202/353204` (Ấn Nộ Hải Yêu 1..4), `353205` (Đóng băng 2s / Object tường nước E), `353401/353403` (FX + miễn ấn 4s), `353201 <-> 353501` (E Bình Phong Màn Nước / Thu hồi), `353301` (Space Cuồng Lan Trói Buộc), `353801` (FX gồng Space 50ms), `353304` (Làm chậm cộng dồn 8 lớp), `353101` (R Trí Tuệ Băng Giá), `353300` (FX R), `353601` (FX phá băng R).
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/thuytinh.go`)
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
 
-- **Struct `ThuyTinhBehavior`** đăng ký cho `TankID = 10000079`:
-  - `epoch uint64`, `spawnBuffSent bool`, `iceActive bool`, `iceReadyAtMS int64`, `wallActive bool`, `wallUntilMS int64`, `marks map[uint32]ttMark`, `frozenTargets map[uint32]int64`, `freezeConsumed map[uint32]bool`.
-- **Mở rộng nhỏ ở `buff_system.go` (`checkDeathRescueLocked`):**
-  - Hỗ trợ cứu nguy `353111 (Băng Phong Chi Tâm)` khi không có `353124 (ICD 15s)` -> giữ `HP = 1` và báo `ctx.Rescued = true` vào `ThuyTinhBehavior.OnTakeDamage` để đóng băng bản thân `2000 ms` + hồi `4 * 3.75% MaxHP`.
-
-### Bảng đối chiếu Parity Python vs Go
-
-| Cơ chế | Python (`thuytinh_actions.py`) | Go (`thuytinh.go`) | Đánh giá |
-|---|---|---|---|
-| Đánh thường (`353100`) | `1.0 * EnergyAtk`, `energy`, `480px`, +1 tầng dấu ấn | `FireEvent` `1.0 * EnergyAtk`, `energy`, `Speed 686`, `OnBulletHit` +1 tầng dấu ấn | ✅ Khớp |
-| Nội tại (`353111`) cứu nguy | `HP=0` (ICD `15s`) -> giữ `1 HP`, bất tử/trói `2s`, hồi `4 x 3.75% MaxHP` | `checkDeathRescueLocked` cứu `HP=1`, `OnTakeDamage` đóng băng `2s` (`ImmuneMS: 2000`, `353121..353125`) + `4` đợt `3.75% MaxHP` | ✅ Khớp |
-| Dấu ấn & Đóng băng (`353205`) | 4 tầng `353200..353204` -> tầng 5 đóng băng `2s` (`353205`) + miễn đóng băng `4s` (`353403`) | `addMarksLocked` gắn `353200..353204` & `353205` + `353403` | ✅ Khớp |
-| Chiêu E (`353201`↔`353501`) | Dải `216x72` `2.21 * EnergyAtk` + 2 dấu ấn, dựng tường nước `648px` (`4s`) + swap `353501` để hủy sớm | `AreaHitEvent` `"rect"` `2.21 * EnergyAtk` + `ObjectEvent 353205` (`DestroyOnExpire: true`) + `SlotSwap` `353501` | ⚠️ Xấp xỉ (tạo `SceneItem 353205` hiển thị tường nước thay vì sinh 9 block NPC vật lý chặn đường) |
-| Chiêu Space (`353301`) | Gồng `50ms`, xoáy `288px` (`4s`, 8 đợt `0.81 * EnergyAtk` + dấu ấn + `353304` + hồi `0.5 * EnergyAtk` cho bản thân) | `DelayedAction` `50ms` -> `ObjectEvent 353301` (`4s`) + 8 đợt `AreaHitEvent` `288px` `0.81x` + `353304` + hồi `0.5 * EnergyAtk` | ✅ Khớp |
-| Chiêu R (`353101`) | Nổ `192px` `1.75 * EnergyAtk` + 1 dấu ấn; nếu mục tiêu đang đóng băng (`353205`) gây thêm `2.25x + 15% missing HP` & reset CD R | `AreaHitEvent` `192px` `1.75x` + kích nổ `2.25x + 15% missing HP` cho mục tiêu đang đóng băng & reset CD R (`CooldownMS: 0`) | ✅ Khớp |
-
----
-
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
-
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
+| Chiêu / Cơ chế | Mô tả (`garage.json` & `SkillTemplate` FULL TEXT) | Python (`thuytinh_actions.py`) & XML | Go (`thuytinh.go` & engine) | Trạng thái |
 |---|---|---|---|---|
-| Model | `c/6354.json`, `c/6354-0.webp` | Model Thủy Tinh | Đã dùng | Khung model tank |
-| Đạn (`e/bullet/`) | `bullet_haiyao01@4`, `02@6`, `03@4` (+ `_pf01`, `_pf02`) | `353100`, `353301`, `353601` | Đã dùng | Bản gốc & skin `10651` |
-| Buff (`e/buff/`) | `buff_haiyao01..06` | Dấu ấn 1–5 & hiệu ứng R | Đã dùng | Đầy đủ hiệu ứng |
-| SceneItem (`e/item/`) | `si_haiyao01`, `si_haiyao02` (+ `_pf01`, `_pf02`) | `353205` (Tường nước), `353301` (Xoáy nước) | Đã dùng | Vật thể E & Space |
-| Icon (`i/s/`, `i/s4/`, `i/b/`) | `skill_haiyao01..03`, `buff_haiyao00..06` | UI Skill & Buff | Đã dùng | Hiển thị giao diện |
-| Lobby & Item (`l/t/`, `l/it/`, `e/face/`) | `haiyao03..05`, `haiyao_pf01/02`, `ds_haiyao`, `haiyaoegg`, `upitem_haiyao_S` | Shop / Nâng cấp / Avatar | Đã dùng | Tài nguyên sảnh |
-| Âm thanh (`s/f/`, `s/d/`) | `haiyao_e_01_user_v1.mp3`, `e_02`, `e_03`, `k_01`, `p_user_v1`, `thuy_tinh_haiyao_r_v1.mp3` | E / Đánh thường / Bị động / R | Đã dùng | Audio combat Thủy Tinh |
+| **Spawn & Nội tại (`353111`, `353121..353131`)** | `garage 353111`: `Bị động: khi chịu sát thương chí mạng sẽ kích hoạt Trái Tim Băng Phong, dùng hàn băng phong ấn bản thân, miễn nhiễm mọi sát thương và khống chế nhưng cũng không thể tấn công, đồng thời hồi 15% máu trong 2 giây; hiệu ứng này chỉ kích hoạt được một lần trong 15 giây.` | `on_spawn`: `353111`; `commit_hp(0)`: giữ `HP=1`, `interrupt` + `cleanse`, `ice` `2s` (`353121..353125`, `353124` 15s), `4x 3.75% MaxHP` mỗi `500ms`, giải băng khi dùng chiêu. | `buff_system.go:1981` cứu tử `353111` (`HP=1`) & loại `353123` khỏi double-HoT (`481`); `thuytinh.go` `OnSpawnResult` + `OnTakeDamage` (`CleanseCC`, `ImmuneMS: 2000`, `4x 0.0375`, `IsMoveLocked`, `endIceLocked`). | ✅ Khớp |
+| **Đánh thường (`353100`) & Ấn (`353200..353205`)** | `garage 353101`: `Mỗi lần đánh thường trúng, kẻ địch nhận Ấn Nộ Hải Yêu khiến tốc độ đánh giảm 10% trong 4 giây, cộng dồn tối đa 5 lớp. Khi mục tiêu có 5 lớp Ấn Nộ Hải Yêu sẽ bị đóng băng tại chỗ 2 giây. Mục tiêu đã bị đóng băng không thể nhận Ấn Nộ Hải Yêu trong 4 giây.` | `cast(0)`: `1.0x` energy `480px` fixed; `_mark`: cộng `1` (hoặc `2` từ E), đủ `5` gắn `353401, 353403 (4s), 353205 (2s)`. | `OnUseSkill(0)` `ExactCooldown`, `Aimed(..., 480, true)`; `addMarksLocked` (`thuytinh.go:126-168`) gọi từ Basic (`+1`), E (`+2`), Space (`+1`), R (`+1`). | ✅ Khớp |
+| **Chiêu E (`353201` <-> `353501`)** | `garage 353201`: `Triệu hồi tường nước tại vị trí chỉ định; khi hình thành, tường nước gây 221% Sát Thương Năng Lượng lên mọi kẻ địch xung quanh và gắn 2 lớp Ấn Nộ Hải Yêu; tường nước tồn tại 4 giây rồi biến mất. Tường nước là vùng chắn: đạn không thể bay qua, mọi đơn vị chiến đấu đều không thể đi qua. Trong 4 giây sau khi tạo tường nước, nếu Hải Yêu dùng lại 【E Bình Phong Màn Nước】 có thể thu hồi tường nước để hủy vùng chắn.` | Hình chữ nhật `216x72` tại `dest` (`2.21x` energy + `2` ấn), `9` khối `353201` (`72x72`) + prop `353205` (`4s`), hủy qua `353501` hoặc chết/hết giờ. | `OnUseSkill(1)` (`thuytinh.go:240-360`) rect `ExactCenter` `216x72` + `OnAreaHitTargets` `+2` ấn + `9` object `353201` nối `AddDynamicWaterWallOwned`/`ClearDynamicWaterWalls` + `SlotSwap` `KeepServerCooldown`/`PreserveCooldown`. | ✅ Khớp |
+| **Chiêu Space (`353301`)** | `garage 353301`: `Ném cầu nước năng lượng tới vị trí chỉ định; khi chạm đất tạo thành xoáy nước khổng lồ tồn tại 4 giây. Kẻ địch trong phạm vi xoáy nước bị làm chậm 50%, hiệu ứng làm chậm cộng dồn theo thời gian; cứ mỗi 0,5 giây chịu 81% Sát Thương Năng Lượng và nhận 1 lớp Ấn Nộ Hải Yêu. Hải Yêu đứng trong xoáy nước sẽ hấp thụ năng lượng băng, cứ mỗi 0,5 giây hồi 50% máu.` | Gồng `50ms` (`353801`), phóng cầu `ThroughWalls` `700ms` tới `dest`, tạo xoáy `353301` (`4s`), `8` nhịp `500ms` (`288px` `0.81x` energy + `+1` ấn + `353304` cộng dồn + hồi `0.5x EnergyAtk` nếu đứng trong `288px`). | `OnUseSkill(2)` (`362-435`) `MoveType: 5`, `IsMoveLocked`, `SkipDirectDamage` + `ExplodeOnExpire` (`LifeMS: 700`); `OnBulletHit` (`521-604`) xoáy `4000ms` + `8` nhịp `RunEx` bám vị trí sống + `ExactCenter` `288px` + `353304` `Stacks: 0` + `addMarksLocked`. | ✅ Khớp |
+| **Chiêu R (`353101`)** | `garage 353101`: `Khi thi triển gây 175% Sát Thương Năng Lượng lên kẻ địch trong phạm vi và gắn 1 lớp Ấn Nộ Hải Yêu; nếu kẻ địch trúng phải đang bị đóng băng, gây thêm 225% Sát Thương Năng Lượng kèm Sát Thương Năng Lượng bằng 15% máu đã mất của mục tiêu, đồng thời xóa hồi chiêu 【R Trí Tuệ Băng Giá】. Mỗi lần đóng băng chỉ gây được một lần sát thương thêm và xóa hồi chiêu.` | `192px` quanh `dest` (`1.75x` + `353300` + `+1` ấn), nếu mục tiêu trong `192px` đang đóng băng chưa tiêu thụ -> `+2.25x` + `15% missingHP` + `353601` + reset R CD `0`. | `OnUseSkill(10)` (`437-505`) `192px ExactCenter`, `OnAreaHitTargets` chỉ xét `hitIDs` trong vùng nổ, cộng `+1` ấn & phá băng (`RawOverride: energyAtk*2.25`, `TargetMissingPct: 0.15`, `ExactCooldown: true` `0`). | ✅ Khớp |
 
 ---
 
-## 4. Unit Test (`server_game/game/thuytinh_test.go`)
+## 3. Kiểm kê Assets, Skin & Âm thanh
+- Đầy đủ asset Đạn (`haiyao01`), Va chạm/Buff (`buff_haiyao01..06`, `buff_aisha_b04`), SceneItem (`353205`, `353301`, `353801`), NPC tường nước (`353201`) và skin `477*`/`478*` trong `skin_catalog.go`.
 
-- Kiểm tra đăng ký `NewTankBehavior(10000079)` và cấp `353111`.
-- Kiểm tra đánh thường `353100` cộng 5 tầng dấu ấn -> đóng băng `353205` (`2s`) + miễn nhiễm `353403`.
-- Kiểm tra nội tại `353111` cứu nguy `checkDeathRescueLocked` giữ `HP = 1` + `OnTakeDamage` đóng băng bản thân `2s` + hồi `4 x 3.75% MaxHP`.
-- Kiểm tra E (`353201` ↔ `353501`), Space (`353301` 8 đợt `0.81x`), R (`353101` kích nổ mục tiêu đóng băng + reset CD R).
+---
+
+## 4. Checklist 8 đầu mục & Parity Score
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`353100`) & Ấn đóng băng: **100%**
+3. Nội tại / Cứu tử (`353111`, `353121..353131`): **100%**
+4. Chiêu E (`353201` <-> `353501` + Tường nước động): **100%**
+5. Chiêu Space (`353301` + 8 nhịp xoáy nước): **100%**
+6. Chiêu R (`353101` + Phá băng): **100%**
+7. Ngắt CC & Vòng đời: **100%**
+8. Dual-layer Test (`thuytinh_test.go` + `thuytinh_dispatch_test.go`): **100%**
+
+**Tổng Parity Score: 100%**

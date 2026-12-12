@@ -46,6 +46,7 @@ type HulkBehavior struct {
 	mu sync.Mutex
 
 	castEpoch     uint64
+	eReadyUntil   int64
 	lastRegenMS   int64
 	rageEndMS     int64
 	rageNextHotMS int64
@@ -58,10 +59,20 @@ func (h *HulkBehavior) OnSpawn(ctx *ActorContext) {
 
 	now := time.Now().UnixMilli()
 	h.castEpoch++
+	h.eReadyUntil = 0
 	h.lastRegenMS = now
 	h.rageEndMS = 0
 	h.rageNextHotMS = 0
 	h.rageHotCnt = 0
+}
+
+func (h *HulkBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: hulkBuffRegen, InstID: hulkBuffRegen, Stacks: 1},
+			{TargetID: ctx.ActorID, TemplateID: hulkBuffHealScale, InstID: hulkBuffHealScale, Stacks: 1},
+		},
+	}
 }
 
 func (h *HulkBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
@@ -90,6 +101,9 @@ func (h *HulkBehavior) useBasic(ctx *ActorContext) ActionResult {
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 336, true)
 	return ActionResult{
 		BypassMPCost: true,
+		Cooldowns: []CooldownEvent{{
+			SlotNo: 0, SkillID: hulkBasicNormal, CooldownMS: ctx.FireIntervalMS, ExactCooldown: true,
+		}},
 		Fires: []FireEvent{{
 			Template:   hulkBasicNormal,
 			StartX:     ctx.PosX,
@@ -115,6 +129,7 @@ func (h *HulkBehavior) useSkillE(ctx *ActorContext) ActionResult {
 	}
 
 	epoch := h.castEpoch
+	h.eReadyUntil = time.Now().UnixMilli() + 100
 	actorID := ctx.ActorID
 	camp := ctx.Camp
 
@@ -143,6 +158,9 @@ func (h *HulkBehavior) useSkillE(ctx *ActorContext) ActionResult {
 			Run: func() ActionResult {
 				h.mu.Lock()
 				cancelled := h.castEpoch != epoch
+				if !cancelled {
+					h.eReadyUntil = 0
+				}
 				h.mu.Unlock()
 				if cancelled {
 					return ActionResult{}
@@ -261,14 +279,28 @@ func (h *HulkBehavior) useSkillR(ctx *ActorContext) ActionResult {
 }
 
 func (h *HulkBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
-	if template != hulkBasicNormal {
+	return ActionResult{}
+}
+
+func (h *HulkBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if ctx.Killed {
+		h.castEpoch++
+		h.eReadyUntil = 0
+		h.rageEndMS = 0
+		h.rageHotCnt = 0
+		return ActionResult{
+			SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: hulkSkillE}},
+		}
+	}
+
+	if isSkill || damage <= 0 {
 		return ActionResult{}
 	}
-	h.mu.Lock()
 	now := time.Now().UnixMilli()
-	inRage := h.rageEndMS > now
-	h.mu.Unlock()
-
+	inRage := h.rageEndMS > now || (ctx.HasBuffFrom != nil && ctx.HasBuffFrom(ctx.ActorID, hulkBuffRage1, ctx.ActorID))
 	if !inRage {
 		return ActionResult{}
 	}
@@ -279,24 +311,9 @@ func (h *HulkBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID 
 			{SlotNo: 10, SkillID: hulkSkillR, Factor: 0.9},
 		},
 		Buffs: []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: hulkBuffRageAtk, InstID: hulkBuffRageAtk, Stacks: 1, DurationMS: 2000},
-			{TargetID: ctx.ActorID, TemplateID: hulkBuffRageAtkSpd, InstID: hulkBuffRageAtkSpd, Stacks: 1, DurationMS: 2000},
+			{TargetID: ctx.ActorID, TemplateID: hulkBuffRageAtk, InstID: hulkBuffRageAtk, Stacks: 0, DurationMS: 2000},
+			{TargetID: ctx.ActorID, TemplateID: hulkBuffRageAtkSpd, InstID: hulkBuffRageAtkSpd, Stacks: 0, DurationMS: 2000},
 		},
-	}
-}
-
-func (h *HulkBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
-	if !ctx.Killed {
-		return ActionResult{}
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	h.castEpoch++
-	h.rageEndMS = 0
-	h.rageHotCnt = 0
-	return ActionResult{
-		SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: hulkSkillE}},
 	}
 }
 
@@ -306,23 +323,17 @@ func (h *HulkBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 
 	var res ActionResult
 
-	// 1. Passive regen: +6% MaxHP every 3000ms
-	if h.lastRegenMS == 0 {
-		h.lastRegenMS = nowMS
-	} else if nowMS-h.lastRegenMS >= 3000 {
-		ticks := int((nowMS - h.lastRegenMS) / 3000)
-		h.lastRegenMS += int64(ticks) * 3000
-		res.HealSelfMaxPct += 0.06 * float64(ticks)
+	// 0. Interrupt E windup if CC'd before takeoff
+	if ctx.Controlled && h.eReadyUntil > 0 && nowMS < h.eReadyUntil {
+		h.castEpoch++
+		h.eReadyUntil = 0
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: hulkSkillE})
 	}
 
-	// 2. Space rage HoT: +3% MaxHP every 1000ms (8 ticks)
-	if h.rageEndMS > 0 && h.rageHotCnt < 8 && nowMS >= h.rageNextHotMS {
-		h.rageHotCnt++
-		h.rageNextHotMS += 1000
-		res.HealSelfMaxPct += 0.03
-		if h.rageHotCnt >= 8 || nowMS >= h.rageEndMS {
-			h.rageEndMS = 0
-		}
+	// Passive 308101 (+6% MaxHP / 3000ms) & Space HoT 308604 (+3% MaxHP / 1000ms)
+	// are ticked natively by BattleState.TickBuffs (EffectType 27), so OnTick must not double-heal.
+	if h.rageEndMS > 0 && nowMS >= h.rageEndMS {
+		h.rageEndMS = 0
 	}
 
 	return res

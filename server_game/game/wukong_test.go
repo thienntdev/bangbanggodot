@@ -44,9 +44,9 @@ func TestWukongEDashCancelCounterAndEmpower(t *testing.T) {
 		t.Fatalf("unexpected Wukong E: %+v", e)
 	}
 
-	// Skill damage during counter window grants 25% shield and 25% CD reduction
+	// Skill damage during counter window grants 25% timed shield (310223, 2000ms) and 25% CD reduction
 	cnt := wk.OnTakeDamage(ctx, 2002, 200, true)
-	if len(cnt.Shields) != 1 || cnt.Shields[0].MaxHPPct != 0.25 || len(cnt.CooldownPcts) != 2 {
+	if len(cnt.Shields) != 1 || cnt.Shields[0].MaxHPPct != 0.25 || cnt.Shields[0].TemplateID != 310223 || cnt.Shields[0].DurationMS != 2000 || len(cnt.CooldownPcts) != 2 {
 		t.Fatalf("unexpected counter-shield result: %+v", cnt)
 	}
 

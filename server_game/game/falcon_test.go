@@ -137,7 +137,92 @@ func TestFalconSkillRRadar(t *testing.T) {
 
 	now := time.Now().UnixMilli()
 	pulse := fl.OnTick(ctx, now+300)
-	if len(pulse.AreaHits) != 1 || pulse.AreaHits[0].Radius != 192 {
-		t.Fatalf("expected radar pulse 192px, got %+v", pulse.AreaHits)
+	if len(pulse.AreaHits) != 1 || pulse.AreaHits[0].Radius != 192 || !pulse.AreaHits[0].NoDamage {
+		t.Fatalf("expected radar pulse 192px with NoDamage=true, got %+v", pulse.AreaHits)
+	}
+}
+
+func TestFalconSpawnResult_LowHPPassive_And_EInterrupt(t *testing.T) {
+	fl, ctx := newFalconTestContext()
+	spawnRes := fl.OnSpawnResult(ctx)
+	if len(spawnRes.Buffs) != 6 || len(spawnRes.SlotSwaps) != 1 || !spawnRes.SlotSwaps[0].PreserveCooldown {
+		t.Fatalf("expected 6 passive buffs and PreserveCooldown slot swap, got %+v", spawnRes)
+	}
+
+	// Low-HP passive (379105/379106): at 50% HP, +0.25 AttrEnergyAtk and +0.25 AttrLifesteal
+	bs := NewBattleState(60000)
+	bs.AddMember(ctx.ActorID, 2000, 1, flTankID, 500, 500)
+	now := time.Now().UnixMilli()
+	for _, bf := range spawnRes.Buffs {
+		bs.ApplyBuff(bf, ctx.ActorID, now)
+	}
+	bs.States[ctx.ActorID].HP = 1000
+	atkBonus := AttrBonusLocked(bs.States[ctx.ActorID], now, AttrEnergyAtk)
+	lsBonus := AttrBonusLocked(bs.States[ctx.ActorID], now, AttrLifesteal)
+	if math.Abs(atkBonus-0.25) > 1e-6 || math.Abs(lsBonus-0.25) > 1e-6 {
+		t.Fatalf("expected +0.25 EnergyAtk and +0.25 Lifesteal at 50%% HP, got atk=%v ls=%v", atkBonus, lsBonus)
+	}
+
+	// E dash + OnTakeDamage CC interrupt cancels 450ms reward & unlocks movement
+	eRes := fl.OnUseSkill(ctx, 1, 0, 900, 500)
+	if !fl.IsMoveLocked(ctx, now+50) {
+		t.Fatalf("expected IsMoveLocked=true during E dash")
+	}
+	ccRes := fl.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, PosX: ctx.PosX, PosY: ctx.PosY, Controlled: true}, 999, 10, true)
+	if len(ccRes.Moves) != 1 || ccRes.Moves[0].MoveType != 5 || len(ccRes.Buffs) != 2 {
+		t.Fatalf("expected MoveType 5 stop and buff removals on CC, got %+v", ccRes)
+	}
+	if fl.IsMoveLocked(ctx, now+60) {
+		t.Fatalf("expected IsMoveLocked=false after CC interrupt")
+	}
+	if reward := eRes.Delayed[0].Run(); len(reward.SlotSwaps) != 0 {
+		t.Fatalf("expected cancelled E dash reward to be empty, got %+v", reward)
+	}
+}
+
+func TestFalconInverseArmorAndEdgeFalloff_BattleState(t *testing.T) {
+	bs := NewBattleState(60000)
+	bs.AddMember(101, 2500, 1, flTankID, 500, 500)
+	bs.AddMember(202, 10000, 2, 10000019, 600, 500)
+	bs.AddMember(203, 10000, 2, 10000019, 750, 500)
+	now := time.Now().UnixMilli()
+
+	// Test 379113 InverseArmor via resolveBulletAttackLocked on basic energy bullet
+	bs.ApplyBuff(BuffEvent{TargetID: 101, TemplateID: flBuffPrecMax, Stacks: 1, DurationMS: 2000}, 101, now)
+	b := &BulletFlight{OwnerID: 101, School: "energy", Basic: true, Power: 200}
+	_, _, _, _, _, _, inv := bs.resolveBulletAttackLocked(b, now)
+	if !inv {
+		t.Fatalf("expected InverseArmor=true when 379113 active on basic energy bullet")
+	}
+	bSkill := &BulletFlight{OwnerID: 101, School: "energy", Basic: false, Power: 200}
+	_, _, _, _, _, _, invSkill := bs.resolveBulletAttackLocked(bSkill, now)
+	if invSkill {
+		t.Fatalf("expected InverseArmor=false on non-basic bullet")
+	}
+
+	// Test EdgeFalloff: 202 at center (dist=0 -> 1.0x), 203 at 150px (dist=150 -> 1 - 0.5*150/192 = 0.609375x)
+	hp202Before := bs.States[202].HP
+	hp203Before := bs.States[203].HP
+	bs.ApplyAreaHit(101, 1, AreaHitEvent{
+		Shape:       "circle",
+		Template:    flSkillSpace,
+		StartX:      600,
+		StartY:      500,
+		DestX:       600,
+		DestY:       500,
+		Radius:      192,
+		ExactCenter: true,
+		School:      "energy",
+		DamageMult:  1.0,
+		EdgeFalloff: 0.5,
+	}, map[uint32]*MemberPos{
+		101: {X: 500, Y: 500},
+		202: {X: 600, Y: 500},
+		203: {X: 750, Y: 500},
+	}, now)
+	loss202 := hp202Before - bs.States[202].HP
+	loss203 := hp203Before - bs.States[203].HP
+	if loss202 <= 0 || loss203 <= 0 || loss203 >= loss202 {
+		t.Fatalf("expected EdgeFalloff center loss (%d) > edge loss (%d) > 0", loss202, loss203)
 	}
 }

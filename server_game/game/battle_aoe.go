@@ -238,6 +238,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if ev.TargetID == 0 && (pos == nil || !inShape(float64(pos.X), float64(pos.Y), playerPad)) {
 			continue
 		}
+		if ev.MinRadius > 0 && ev.TargetID == 0 && pos != nil && math.Hypot(float64(pos.X)-sx, float64(pos.Y)-sy) <= ev.MinRadius {
+			continue
+		}
 		if len(activeWater) > 0 && pos != nil {
 			if blocked, frac := SegmentHitsWall(activeWater, sx, sy, float64(pos.X), float64(pos.Y)); blocked && frac <= 1.0 {
 				continue
@@ -267,6 +270,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			hitPlayers = append(hitPlayers, memberID)
 		}
 
+		preHitHP := state.HP
 		var targetArmor float64
 		armorParam := AttrPhysArmor
 		if ev.School == "energy" {
@@ -288,19 +292,36 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			hitRaw = float64(missing) * ev.TargetMissingPct / splitDiv
 		} else if ev.TargetCurrentPct > 0 {
 			hitRaw = float64(state.HP) * ev.TargetCurrentPct / splitDiv
+		} else if ev.TargetMaxHPPct > 0 {
+			hitRaw = float64(state.MaxHP) * ev.TargetMaxHPPct / splitDiv
 		}
-		if ev.MarkBuff != 0 && (ev.MarkBonusMult > 0 || ev.MarkBonusPerStack > 0) {
+		if ev.AddTargetMaxHPPct > 0 {
+			hitRaw += float64(state.MaxHP) * ev.AddTargetMaxHPPct / splitDiv
+		}
+		if ev.EdgeFalloff > 0 && ev.Radius > 0 && pos != nil {
+			d := math.Hypot(float64(pos.X)-sx, float64(pos.Y)-sy)
+			f := 1.0 - ev.EdgeFalloff*(d/float64(ev.Radius))
+			if f < 0 {
+				f = 0
+			}
+			hitRaw *= f
+		}
+		markFactor := 1.0
+		hasMark := false
+		if ev.MarkBuff != 0 && (ev.MarkBonusMult > 0 || ev.MarkBonusPerStack > 0 || ev.MarkTrueMaxHPPct > 0) {
 			for _, b := range state.ActiveBuffs {
 				if b.TemplateID == ev.MarkBuff && (!ev.MarkRequireCaster || b.CasterID == ownerID) && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
+					hasMark = true
 					if ev.MarkBonusPerStack > 0 {
 						st := b.Stacks
 						if st < 1 {
 							st = 1
 						}
-						hitRaw *= 1.0 + ev.MarkBonusPerStack*float64(st)
-					} else {
-						hitRaw *= ev.MarkBonusMult
+						markFactor = 1.0 + ev.MarkBonusPerStack*float64(st)
+					} else if ev.MarkBonusMult > 0 {
+						markFactor = ev.MarkBonusMult
 					}
+					hitRaw *= markFactor
 					break
 				}
 			}
@@ -325,6 +346,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			if ev.School != "energy" && ev.School != "true" {
 				armorReduction = math.Max(0, math.Min(1, AttrBonusLocked(attacker, now, AttrPhysArmorIgnorePct)))
 			}
+		}
+		if ev.IgnoreArmor {
+			penetrationPct = 1.0
 		}
 		defBonusPct := state.BonusPctArmor + AttrBonusLocked(state, now, AttrAllArmor, armorParam)
 		defBonusFlat := AttrFlatBonusLocked(state, now, AttrAllArmor, armorParam)
@@ -393,6 +417,22 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			continue
 		}
 		primaryImmune = immune
+		if ev.StripUnstoppable && state.ActiveBuffs != nil {
+			for id, b := range state.ActiveBuffs {
+				if b.ExpiresAt > 0 && now >= b.ExpiresAt {
+					continue
+				}
+				if b.EffectType == BuffEffectUnstoppable || b.EffectType == 21 {
+					delete(state.ActiveBuffs, id)
+					result.Buffs = append(result.Buffs, BuffEvent{
+						Remove:     true,
+						TargetID:   memberID,
+						TemplateID: b.TemplateID,
+						InstID:     b.InstID,
+					})
+				}
+			}
+		}
 		if ev.StripEnemyDefenses && state.ActiveBuffs != nil {
 			for id, b := range state.ActiveBuffs {
 				if b.ExpiresAt > 0 && now >= b.ExpiresAt {
@@ -420,7 +460,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			if !isCCImmuneLocked(state, now) {
 				destX, destY := ev.PushDestX, ev.PushDestY
 				if ev.PushDist > 0 {
-					if ev.StartX == ev.DestX && ev.StartY == ev.DestY {
+					if ev.PushRadial || (ev.StartX == ev.DestX && ev.StartY == ev.DestY) {
 						if pos.X == ev.StartX && pos.Y == ev.StartY {
 							destX, destY = pos.X+ev.PushDist, pos.Y
 						} else {
@@ -566,6 +606,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				if tryKiritoPreLethalRescueLocked(state, memberID, ownerID, ev.School, !ev.Basic, damage, false, now, &result) {
 					continue
 				}
+				if damage > 0 {
+					damage = capDamagePerHitLocked(state, damage, now)
+				}
 				result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
 					TargetID:   memberID,
 					AttackerID: ownerID,
@@ -574,6 +617,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					IsSkill:    !ev.Basic,
 				})
 
+				bs.redirectHostageDamageLocked(state, memberID, &damage, ev.School, false, now, &result)
 				shieldAbsorbed, brokenIDs := absorbShieldLocked(state, memberID, &damage, now, &result)
 				if shieldAbsorbed > 0 && state.Shield == 0 {
 					if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
@@ -585,12 +629,20 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 						result.TakeDamages[n-1].BrokenShieldIDs = append(result.TakeDamages[n-1].BrokenShieldIDs, brokenIDs...)
 					}
 				}
+				if damage > 0 && hasActiveBuffTemplateLocked(state, 391113, now) {
+					state.LedgerDamage += int32(math.Round(float64(damage) * 0.75))
+					state.LedgerSource = ownerID
+					damage = 0
+				}
 
 				state.HP -= damage
 				if state.HP < 0 {
 					state.HP = 0
 				}
 				hpLoss = hpBefore - state.HP
+				if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+					result.TakeDamages[n-1].HPLoss = hpLoss
+				}
 				if hpLoss > 0 {
 					hpLossHits++
 					if ev.RequireHPLossForCallback {
@@ -633,6 +685,8 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					})
 				}
 
+				checkLuffyPassiveThresholdLocked(state, memberID, hpBefore, now, &result)
+
 				if state.HP <= 0 {
 					if checkDeathRescueExLocked(state, memberID, hpBefore, now, &result) {
 						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
@@ -646,9 +700,25 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					}
 				}
 			}
-			if ev.ExtraTrueMissingPct > 0 && state.Alive && preHitMissing > 0 && !IsSchoolImmuneLocked(state, "true", now) && state.DamageImmuneUntil <= now {
-				extraRaw := float64(preHitMissing) * ev.ExtraTrueMissingPct / splitDiv
-				extraF := CalculateDamage(DamageParams{
+			if (ev.ExtraTrueMissingPct > 0 || ev.ExtraTrueMaxHPPct > 0 || ev.ExtraTrueCurrentPct > 0 || ev.ExtraTrueRaw > 0 || (ev.MarkTrueMaxHPPct > 0 && hasMark && preHitHP > state.HP)) && state.Alive && !IsSchoolImmuneLocked(state, "true", now) && state.DamageImmuneUntil <= now {
+				var extraRaw float64
+				if ev.ExtraTrueMissingPct > 0 && preHitMissing > 0 {
+					extraRaw += float64(preHitMissing) * ev.ExtraTrueMissingPct * markFactor / splitDiv
+				}
+				if ev.ExtraTrueMaxHPPct > 0 && state.MaxHP > 0 {
+					extraRaw += float64(state.MaxHP) * ev.ExtraTrueMaxHPPct
+				}
+				if ev.MarkTrueMaxHPPct > 0 && hasMark && preHitHP > state.HP && state.MaxHP > 0 {
+					extraRaw += float64(state.MaxHP) * ev.MarkTrueMaxHPPct
+				}
+				if ev.ExtraTrueCurrentPct > 0 && preHitHP > 0 {
+					extraRaw += float64(preHitHP) * ev.ExtraTrueCurrentPct
+				}
+				if ev.ExtraTrueRaw > 0 {
+					extraRaw += ev.ExtraTrueRaw
+				}
+				if extraRaw > 0 {
+					extraF := CalculateDamage(DamageParams{
 					Raw:           extraRaw,
 					School:        "true",
 					IncomingBonus: incomingBonus,
@@ -717,7 +787,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 							CasterID: ownerID,
 						})
 					}
-					if state.HP <= 0 {
+					checkLuffyPassiveThresholdLocked(state, memberID, hpBefore, now, &result)
+
+				if state.HP <= 0 {
 						if checkDeathRescueExLocked(state, memberID, exHPBefore, now, &result) {
 							if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 								result.TakeDamages[n-1].Rescued = true
@@ -730,6 +802,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 						}
 					}
 				}
+			}
 			}
 		}
 	}
@@ -781,6 +854,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if ev.TargetID == 0 && !inShape(float64(npc.X), float64(npc.Y), npcRadius) {
 			continue
 		}
+		if ev.TargetID == 0 && ev.MinRadius > 0 && math.Hypot(float64(npc.X)-sx, float64(npc.Y)-sy) <= ev.MinRadius {
+			continue
+		}
 		if len(activeWater) > 0 {
 			if blocked, frac := SegmentHitsWall(activeWater, sx, sy, float64(npc.X), float64(npc.Y)); blocked && frac <= 1.0 {
 				continue
@@ -796,6 +872,17 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					}
 					dmgF = float64(missing) * ev.TargetMissingPct / splitDiv
 				}
+				if ev.EdgeFalloff > 0 && ev.Radius > 0 {
+					d := math.Hypot(float64(npc.X)-sx, float64(npc.Y)-sy)
+					f := 1.0 - ev.EdgeFalloff*(d/float64(ev.Radius))
+					if f < 0 {
+						f = 0
+					}
+					dmgF *= f
+				}
+				if ev.LowHPThreshold > 0 && ev.LowHPBonusMult > 0 && npc.MaxHP > 0 && float64(npc.HP) <= float64(npc.MaxHP)*ev.LowHPThreshold {
+					dmgF *= ev.LowHPBonusMult
+				}
 				if ev.StructureDmgMult > 0 && isStructure {
 					dmgF *= ev.StructureDmgMult
 				}
@@ -807,7 +894,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					targetArmor = float64(npc.EnergyArmor)
 				}
 				npcInverseArmor := hasAttacker && attacker.TankID == 10000078 && ev.School == "physical"
-				if ev.School != "true" && targetArmor > 0 {
+				if !ev.IgnoreArmor && ev.School != "true" && targetArmor > 0 {
 					if npcInverseArmor {
 						ea := EffectiveArmorEx(targetArmor, 0, 0, 0, 0, 0)
 						if ea > 0 {
@@ -827,6 +914,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			}
 			if npcDmg < 1 {
 				npcDmg = 1
+			}
+			if npc.IncomingDmgMult > 0 {
+				npcDmg = int32(math.Round(float64(npcDmg) * npc.IncomingDmgMult))
 			}
 			npcHPBefore := npc.HP
 			preNPCMissing := npc.MaxHP - npcHPBefore
@@ -961,8 +1051,8 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		}
 	}
 
-	// 6. Apply AllyHealMult & AllyBuffs to living allies (including caster) inside shape
-	if ev.AllyHealMult > 0 || len(ev.AllyBuffs) > 0 {
+	// 6. Apply AllyHealMult, AllyHealMaxPct, AllyHealCasterMaxPct, AllyCleanse & AllyBuffs to living allies (including caster) inside shape
+	if ev.AllyHealMult > 0 || ev.AllyHealMaxPct > 0 || ev.AllyHealCasterMaxPct > 0 || ev.AllyCleanse || len(ev.AllyBuffs) > 0 {
 		for memberID, state := range bs.States {
 			if !state.Alive || state.Camp != ownerCamp {
 				continue
@@ -971,11 +1061,32 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				continue
 			}
 			pos := positions[memberID]
-			if pos == nil || !inShape(float64(pos.X), float64(pos.Y), HitboxRadius) {
+			allyPad := HitboxRadius
+			if ev.ExactCenter {
+				allyPad = 0
+			}
+			if pos == nil || !inShape(float64(pos.X), float64(pos.Y), allyPad) {
 				continue
+			}
+			if ev.AllyCleanse {
+				if removed := bs.cleanseLocked(state, memberID, now); len(removed) > 0 {
+					result.Buffs = append(result.Buffs, removed...)
+				}
 			}
 			if ev.AllyHealMult > 0 {
 				heal := int32(math.Round(power * ev.AllyHealMult))
+				if heal > 0 {
+					bs.ApplyHealLocked(memberID, heal, ownerID, now, &result)
+				}
+			}
+			if ev.AllyHealMaxPct > 0 {
+				heal := int32(math.Round(float64(state.MaxHP) * ev.AllyHealMaxPct))
+				if heal > 0 {
+					bs.ApplyHealLocked(memberID, heal, ownerID, now, &result)
+				}
+			}
+			if ev.AllyHealCasterMaxPct > 0 && hasAttacker {
+				heal := int32(math.Round(float64(attacker.MaxHP) * ev.AllyHealCasterMaxPct))
 				if heal > 0 {
 					bs.ApplyHealLocked(memberID, heal, ownerID, now, &result)
 				}
@@ -999,6 +1110,8 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		}
 	}
 
+	bs.flushShieldMPRewardsLocked(&result)
+	bs.wakeSleepOnTakeDamagesLocked(&result)
 	result.AreaHPLossHits = hpLossHits
 	return result, hitPlayers
 }

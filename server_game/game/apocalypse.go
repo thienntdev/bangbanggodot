@@ -42,11 +42,15 @@ type ApocalypseBehavior struct {
 	epoch              uint64
 	spawnBuffSent      bool
 	burstCount         int
+	burstUntilMS       int64
 	reloadReadyUntilMS int64
 	nextReloadMS       int64
 	passiveReadyAtMS   int64
 	readySkill         uint32
 	readyUntilMS       int64
+	hasSpaceStart      bool
+	spaceStartX        int16
+	spaceStartY        int16
 }
 
 func (a *ApocalypseBehavior) OnSpawn(ctx *ActorContext) {
@@ -56,11 +60,32 @@ func (a *ApocalypseBehavior) OnSpawn(ctx *ActorContext) {
 	a.epoch++
 	a.spawnBuffSent = false
 	a.burstCount = 0
+	a.burstUntilMS = 0
 	a.reloadReadyUntilMS = 0
 	a.nextReloadMS = now + 3000
 	a.passiveReadyAtMS = 0
 	a.readySkill = 0
 	a.readyUntilMS = 0
+	a.hasSpaceStart = false
+}
+
+func (a *ApocalypseBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.spawnBuffSent = true
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: apPassive1, Stacks: 1, DurationMS: 0},
+			{TargetID: ctx.ActorID, TemplateID: apPassive2, Stacks: 1, DurationMS: 0},
+			{TargetID: ctx.ActorID, TemplateID: apPassive3, Stacks: 1, DurationMS: 0},
+		},
+	}
+}
+
+func (a *ApocalypseBehavior) IsMoveLocked(nowMS int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.readyUntilMS > nowMS && a.readySkill != 0
 }
 
 func (a *ApocalypseBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
@@ -68,14 +93,31 @@ func (a *ApocalypseBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetI
 	defer a.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if a.readyUntilMS > now {
+	if ctx.SlotOnCD || a.readyUntilMS > now {
+		return ActionResult{}
+	}
+	if destX == ctx.PosX && destY == ctx.PosY {
 		return ActionResult{}
 	}
 
 	switch slotNo {
 	case 0:
-		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 580, false)
+		fireCD := uint32(450)
+		exactFireCD := false
+		if ctx.FireIntervalMS > 0 {
+			fireCD = uint32(ctx.FireIntervalMS)
+			exactFireCD = true
+		} else if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
+			fireCD = uint32(ctx.Config.FireRateMS)
+		}
+		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 580, true)
 		res := ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       apBasicAttack,
+				CooldownMS:    fireCD,
+				ExactCooldown: exactFireCD,
+			}},
 			Fires: []FireEvent{{
 				Template:   apBasicAttack,
 				StartX:     ctx.PosX,
@@ -89,19 +131,24 @@ func (a *ApocalypseBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetI
 			}},
 		}
 		burst := false
-		if a.burstCount > 0 {
+		if a.burstCount > 0 && a.burstUntilMS > now {
 			a.burstCount--
 			burst = true
 			if a.burstCount == 0 {
+				a.burstUntilMS = 0
 				res.Buffs = append(res.Buffs,
 					BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: apBuffBurst},
 					BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: apBuffBurstAS},
 				)
 			}
-		} else if a.reloadReadyUntilMS > now {
-			a.reloadReadyUntilMS = 0
-			burst = true
-			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: apBuffReload})
+		} else {
+			a.burstCount = 0
+			a.burstUntilMS = 0
+			if a.reloadReadyUntilMS > now {
+				a.reloadReadyUntilMS = 0
+				burst = true
+				res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: apBuffReload})
+			}
 		}
 		if burst {
 			ep := a.epoch
@@ -110,18 +157,25 @@ func (a *ApocalypseBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetI
 			for _, d := range []int{100, 200} {
 				res.Delayed = append(res.Delayed, DelayedAction{
 					DelayMS: d,
-					Run: func() ActionResult {
+					RunEx: func(live *DelayedContext) ActionResult {
 						a.mu.Lock()
 						defer a.mu.Unlock()
 						if a.epoch != ep || a.readyUntilMS > time.Now().UnixMilli() {
 							return ActionResult{}
 						}
-						fx, fy := Aimed(ctx.PosX, ctx.PosY, ctx.PosX+dx, ctx.PosY+dy, 580, false)
+						if live != nil && live.Controlled {
+							return ActionResult{}
+						}
+						sx, sy := ctx.PosX, ctx.PosY
+						if live != nil {
+							sx, sy = live.PosX, live.PosY
+						}
+						fx, fy := Aimed(sx, sy, sx+dx, sy+dy, 580, true)
 						return ActionResult{
 							Fires: []FireEvent{{
 								Template:   apBasicAttack,
-								StartX:     ctx.PosX,
-								StartY:     ctx.PosY,
+								StartX:     sx,
+								StartY:     sy,
 								DestX:      fx,
 								DestY:      fy,
 								Speed:      1243,
@@ -150,6 +204,13 @@ func (a *ApocalypseBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetI
 				SkillID:    skillID,
 				CooldownMS: cdMap[slotNo],
 			}},
+			Moves: []MoveEvent{{
+				TargetID: ctx.ActorID,
+				DestX:    ctx.PosX,
+				DestY:    ctx.PosY,
+				Speed:    0,
+				MoveType: 5,
+			}},
 			Skills: []SkillEvent{{
 				Template: skillID,
 				TargetID: ctx.ActorID,
@@ -161,7 +222,7 @@ func (a *ApocalypseBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetI
 			}},
 			Delayed: []DelayedAction{{
 				DelayMS: 100,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
 					a.mu.Lock()
 					defer a.mu.Unlock()
 					if a.epoch != ep || a.readySkill != skillID {
@@ -169,7 +230,18 @@ func (a *ApocalypseBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetI
 					}
 					a.readySkill = 0
 					a.readyUntilMS = 0
+					if live != nil && live.Controlled {
+						a.epoch++
+						return ActionResult{
+							SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: skillID}},
+						}
+					}
+					sx, sy := ctx.PosX, ctx.PosY
+					if live != nil {
+						sx, sy = live.PosX, live.PosY
+					}
 					a.burstCount = 2
+					a.burstUntilMS = time.Now().UnixMilli() + 3000
 
 					out := ActionResult{
 						Buffs: []BuffEvent{
@@ -179,77 +251,85 @@ func (a *ApocalypseBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetI
 					}
 					switch slotNo {
 					case 1:
-						tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, true)
+						tx, ty := Aimed(sx, sy, destX, destY, 480, true)
 						out.Skills = []SkillEvent{{
 							Template: apSkillE,
 							TargetID: ctx.ActorID,
-							StartX:   ctx.PosX,
-							StartY:   ctx.PosY,
-							DestX:    tx,
-							DestY:    ty,
+							StartX:   sx,
+							StartY:   sy,
+							DestX:    destX,
+							DestY:    destY,
 						}}
 						out.AreaHits = []AreaHitEvent{{
-							Shape:      "rect",
-							Template:   apSkillE,
-							StartX:     ctx.PosX,
-							StartY:     ctx.PosY,
-							DestX:      tx,
-							DestY:      ty,
-							Radius:     480,
-							HalfWidth:  72,
-							School:     "physical",
-							DamageMult: 1.5,
-							OnHitBuffs: []uint32{apBuffEHitFX, apBuffESlow},
+							Shape:       "rect",
+							Template:    apSkillE,
+							StartX:      sx,
+							StartY:      sy,
+							DestX:       tx,
+							DestY:       ty,
+							Radius:      480,
+							HalfWidth:   36,
+							ExactCenter: true,
+							School:      "physical",
+							DamageMult:  1.5,
+							OnHitBuffs:  []uint32{apBuffEHitFX},
 						}}
 						out.Buffs = append(out.Buffs, BuffEvent{
 							TargetID: ctx.ActorID, TemplateID: apBuffESpeed, Stacks: 1, DurationMS: 2000,
 						})
 					case 2:
-						tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 840, false)
+						tx, ty := Aimed(sx, sy, destX, destY, 840, true)
+						a.hasSpaceStart = true
+						a.spaceStartX = sx
+						a.spaceStartY = sy
 						out.Fires = []FireEvent{{
-							Template:     apSkillSpace,
-							StartX:       ctx.PosX,
-							StartY:       ctx.PosY,
-							DestX:        tx,
-							DestY:        ty,
-							Speed:        1050,
-							DamageMult:   2.03,
-							School:       "physical",
-							ThroughWalls: true,
+							Template:         apSkillSpace,
+							StartX:           sx,
+							StartY:           sy,
+							DestX:            tx,
+							DestY:            ty,
+							Speed:            1050,
+							DamageMult:       2.03,
+							School:           "physical",
+							ThroughWalls:     true,
+							SkipDirectDamage: true,
 						}}
 					case 10:
-						px, py := Aimed(ctx.PosX, ctx.PosY, destX, destY, 408, true)
 						out.AreaHits = []AreaHitEvent{{
 							Shape:        "cone",
 							Template:     apSkillR,
-							StartX:       ctx.PosX,
-							StartY:       ctx.PosY,
+							StartX:       sx,
+							StartY:       sy,
 							DestX:        destX,
 							DestY:        destY,
 							Radius:       168,
 							AngleDeg:     30,
+							ExactCenter:  true,
+							NoDamage:     true,
 							School:       "physical",
 							DamageMult:   0,
 							PushTargets:  true,
-							PushDestX:    px,
-							PushDestY:    py,
+							PushDist:     240,
+							PushRadial:   true,
 							PushSpeed:    720,
 							PushMoveType: 1,
 						}}
 						power := 252.0
-						if ctx.Config != nil && ctx.Config.Combat.Attack > 0 {
+						if ctx.PhysAttack > 0 {
+							power = ctx.PhysAttack
+						} else if ctx.Config != nil && ctx.Config.Combat.Attack > 0 {
 							power = ctx.Config.Combat.Attack
 						}
 						budget := &VolleyBudget{MaxRaw: power * 2.5}
-						baseAngle := math.Atan2(float64(destY-ctx.PosY), float64(destX-ctx.PosX))
+						baseAngle := math.Atan2(float64(destY-sy), float64(destX-sx))
 						for _, deg := range []float64{-15, -7.5, 0, 7.5, 15} {
 							rad := baseAngle + deg*math.Pi/180.0
-							ex := ctx.PosX + int16(math.Round(600*math.Cos(rad)))
-							ey := ctx.PosY + int16(math.Round(600*math.Sin(rad)))
+							ex := sx + int16(math.Round(600*math.Cos(rad)))
+							ey := sy + int16(math.Round(600*math.Sin(rad)))
 							out.Fires = append(out.Fires, FireEvent{
 								Template:     apSkillR,
-								StartX:       ctx.PosX,
-								StartY:       ctx.PosY,
+								StartX:       sx,
+								StartY:       sy,
 								DestX:        ex,
 								DestY:        ey,
 								Speed:        857,
@@ -275,28 +355,39 @@ func (a *ApocalypseBehavior) OnBulletHit(ctx *ActorContext, template uint32, tar
 	}
 	switch template {
 	case apSkillSpace:
-		dist := math.Hypot(float64(ctx.TargetX-ctx.PosX), float64(ctx.TargetY-ctx.PosY))
+		a.mu.Lock()
+		sx, sy := ctx.PosX, ctx.PosY
+		if a.hasSpaceStart {
+			sx, sy = a.spaceStartX, a.spaceStartY
+		}
+		a.mu.Unlock()
+		hx, hy := ctx.HitX, ctx.HitY
+		if hx == 0 && hy == 0 {
+			hx, hy = ctx.TargetX, ctx.TargetY
+		}
+		dist := math.Hypot(float64(hx-sx), float64(hy-sy))
 		ratio := math.Min(1.0, dist/840.0)
 		return ActionResult{
 			Objects: []ObjectEvent{{
 				Template: apObjSpaceExpl,
-				PosX:     ctx.TargetX,
-				PosY:     ctx.TargetY,
+				PosX:     hx,
+				PosY:     hy,
 				Camp:     ctx.Camp,
 				OwnerID:  ctx.ActorID,
 				LifeMS:   2000,
 			}},
 			AreaHits: []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   apSkillSpace,
-				StartX:     ctx.TargetX,
-				StartY:     ctx.TargetY,
-				DestX:      ctx.TargetX,
-				DestY:      ctx.TargetY,
-				Radius:     120,
-				School:     "physical",
-				DamageMult: 3.15 * ratio,
-				OnHitBuffs: []uint32{apBuffSpaceStn},
+				Shape:       "circle",
+				Template:    apSkillSpace,
+				StartX:      hx,
+				StartY:      hy,
+				DestX:       hx,
+				DestY:       hy,
+				Radius:      120,
+				ExactCenter: true,
+				School:      "physical",
+				DamageMult:  2.03 + 3.15*ratio,
+				OnHitBuffs:  []uint32{apBuffSpaceStn},
 			}},
 		}
 	case apSkillR:
@@ -317,35 +408,29 @@ func (a *ApocalypseBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, 
 	defer a.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if damage <= 0 || now < a.passiveReadyAtMS {
-		return ActionResult{}
+	var res ActionResult
+	if (ctx.Controlled || ctx.Killed) && a.readyUntilMS > now && a.readySkill != 0 {
+		sk := a.readySkill
+		a.readySkill = 0
+		a.readyUntilMS = 0
+		a.epoch++
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: sk})
+	}
+	if ctx.Killed || damage <= 0 || (ctx.HasHPLoss && ctx.HPLoss <= 0) || now < a.passiveReadyAtMS {
+		return res
+	}
+	if ctx.MaxHP > 0 && ctx.HP*2 >= ctx.MaxHP {
+		return res
 	}
 	a.passiveReadyAtMS = now + 30000
-	ep := a.epoch
-
-	var ticks []DelayedAction
-	for i := 1; i <= 5; i++ {
-		ticks = append(ticks, DelayedAction{
-			DelayMS: i * 1000,
-			Run: func() ActionResult {
-				a.mu.Lock()
-				defer a.mu.Unlock()
-				if a.epoch != ep {
-					return ActionResult{}
-				}
-				return ActionResult{HealSelfMaxPct: 0.04}
-			},
-		})
-	}
-	return ActionResult{
-		CleanseCC:      true,
-		HealSelfMaxPct: 0.10,
-		Buffs: []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: apBuffHot, Stacks: 1, DurationMS: 5000},
-			{TargetID: ctx.ActorID, TemplateID: apBuffPassCD, Stacks: 1, DurationMS: 30000},
-		},
-		Delayed: ticks,
-	}
+	res.CleanseCC = true
+	res.HealSelfMaxPct = 0.10
+	// Buff 346112 (EffectType 27, CoolTime 1000ms, FixParam 0.04) handles the 5x 4% MaxHP ticks in buff_system.go.
+	res.Buffs = append(res.Buffs,
+		BuffEvent{TargetID: ctx.ActorID, TemplateID: apBuffHot, Stacks: 1, DurationMS: 5000},
+		BuffEvent{TargetID: ctx.ActorID, TemplateID: apBuffPassCD, Stacks: 1, DurationMS: 30000},
+	)
+	return res
 }
 
 func (a *ApocalypseBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
@@ -353,6 +438,13 @@ func (a *ApocalypseBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult
 	defer a.mu.Unlock()
 
 	var res ActionResult
+	if ctx.Controlled && a.readyUntilMS > nowMs && a.readySkill != 0 {
+		sk := a.readySkill
+		a.readySkill = 0
+		a.readyUntilMS = 0
+		a.epoch++
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: sk})
+	}
 	if !a.spawnBuffSent {
 		a.spawnBuffSent = true
 		res.Buffs = append(res.Buffs,

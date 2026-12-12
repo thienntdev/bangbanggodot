@@ -10,6 +10,8 @@ const (
 	erTankID uint32 = 10000087
 
 	erBasicAttack uint32 = 361100
+	erBuffPassive uint32 = 361101
+	erBuffPass2   uint32 = 361102
 	erBuffDebArm  uint32 = 361111
 	erBuffDebEDef uint32 = 361112
 	erBuffSelfSpd uint32 = 361113
@@ -20,13 +22,13 @@ const (
 	erSkillE2   uint32 = 361801
 	erBuffE2FX  uint32 = 361803
 
-	erSkillSp1    uint32 = 361301
-	erSkillSp2    uint32 = 361601
-	erSkillSp3    uint32 = 361701
-	erBuffSp2Rdy  uint32 = 361303
-	erBuffSpGap   uint32 = 361304
-	erBuffSpSlow  uint32 = 361305
-	erBuffSp3Rdy  uint32 = 361603
+	erSkillSp1   uint32 = 361301
+	erSkillSp2   uint32 = 361601
+	erSkillSp3   uint32 = 361701
+	erBuffSp2Rdy uint32 = 361303
+	erBuffSpGap  uint32 = 361304
+	erBuffSpSlow uint32 = 361305
+	erBuffSp3Rdy uint32 = 361603
 
 	erSkillR     uint32 = 361401
 	erBuffRLift  uint32 = 361402
@@ -39,7 +41,7 @@ const (
 
 func init() {
 	RegisterTankBehavior(erTankID, func() ActorBehavior {
-		return &ErlangBehavior{}
+		return &ErlangBehavior{phase: 1}
 	})
 }
 
@@ -57,11 +59,14 @@ type ErlangBehavior struct {
 	dogBeginMS  int64
 	dogFinishMS int64
 
-	phase      int
-	phaseEndMS int64
-	phaseGapMS int64
+	phase        int
+	phaseEndMS   int64
+	phaseGapMS   int64
+	readyUntilMS int64
+	readySlot    uint8
+	readySkill   uint32
 
-	rMarks map[uint32]int64
+	sp3Healed map[uint32]bool
 }
 
 func (e *ErlangBehavior) OnSpawn(ctx *ActorContext) {
@@ -72,7 +77,97 @@ func (e *ErlangBehavior) OnSpawn(ctx *ActorContext) {
 	e.phase = 1
 	e.phaseEndMS = 0
 	e.phaseGapMS = 0
-	e.rMarks = make(map[uint32]int64)
+	e.readyUntilMS = 0
+	e.readySlot = 0
+	e.readySkill = 0
+	e.sp3Healed = make(map[uint32]bool)
+}
+
+func (e *ErlangBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	e.OnSpawn(ctx)
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: erBuffPassive, Stacks: 1},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: erBuffPass2, Stacks: 1},
+		},
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 1, SkillID: erSkillE, CooldownMS: 0},
+			{SlotNo: 2, SkillID: erSkillSp1, CooldownMS: 0},
+		},
+	}
+}
+
+func (e *ErlangBehavior) IsMoveLocked(nowMS int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.readyUntilMS > 0 && nowMS < e.readyUntilMS
+}
+
+func (e *ErlangBehavior) OnCCInterrupt(ctx *ActorContext) ActionResult {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.readyUntilMS == 0 {
+		return ActionResult{}
+	}
+	slot := e.readySlot
+	skill := e.readySkill
+	e.readyUntilMS = 0
+	e.readySlot = 0
+	e.readySkill = 0
+	e.epoch++
+	res := ActionResult{
+		SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: skill}},
+	}
+	if slot == 2 {
+		e.phase = 1
+		e.phaseEndMS = 0
+		res.Buffs = []BuffEvent{
+			{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp2Rdy},
+			{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp3Rdy},
+		}
+		res.SlotSwaps = []SlotSwapEvent{{
+			SlotNo:     2,
+			SkillID:    erSkillSp1,
+			CooldownMS: 500,
+		}}
+		res.Cooldowns = []CooldownEvent{{
+			SlotNo:     2,
+			SkillID:    erSkillSp1,
+			CooldownMS: 500,
+		}}
+	}
+	return res
+}
+
+func (e *ErlangBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if !ctx.Killed {
+		return ActionResult{}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.epoch++
+	var res ActionResult
+	if e.dogActive {
+		e.dogActive = false
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erSkillE})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 1, SkillID: erSkillE, PreserveCooldown: true})
+	}
+	if e.phase > 1 {
+		e.phase = 1
+		e.phaseEndMS = 0
+		res.Buffs = append(res.Buffs,
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp2Rdy},
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp3Rdy},
+		)
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: erSkillSp1, PreserveCooldown: true})
+	}
+	if e.readyUntilMS > 0 {
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: e.readySkill})
+		e.readyUntilMS = 0
+		e.readySlot = 0
+		e.readySkill = 0
+	}
+	return res
 }
 
 func (e *ErlangBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
@@ -83,7 +178,7 @@ func (e *ErlangBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	if e.dogActive && nowMs >= e.dogFinishMS {
 		e.dogActive = false
 		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erSkillE})
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 1, SkillID: erSkillE, CooldownMS: 0})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 1, SkillID: erSkillE, PreserveCooldown: true})
 	}
 	if e.phase > 1 && nowMs >= e.phaseEndMS {
 		e.phase = 1
@@ -92,16 +187,45 @@ func (e *ErlangBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp2Rdy},
 			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp3Rdy},
 		)
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: erSkillSp1, CooldownMS: 0})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: erSkillSp1, PreserveCooldown: true})
 	}
 	return res
 }
 
 func (e *ErlangBehavior) selfHitBuffs(actorID uint32) []BuffEvent {
 	return []BuffEvent{
-		{TargetID: actorID, TemplateID: erBuffSelfSpd, Stacks: 1, DurationMS: 2000},
-		{TargetID: actorID, TemplateID: erBuffSelfArm, Stacks: 1, DurationMS: 2000},
+		{TargetID: actorID, CasterID: actorID, TemplateID: erBuffSelfSpd, Stacks: 1, DurationMS: 2000},
+		{TargetID: actorID, CasterID: actorID, TemplateID: erBuffSelfArm, Stacks: 1, DurationMS: 2000},
 	}
+}
+
+func (e *ErlangBehavior) applyMarkProc(ctx *ActorContext, targetID uint32, tx, ty int16, res *ActionResult) {
+	res.AreaHits = append(res.AreaHits, AreaHitEvent{
+		Shape:       "circle",
+		Template:    erBuffRProc,
+		TargetID:    targetID,
+		StartX:      tx,
+		StartY:      ty,
+		DestX:       tx,
+		DestY:       ty,
+		Radius:      120,
+		ExactCenter: true,
+		School:      "physical",
+		DamageMult:  0.45,
+	})
+	res.Buffs = append(res.Buffs, BuffEvent{
+		TargetID:   targetID,
+		CasterID:   ctx.ActorID,
+		TemplateID: erBuffRMark - erBuffRMark + erBuffRProc, // 361901
+		Stacks:     1,
+		DurationMS: 1000,
+	})
+	res.HealSelfMaxPct += 0.015
+	res.CooldownPcts = append(res.CooldownPcts, CooldownPctEvent{
+		SlotNo:  1,
+		SkillID: erSkillE,
+		Factor:  0.9,
+	})
 }
 
 func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
@@ -121,7 +245,7 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				StartY:     ctx.PosY,
 				DestX:      tx,
 				DestY:      ty,
-				Speed:      600,
+				Speed:      560,
 				DamageMult: 1.0,
 				School:     "physical",
 				Basic:      true,
@@ -130,60 +254,116 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 	case 1:
 		if e.dogActive && now < e.dogFinishMS {
-			frac := float64(now-e.dogBeginMS) / float64(e.dogFinishMS-e.dogBeginMS)
-			if frac < 0 {
-				frac = 0
-			} else if frac > 1 {
-				frac = 1
-			}
-			px := e.dogStartX + int16(math.Round(float64(e.dogEndX-e.dogStartX)*frac))
-			py := e.dogStartY + int16(math.Round(float64(e.dogEndY-e.dogStartY)*frac))
-			lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, px, py, ctx.Bounds)
-			e.dogActive = false
+			e.readyUntilMS = now + 50
+			e.readySlot = 1
+			e.readySkill = erSkillE2
 			return ActionResult{
 				BypassCooldown: true,
+				Moves:          []MoveEvent{{DestX: ctx.PosX, DestY: ctx.PosY, MoveType: 5}},
 				Skills: []SkillEvent{{
 					Template: erSkillE2,
 					StartX:   ctx.PosX,
 					StartY:   ctx.PosY,
-					DestX:    lx,
-					DestY:    ly,
+					DestX:    ctx.PosX,
+					DestY:    ctx.PosY,
 					Ready:    1,
 				}},
 				Buffs: []BuffEvent{{Remove: true, TargetID: ctx.ActorID, TemplateID: erSkillE}},
 				SlotSwaps: []SlotSwapEvent{{
-					SlotNo:     1,
-					SkillID:    erSkillE,
-					CooldownMS: 0,
+					SlotNo:           1,
+					SkillID:          erSkillE,
+					PreserveCooldown: true,
 				}},
 				Delayed: []DelayedAction{{
 					DelayMS: 50,
-					Run: func() ActionResult {
+					RunEx: func(live *DelayedContext) ActionResult {
 						e.mu.Lock()
-						defer e.mu.Unlock()
-						if e.epoch != epoch {
+						if e.epoch != epoch || !e.dogActive {
+							e.mu.Unlock()
 							return ActionResult{}
 						}
-						buffs := append(e.selfHitBuffs(ctx.ActorID), BuffEvent{
+						e.readyUntilMS = 0
+						e.readySlot = 0
+						e.readySkill = 0
+						execNow := time.Now().UnixMilli()
+						if execNow >= e.dogFinishMS {
+							e.dogActive = false
+							e.mu.Unlock()
+							return ActionResult{}
+						}
+						frac := float64(execNow-e.dogBeginMS) / float64(e.dogFinishMS-e.dogBeginMS)
+						if frac < 0 {
+							frac = 0
+						} else if frac > 1 {
+							frac = 1
+						}
+						px := e.dogStartX + int16(math.Round(float64(e.dogEndX-e.dogStartX)*frac))
+						py := e.dogStartY + int16(math.Round(float64(e.dogEndY-e.dogStartY)*frac))
+						e.dogActive = false
+						e.mu.Unlock()
+
+						if live != nil && live.Controlled {
+							return ActionResult{
+								SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: erSkillE2}},
+							}
+						}
+						curX, curY := ctx.PosX, ctx.PosY
+						var hbf func(uint32, uint32, uint32) bool
+						var actors []ActorPosSnapshot
+						if live != nil {
+							curX, curY = live.PosX, live.PosY
+							hbf = live.HasBuffFrom
+							actors = live.Actors
+						}
+						lx, ly := ClearTankLanding(ctx.Walls, curX, curY, px, py, ctx.Bounds)
+
+						buffs := []BuffEvent{{
 							TargetID:   ctx.ActorID,
+							CasterID:   ctx.ActorID,
 							TemplateID: erBuffE2FX,
 							Stacks:     1,
 							DurationMS: 375,
-						})
+						}}
 						return ActionResult{
 							Skills: []SkillEvent{{Template: erSkillE2, StartX: lx, StartY: ly, DestX: lx, DestY: ly}},
 							Moves:  []MoveEvent{{TargetID: 0, DestX: lx, DestY: ly, Speed: 0, MoveType: 5}},
 							AreaHits: []AreaHitEvent{{
-								Shape:      "circle",
-								Template:   erSkillE2,
-								StartX:     lx,
-								StartY:     ly,
-								DestX:      lx,
-								DestY:      ly,
-								Radius:     192,
-								School:     "physical",
-								DamageMult: 2.29,
-								OnHitBuffs: []uint32{erBuffDebArm, erBuffDebEDef},
+								Shape:       "circle",
+								Template:    erSkillE2,
+								StartX:      lx,
+								StartY:      ly,
+								DestX:       lx,
+								DestY:       ly,
+								Radius:      192,
+								ExactCenter: true,
+								School:      "physical",
+								DamageMult:  2.29,
+								OnHitBuffs:  []uint32{erBuffDebArm, erBuffDebEDef},
+								OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+									if len(hitTargets) == 0 {
+										return ActionResult{}
+									}
+									cb := ActionResult{Buffs: e.selfHitBuffs(ctx.ActorID)}
+									for _, tid := range hitTargets {
+										if hbf != nil && hbf(tid, erBuffRMark, ctx.ActorID) {
+											tx, ty := lx, ly
+											for _, ac := range actors {
+												if ac.ID == tid {
+													tx, ty = ac.X, ac.Y
+													break
+												}
+											}
+											e.applyMarkProc(ctx, tid, tx, ty, &cb)
+										}
+									}
+									return cb
+								},
+								OnAreaHitMonsters: func(hitMonsters []uint32) ActionResult {
+									if len(hitMonsters) == 0 {
+										return ActionResult{}
+									}
+									return ActionResult{Buffs: e.selfHitBuffs(ctx.ActorID)}
+								},
 							}},
 							Buffs: buffs,
 						}
@@ -197,7 +377,7 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		e.dogStartX, e.dogStartY = ctx.PosX, ctx.PosY
 		e.dogEndX, e.dogEndY = tx, ty
 		e.dogBeginMS = now
-		e.dogFinishMS = now + 720
+		e.dogFinishMS = now + 1000
 
 		return ActionResult{
 			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: erSkillE, CooldownMS: 8000}},
@@ -207,7 +387,8 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				StartY:       ctx.PosY,
 				DestX:        tx,
 				DestY:        ty,
-				Speed:        1000,
+				Speed:        720,
+				LifeMS:       1000,
 				DamageMult:   1.12,
 				School:       "physical",
 				Piercing:     true,
@@ -215,17 +396,19 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}},
 			Buffs: []BuffEvent{{
 				TargetID:   ctx.ActorID,
+				CasterID:   ctx.ActorID,
 				TemplateID: erSkillE,
 				Stacks:     1,
 				DurationMS: 2000,
 			}},
 			SlotSwaps: []SlotSwapEvent{{
-				SlotNo:     1,
-				SkillID:    erSkillE2,
-				CooldownMS: 0,
+				SlotNo:             1,
+				SkillID:            erSkillE2,
+				CooldownMS:         0,
+				KeepServerCooldown: true,
 			}},
 			Delayed: []DelayedAction{{
-				DelayMS: 720,
+				DelayMS: 1000,
 				Run: func() ActionResult {
 					e.mu.Lock()
 					defer e.mu.Unlock()
@@ -235,7 +418,7 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					e.dogActive = false
 					return ActionResult{
 						Buffs:     []BuffEvent{{Remove: true, TargetID: ctx.ActorID, TemplateID: erSkillE}},
-						SlotSwaps: []SlotSwapEvent{{SlotNo: 1, SkillID: erSkillE, CooldownMS: 0}},
+						SlotSwaps: []SlotSwapEvent{{SlotNo: 1, SkillID: erSkillE, PreserveCooldown: true}},
 					}
 				},
 			}},
@@ -259,6 +442,9 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			if phase == 1 {
 				cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: erSkillSp1, CooldownMS: 15000}}
 			}
+			e.readyUntilMS = now + 100
+			e.readySlot = 2
+			e.readySkill = skill
 			sx, sy := ctx.PosX, ctx.PosY
 			nextPhase := phase + 1
 			nextSkill := erSkillSp2
@@ -269,6 +455,7 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}
 			return ActionResult{
 				BypassCooldown: phase > 1,
+				Moves:          []MoveEvent{{DestX: sx, DestY: sy, MoveType: 5}},
 				Skills: []SkillEvent{{
 					Template: skill,
 					StartX:   sx,
@@ -284,42 +471,102 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				},
 				Delayed: []DelayedAction{{
 					DelayMS: 100,
-					Run: func() ActionResult {
+					RunEx: func(live *DelayedContext) ActionResult {
 						e.mu.Lock()
-						defer e.mu.Unlock()
 						if e.epoch != epoch {
+							e.mu.Unlock()
 							return ActionResult{}
+						}
+						e.readyUntilMS = 0
+						e.readySlot = 0
+						e.readySkill = 0
+						if live != nil && live.Controlled {
+							e.phase = 1
+							e.phaseEndMS = 0
+							e.mu.Unlock()
+							return ActionResult{
+								SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: skill}},
+								SlotSwaps:  []SlotSwapEvent{{SlotNo: 2, SkillID: erSkillSp1, CooldownMS: 500}},
+								Cooldowns:  []CooldownEvent{{SlotNo: 2, SkillID: erSkillSp1, CooldownMS: 500}},
+							}
 						}
 						nowExec := time.Now().UnixMilli()
 						e.phase = nextPhase
 						e.phaseEndMS = nowExec + 5000
 						e.phaseGapMS = nowExec + 500
+						e.mu.Unlock()
 
-						buffs := append(e.selfHitBuffs(ctx.ActorID),
-							BuffEvent{TargetID: ctx.ActorID, TemplateID: nextBuff, Stacks: 1, DurationMS: 5000},
-							BuffEvent{TargetID: ctx.ActorID, TemplateID: erBuffSpGap, Stacks: 1, DurationMS: 500},
-						)
+						curX, curY := sx, sy
+						var hbf func(uint32, uint32, uint32) bool
+						var actors []ActorPosSnapshot
+						if live != nil {
+							curX, curY = live.PosX, live.PosY
+							hbf = live.HasBuffFrom
+							actors = live.Actors
+						}
+
+						buffs := []BuffEvent{
+							{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: nextBuff, Stacks: 1, DurationMS: 5000},
+							{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: erBuffSpGap, Stacks: 1, DurationMS: 500},
+						}
 						return ActionResult{
-							Skills: []SkillEvent{{Template: skill, StartX: sx, StartY: sy, DestX: destX, DestY: destY}},
+							Skills: []SkillEvent{{Template: skill, StartX: curX, StartY: curY, DestX: destX, DestY: destY}},
 							AreaHits: []AreaHitEvent{{
 								Shape:          "cone",
 								Template:       skill,
-								StartX:         sx,
-								StartY:         sy,
+								StartX:         curX,
+								StartY:         curY,
 								DestX:          destX,
 								DestY:          destY,
 								Radius:         192,
 								AngleDeg:       180,
+								ExactCenter:    true,
 								School:         "physical",
 								DamageMult:     2.0,
 								HealMissingPct: 0.15,
-								OnHitBuffs:     []uint32{erBuffDebArm, erBuffDebEDef, erBuffSpSlow},
+								OnHitBuffs:     []uint32{erBuffDebArm, erBuffDebEDef},
+								OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+									if len(hitTargets) == 0 {
+										return ActionResult{}
+									}
+									cb := ActionResult{Buffs: e.selfHitBuffs(ctx.ActorID)}
+									for _, tid := range hitTargets {
+										cb.Buffs = append(cb.Buffs, BuffEvent{
+											TargetID:   tid,
+											CasterID:   ctx.ActorID,
+											TemplateID: erBuffSpSlow,
+											Stacks:     1,
+											DurationMS: 1500,
+										})
+										if hbf != nil && hbf(tid, erBuffRMark, ctx.ActorID) {
+											tx, ty := curX, curY
+											for _, ac := range actors {
+												if ac.ID == tid {
+													tx, ty = ac.X, ac.Y
+													break
+												}
+											}
+											e.applyMarkProc(ctx, tid, tx, ty, &cb)
+										}
+									}
+									return cb
+								},
+								OnAreaHitMonsters: func(hitMonsters []uint32) ActionResult {
+									if len(hitMonsters) == 0 {
+										return ActionResult{}
+									}
+									return ActionResult{
+										Buffs:              e.selfHitBuffs(ctx.ActorID),
+										HealSelfMissingPct: 1.0 - math.Pow(1.0-0.075, float64(len(hitMonsters))),
+									}
+								},
 							}},
 							Buffs: buffs,
 							SlotSwaps: []SlotSwapEvent{{
-								SlotNo:     2,
-								SkillID:    nextSkill,
-								CooldownMS: 500,
+								SlotNo:             2,
+								SkillID:            nextSkill,
+								CooldownMS:         500,
+								KeepServerCooldown: true,
 							}},
 						}
 					},
@@ -327,9 +574,11 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}
 		}
 
-		// Phase 3: 3 piercing waves
+		// Phase 3: 3 piercing waves with 0.75^index decay
 		e.phase = 1
 		e.phaseEndMS = 0
+		e.sp3Healed = make(map[uint32]bool)
+		waveBudget := &VolleyBudget{PerTargetDecay: 0.75}
 		base := math.Atan2(float64(destY-ctx.PosY), float64(destX-ctx.PosX))
 		fires := make([]FireEvent, 0, 3)
 		for _, deg := range []float64{-15, 0, 15} {
@@ -342,11 +591,12 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				StartY:       ctx.PosY,
 				DestX:        ex,
 				DestY:        ey,
-				Speed:        750,
+				Speed:        800,
 				DamageMult:   2.0,
 				School:       "physical",
 				Piercing:     true,
 				ThroughWalls: true,
+				Budget:       waveBudget,
 			})
 		}
 		return ActionResult{
@@ -357,17 +607,17 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp3Rdy},
 			},
 			SlotSwaps: []SlotSwapEvent{{
-				SlotNo:     2,
-				SkillID:    erSkillSp1,
-				CooldownMS: 0,
+				SlotNo:           2,
+				SkillID:          erSkillSp1,
+				PreserveCooldown: true,
 			}},
 		}
 
 	case 10:
-		buffs := append(e.selfHitBuffs(ctx.ActorID),
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: erBuffRSelf1, Stacks: 1, DurationMS: 5000},
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: erBuffRSelf2, Stacks: 1, DurationMS: 5000},
-		)
+		buffs := []BuffEvent{
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: erBuffRSelf1, Stacks: 1, DurationMS: 5000},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: erBuffRSelf2, Stacks: 1, DurationMS: 5000},
+		}
 		return ActionResult{
 			Skills: []SkillEvent{{
 				Template: erSkillR,
@@ -378,41 +628,88 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}},
 			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: erSkillR, CooldownMS: 6000}},
 			AreaHits: []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   erSkillR,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      ctx.PosX,
-				DestY:      ctx.PosY,
-				Radius:     192,
-				School:     "physical",
-				DamageMult: 1.36,
-				OnHitBuffs: []uint32{erBuffDebArm, erBuffDebEDef, erBuffRLift, erBuffRMark},
-			}},
-			Buffs: buffs,
-			Delayed: []DelayedAction{{
-				DelayMS: 1000,
-				Run: func() ActionResult {
-					return ActionResult{
-						AreaHits: []AreaHitEvent{{
-							Shape:      "circle",
-							Template:   erBuffRLand,
-							StartX:     ctx.PosX,
-							StartY:     ctx.PosY,
-							DestX:      ctx.PosX,
-							DestY:      ctx.PosY,
-							Radius:     300,
-							DamageMult: 0,
-							ConditionalBuffs: []BuffEvent{{
-								TemplateID:  erBuffRLand,
-								Stacks:      1,
-								DurationMS:  2000,
-								RequireBuff: erBuffRMark,
-							}},
-						}},
+				Shape:       "circle",
+				Template:    erSkillR,
+				StartX:      ctx.PosX,
+				StartY:      ctx.PosY,
+				DestX:       ctx.PosX,
+				DestY:       ctx.PosY,
+				Radius:      192,
+				ExactCenter: true,
+				School:      "physical",
+				DamageMult:  1.36,
+				OnHitBuffs:  []uint32{erBuffDebArm, erBuffDebEDef, erBuffRLift},
+				OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+					if len(hitTargets) == 0 {
+						return ActionResult{}
 					}
+					cb := ActionResult{Buffs: e.selfHitBuffs(ctx.ActorID)}
+					for _, tid := range hitTargets {
+						if ctx.HasBuffFrom != nil && ctx.HasBuffFrom(tid, erBuffRMark, ctx.ActorID) {
+							tx, ty := ctx.PosX, ctx.PosY
+							for _, ac := range ctx.Actors {
+								if ac.ID == tid {
+									tx, ty = ac.X, ac.Y
+									break
+								}
+							}
+							e.applyMarkProc(ctx, tid, tx, ty, &cb)
+						}
+						cb.Buffs = append(cb.Buffs, BuffEvent{
+							TargetID:   tid,
+							CasterID:   ctx.ActorID,
+							TemplateID: erBuffRMark,
+							Stacks:     1,
+							DurationMS: 5000,
+						})
+						var pollLanding func(elapsed int, sawLift bool) DelayedAction
+						targetIDCopy := tid
+						pollLanding = func(elapsed int, sawLift bool) DelayedAction {
+							return DelayedAction{
+								DelayMS: 20,
+								RunEx: func(live *DelayedContext) ActionResult {
+									e.mu.Lock()
+									stale := e.epoch != epoch
+									e.mu.Unlock()
+									if stale {
+										return ActionResult{}
+									}
+									if live != nil && live.IsTargetAlive != nil && !live.IsTargetAlive(targetIDCopy) {
+										return ActionResult{}
+									}
+									hasLift := false
+									if live != nil && live.HasBuffFrom != nil {
+										hasLift = live.HasBuffFrom(targetIDCopy, erBuffRLift, ctx.ActorID)
+									}
+									if hasLift || (!sawLift && elapsed < 1000) {
+										return ActionResult{
+											Delayed: []DelayedAction{pollLanding(elapsed+20, sawLift || hasLift)},
+										}
+									}
+									return ActionResult{
+										Buffs: []BuffEvent{{
+											TargetID:   targetIDCopy,
+											CasterID:   ctx.ActorID,
+											TemplateID: erBuffRLand,
+											Stacks:     1,
+											DurationMS: 2000,
+										}},
+									}
+								},
+							}
+						}
+						cb.Delayed = append(cb.Delayed, pollLanding(20, false))
+					}
+					return cb
+				},
+				OnAreaHitMonsters: func(hitMonsters []uint32) ActionResult {
+					if len(hitMonsters) == 0 {
+						return ActionResult{}
+					}
+					return ActionResult{Buffs: e.selfHitBuffs(ctx.ActorID)}
 				},
 			}},
+			Buffs: buffs,
 		}
 	}
 
@@ -425,12 +722,29 @@ func (e *ErlangBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 
 	res := ActionResult{
 		Buffs: append(e.selfHitBuffs(ctx.ActorID),
-			BuffEvent{TargetID: targetID, TemplateID: erBuffDebArm, Stacks: 1, DurationMS: 2000},
-			BuffEvent{TargetID: targetID, TemplateID: erBuffDebEDef, Stacks: 1, DurationMS: 2000},
+			BuffEvent{TargetID: targetID, CasterID: ctx.ActorID, TemplateID: erBuffDebArm, Stacks: 1, DurationMS: 2000},
+			BuffEvent{TargetID: targetID, CasterID: ctx.ActorID, TemplateID: erBuffDebEDef, Stacks: 1, DurationMS: 2000},
 		),
 	}
+	if ctx.HasBuffFrom != nil && ctx.HasBuffFrom(targetID, erBuffRMark, ctx.ActorID) {
+		tx, ty := ctx.HitX, ctx.HitY
+		if tx == 0 && ty == 0 {
+			tx, ty = ctx.TargetX, ctx.TargetY
+		}
+		e.applyMarkProc(ctx, targetID, tx, ty, &res)
+	}
 	if template == erSkillSp3 {
-		res.HealSelfMissingPct = 0.15
+		if e.sp3Healed == nil {
+			e.sp3Healed = make(map[uint32]bool)
+		}
+		if !e.sp3Healed[targetID] {
+			e.sp3Healed[targetID] = true
+			if ctx.NonTankTarget {
+				res.HealSelfMissingPct = 0.075
+			} else {
+				res.HealSelfMissingPct = 0.15
+			}
+		}
 	}
 	return res
 }

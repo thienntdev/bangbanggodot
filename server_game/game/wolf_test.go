@@ -38,25 +38,35 @@ func TestWolfBasicLifestealEDashSpaceTauntAndRCharges(t *testing.T) {
 	beh := NewTankBehavior(10000040).(*WolfBehavior)
 	beh.OnSpawn(ctx)
 
-	// 0. Basic attack 314100: physical 1.0x + 25% lifesteal
+	// 0. OnSpawnResult + Basic attack 314100: physical 1.0x + 25% lifesteal + Slot 0 ExactCooldown
+	spRes := beh.OnSpawnResult(ctx)
+	if len(spRes.Buffs) != 4 {
+		t.Fatalf("expected 4 passive buffs on spawn, got %+v", spRes.Buffs)
+	}
+	ctx.FireIntervalMS = 670
 	b := beh.OnUseSkill(ctx, 0, 0, 800, 500)
-	if !b.BypassMPCost || len(b.Fires) != 1 || b.Fires[0].School != "physical" || b.Fires[0].Lifesteal != 0.25 {
+	if !b.BypassMPCost || len(b.Fires) != 1 || b.Fires[0].School != "physical" || b.Fires[0].Lifesteal != 0.25 ||
+		len(b.Cooldowns) != 1 || b.Cooldowns[0].SlotNo != 0 || b.Cooldowns[0].CooldownMS != 670 || !b.Cooldowns[0].ExactCooldown {
 		t.Fatalf("unexpected basic attack: %+v", b)
 	}
 
-	// 1. E (314201): 360px dash + 1.67x physical rect + slow 314212 + speed 314112 on hit
+	// 1. E (314201): 360px dash + DashImpact -> 1.67x physical + 5% current HP true + slow 314212 + speed 314112
 	eRes := beh.OnUseSkill(ctx, 1, 0, 900, 500)
-	if !eRes.BypassMPCost || len(eRes.Moves) != 1 || eRes.Moves[0].MoveType != 3 || len(eRes.AreaHits) != 1 || eRes.AreaHits[0].DamageMult != 1.67 {
+	if !eRes.BypassMPCost || len(eRes.Moves) != 1 || eRes.Moves[0].MoveType != 3 || len(eRes.DashImpacts) != 1 {
 		t.Fatalf("unexpected E dash: %+v", eRes)
 	}
-	eHit := eRes.AreaHits[0].OnAreaHit(1)
+	imp := eRes.DashImpacts[0].OnImpact(650, 500, 620, 500)
+	if len(imp.AreaHits) != 1 || imp.AreaHits[0].DamageMult != 1.67 || imp.AreaHits[0].ExtraTrueCurrentPct != 0.05 {
+		t.Fatalf("unexpected E dash impact AOE: %+v", imp.AreaHits)
+	}
+	eHit := imp.AreaHits[0].OnAreaHit(1)
 	if len(eHit.Buffs) != 1 || eHit.Buffs[0].TemplateID != wolfBuffSpeed {
 		t.Fatalf("expected 314112 speed buff on E hit, got %+v", eHit)
 	}
 
-	// 2. Space (314301): 192px 2.68x physical + taunt buffs + pull
+	// 2. Space (314301): 192px 2.68x physical + 5% current HP true + taunt buffs + pull stopping at 72px
 	sp := beh.OnUseSkill(ctx, 2, 0, 500, 500)
-	if !sp.BypassMPCost || len(sp.AreaHits) != 1 || sp.AreaHits[0].Radius != 192 || sp.AreaHits[0].DamageMult != 2.68 || !sp.AreaHits[0].PushTargets {
+	if !sp.BypassMPCost || len(sp.AreaHits) != 1 || sp.AreaHits[0].Radius != 192 || sp.AreaHits[0].DamageMult != 2.68 || !sp.AreaHits[0].PushTargets || sp.AreaHits[0].PushStopDist != 72 || sp.AreaHits[0].ExtraTrueCurrentPct != 0.05 {
 		t.Fatalf("unexpected Space taunt AOE: %+v", sp)
 	}
 
@@ -73,8 +83,8 @@ func TestWolfBasicLifestealEDashSpaceTauntAndRCharges(t *testing.T) {
 	tR := beh.rNextChargeMS
 	beh.mu.Unlock()
 	tk := beh.OnTick(ctx, tR)
-	if len(tk.Buffs) != 4 {
-		t.Fatalf("expected 4 passive buffs on first tick, got %+v", tk.Buffs)
+	if len(tk.Cooldowns) != 1 || tk.Cooldowns[0].SlotNo != 10 || tk.Cooldowns[0].Count != 1 {
+		t.Fatalf("expected R charge recharge CooldownEvent on tick, got %+v", tk.Cooldowns)
 	}
 	r4 := beh.OnUseSkill(ctx, 10, 0, 500, 500)
 	if len(r4.AreaHits) != 1 {

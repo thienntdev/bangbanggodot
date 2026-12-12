@@ -41,23 +41,20 @@ func TestOxPassiveCryOnDamageAndPeriodic(t *testing.T) {
 		t.Fatalf("expected no cry below 10%% MaxHP, got %d hits", len(res.AreaHits))
 	}
 
-	// Cumulative >= 10% MaxHP triggers cry stack 1
+	// Cumulative >= 10% MaxHP triggers cry (0.5x base with MarkBuff=378503, MarkBonusPerStack=0.15)
 	res = ox.OnTakeDamage(ctx, 2001, 300, false)
 	if len(res.AreaHits) != 1 || res.AreaHits[0].Template != oxSkillCry {
 		t.Fatalf("expected cry area hit on >=10%% HP damage, got %+v", res.AreaHits)
 	}
-	if math.Abs(res.AreaHits[0].DamageMult-0.575) > 1e-6 {
-		t.Fatalf("expected stack 1 mult 0.575, got %v", res.AreaHits[0].DamageMult)
+	if math.Abs(res.AreaHits[0].DamageMult-0.5) > 1e-6 || res.AreaHits[0].MarkBuff != oxBuffCryEnemy1 || math.Abs(res.AreaHits[0].MarkBonusPerStack-0.15) > 1e-6 {
+		t.Fatalf("expected 0.5x base + MarkBuff 378503 +0.15/stack, got %+v", res.AreaHits[0])
 	}
 
-	// Periodic tick after 3000ms triggers cry stack 2
+	// Periodic tick after 3000ms triggers cry
 	future := time.Now().UnixMilli() + 3100
 	tickRes := ox.OnTick(ctx, future)
 	if len(tickRes.AreaHits) != 1 || tickRes.AreaHits[0].Template != oxSkillCry {
 		t.Fatalf("expected periodic cry, got %+v", tickRes.AreaHits)
-	}
-	if math.Abs(tickRes.AreaHits[0].DamageMult-0.65) > 1e-6 {
-		t.Fatalf("expected stack 2 mult 0.65, got %v", tickRes.AreaHits[0].DamageMult)
 	}
 }
 
@@ -71,19 +68,27 @@ func TestOxSkillEAndShieldConversion(t *testing.T) {
 	if len(res.Delayed) != 1 || res.Delayed[0].DelayMS != 300 {
 		t.Fatalf("expected E 300ms windup, got %+v", res.Delayed)
 	}
-	act := res.Delayed[0].Run()
-	if len(act.Shields) != 1 || math.Abs(act.Shields[0].MaxHPPct-0.25) > 1e-6 {
-		t.Fatalf("expected E 25%% MaxHP shield, got %+v", act.Shields)
+	act := res.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
+	if len(act.Shields) != 1 || math.Abs(act.Shields[0].MaxHPPct-0.25) > 1e-6 || act.Shields[0].TemplateID != oxBuffEShield {
+		t.Fatalf("expected E 25%% MaxHP shield (378202), got %+v", act.Shields)
 	}
-	if len(act.AreaHits) != 1 || math.Abs(act.AreaHits[0].DamageMult-1.62) > 1e-6 {
-		t.Fatalf("expected E 1.62x damage, got %+v", act.AreaHits)
+	if len(act.Moves) != 1 || len(act.Delayed) != 1 {
+		t.Fatalf("expected E dash move + 20ms step, got moves=%d delayed=%d", len(act.Moves), len(act.Delayed))
+	}
+	stepHit := act.Delayed[0].RunEx(&DelayedContext{
+		PosX:   700,
+		PosY:   500,
+		Actors: []ActorPosSnapshot{{ID: 2001, Camp: 2, X: 700, Y: 500, Alive: true}},
+	})
+	if len(stepHit.AreaHits) != 1 || math.Abs(stepHit.AreaHits[0].DamageMult-1.62) > 1e-6 {
+		t.Fatalf("expected E 1.62x damage on dash contact, got %+v", stepHit.AreaHits)
 	}
 
-	// Shield->HP conversion tick at +1200ms
+	// Shield->HP conversion tick at +900ms emits ConvertToHP shield event
 	now := time.Now().UnixMilli()
-	tickRes := ox.OnTick(ctx, now+1200)
-	if math.Abs(tickRes.HealSelfMaxPct-0.05) > 1e-6 {
-		t.Fatalf("expected 5%% MaxHP heal from shield conversion, got %v", tickRes.HealSelfMaxPct)
+	tickRes := ox.OnTick(ctx, now+900)
+	if len(tickRes.Shields) != 1 || !tickRes.Shields[0].ConvertToHP || math.Abs(tickRes.Shields[0].MaxHPPct-0.05) > 1e-6 {
+		t.Fatalf("expected 5%% MaxHP ConvertToHP shield conversion, got %+v", tickRes.Shields)
 	}
 }
 
@@ -97,8 +102,8 @@ func TestOxSkillSpace(t *testing.T) {
 	if len(res.Delayed) != 1 || res.Delayed[0].DelayMS != 1000 {
 		t.Fatalf("expected Space 1000ms windup, got %+v", res.Delayed)
 	}
-	hit := res.Delayed[0].Run().AreaHits[0]
-	if hit.Shape != "rect" || hit.Radius != 720 || hit.HalfWidth != 96 {
+	hit := res.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500}).AreaHits[0]
+	if hit.Shape != "rect" || hit.Radius != 720 || hit.HalfWidth != 132 {
 		t.Fatalf("unexpected Space rect geometry: %+v", hit)
 	}
 	if math.Abs(hit.DamageMult-3.57) > 1e-6 {
@@ -109,15 +114,20 @@ func TestOxSkillSpace(t *testing.T) {
 func TestOxSkillRChargesAndRecharge(t *testing.T) {
 	ox, ctx := newOxTestContext()
 
-	// Cast 1 and 2 succeed
+	// Cast 1 and 2 succeed (resolve 300ms windup between casts)
 	r1 := ox.OnUseSkill(ctx, 10, 0, 600, 500)
-	r2 := ox.OnUseSkill(ctx, 10, 0, 600, 500)
-	if len(r1.Delayed) != 1 || len(r2.Delayed) != 1 {
-		t.Fatalf("expected 2 R charges to succeed")
+	if len(r1.Delayed) != 1 {
+		t.Fatalf("expected R1 300ms windup")
 	}
-	if hit := r1.Delayed[0].Run().AreaHits[0]; hit.Radius != 240 || math.Abs(hit.DamageMult-1.0) > 1e-6 {
+	r1Exec := r1.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
+	if hit := r1Exec.AreaHits[0]; hit.Radius != 240 || math.Abs(hit.DamageMult-1.0) > 1e-6 || !hit.PushRadial || hit.PushDist != 72 {
 		t.Fatalf("unexpected R hit params: %+v", hit)
 	}
+	r2 := ox.OnUseSkill(ctx, 10, 0, 600, 500)
+	if len(r2.Delayed) != 1 {
+		t.Fatalf("expected 2nd R charge to succeed")
+	}
+	r2.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
 
 	// Cast 3 blocked while 0 charges
 	r3 := ox.OnUseSkill(ctx, 10, 0, 600, 500)

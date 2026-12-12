@@ -65,7 +65,7 @@ var eliteBasicShots = map[uint32]basicShotProfile{
 	10000066: {366100, 1.0},  // caocao
 	10000086: {386100, 1.5},  // tsubasa
 	10000051: {351100, 1.0},  // zoro
-	10000005: {305100, 1.5},  // darkknight
+	10000030: {305100, 1.5},  // darkknight
 	10000084: {384100, 1.0},  // stonegod
 	10000074: {374100, 1.0},  // mulan
 	10000033: {333100, 1.0},  // medusa (aim only)

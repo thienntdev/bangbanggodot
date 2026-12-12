@@ -8,7 +8,7 @@ import (
 
 func init() {
 	RegisterTankBehavior(10000029, func() ActorBehavior {
-		return &ChopperBehavior{}
+		return &ChopperBehavior{rCount: 2}
 	})
 }
 
@@ -46,6 +46,7 @@ type ChopperBehavior struct {
 
 	rCount        int
 	rNextChargeMS int64
+	rRechargeMS   int64
 	rDirX         float64
 	rDirY         float64
 
@@ -75,6 +76,7 @@ func (c *ChopperBehavior) OnSpawn(ctx *ActorContext) {
 	c.shieldReturnMS = 0
 	c.rCount = 2
 	c.rNextChargeMS = 0
+	c.rRechargeMS = 8000
 	c.rDirX = 1
 	c.rDirY = 0
 	c.auraActive = false
@@ -142,13 +144,15 @@ func (c *ChopperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 
 func (c *ChopperBehavior) useBasic(ctx *ActorContext) ActionResult {
 	fireRateMS := uint32(950)
-	if bs := GetTankBaseStats(chopperTankID); bs != nil && bs.FireRateMS > 0 {
+	if ctx != nil && ctx.FireIntervalMS > 0 {
+		fireRateMS = ctx.FireIntervalMS
+	} else if bs := GetTankBaseStats(chopperTankID); bs != nil && bs.FireRateMS > 0 {
 		fireRateMS = uint32(bs.FireRateMS)
 	}
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 480, true)
 	return ActionResult{
 		BypassMPCost: true,
-		Cooldowns:    []CooldownEvent{{SlotNo: 0, SkillID: chopBasicNormal, CooldownMS: fireRateMS}},
+		Cooldowns:    []CooldownEvent{{SlotNo: 0, SkillID: chopBasicNormal, CooldownMS: fireRateMS, ExactCooldown: true}},
 		Fires: []FireEvent{{
 			Template:   chopBasicNormal,
 			StartX:     ctx.PosX,
@@ -228,7 +232,7 @@ func (c *ChopperBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 		BypassMPCost:    true,
 		DamageReducePct: 0.5,
 		DamageReduceMS:  6000,
-		Cooldowns:       []CooldownEvent{{SlotNo: 2, SkillID: chopSkillSpace, CooldownMS: 6000}},
+		Cooldowns:       []CooldownEvent{{SlotNo: 2, SkillID: chopSkillSpace, CooldownMS: 6000, ExactCooldown: true}},
 		Skills: []SkillEvent{{
 			Template: chopSkillSpace,
 			TargetID: ctx.ActorID,
@@ -251,8 +255,16 @@ func (c *ChopperBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 		return ActionResult{}
 	}
 	c.rCount--
+	rechargeMS := int64(8000)
+	if ctx != nil && ctx.CDRPct > 0 {
+		rechargeMS = int64(math.Round(8000.0 * math.Max(0, 1.0-ctx.CDRPct)))
+		if rechargeMS < 500 {
+			rechargeMS = 500
+		}
+	}
+	c.rRechargeMS = rechargeMS
 	if c.rNextChargeMS == 0 {
-		c.rNextChargeMS = now + 8000
+		c.rNextChargeMS = now + rechargeMS
 	}
 
 	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 600, true)
@@ -268,9 +280,6 @@ func (c *ChopperBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 	}
 
 	cdMS := uint32(4000)
-	if c.rCount == 0 && c.rNextChargeMS > now {
-		cdMS = uint32(c.rNextChargeMS - now)
-	}
 
 	return ActionResult{
 		BypassMPCost: true,
@@ -294,7 +303,7 @@ func (c *ChopperBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 			HitRadius:     134,
 			School:        "energy",
 			Piercing:      true,
-			ThroughWalls:  true,
+			ThroughWalls:  false,
 		}},
 	}
 }
@@ -390,9 +399,13 @@ func (c *ChopperBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	// 2. R charge recharge (max 2, every 8000ms)
 	if c.rNextChargeMS > 0 && nowMS >= c.rNextChargeMS {
 		prevCount := c.rCount
+		rechargeMS := c.rRechargeMS
+		if rechargeMS <= 0 {
+			rechargeMS = 8000
+		}
 		for c.rCount < 2 && nowMS >= c.rNextChargeMS {
 			c.rCount++
-			c.rNextChargeMS += 8000
+			c.rNextChargeMS += rechargeMS
 		}
 		if c.rCount >= 2 {
 			c.rNextChargeMS = 0

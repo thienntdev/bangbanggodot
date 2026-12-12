@@ -24,8 +24,10 @@
 | Damage School & MP | `physical`, không dùng MP (`0 MP`) | `School: "physical"`, `BypassMPCost: true` | Khớp |
 | Nội tại (`308101`) | Hồi `6% MaxHP / 3000ms` | `HealSelfMaxPct: 0.06` mỗi `3000ms` trong `OnTick` | Khớp |
 | E (`308501`) | `408px`, `100ms` gồng -> nhảy `500ms` -> nổ `168px` (`1.55x`) + `308512 (Choáng 500ms)` + `308522 (416ms)` | Đủ `ClearTankLanding`, 2 tầng `DelayedAction` check `castEpoch`, `SceneItem 308521/308522`, nổ `168px` `1.55x` + `308512` | Khớp |
-| Space (`308601`) | Nộ `8s`, `8` nhịp hồi `3% MaxHP`, đánh thường trúng hồi `3%` máu mất + giảm `10%` CD E/R + `308631`/`308641` | Đủ `8` nhịp `HealSelfMaxPct: 0.03`, `OnBulletHit` `HealSelfMissingPct: 0.03`, `CooldownPcts: 0.9`, `308631/308641` | Khớp |
+| Space (`308601`) | Nộ `8s`, `8` nhịp hồi `3% MaxHP` (`308604`), kháng CC `50%` (`308603`), khi **chịu** sát thương đánh thường hồi `3%` máu mất + giảm `10%` CD E/R + `308631`/`308641` cộng dồn tối đa 20 tầng | `OnSpawnResult` cấp `308101`/`308102` (`AttrHealMod` theo máu mất trong `buff_system.go`), `308604` tick 1 lần qua `TickBuffs` (không double-heal trong `OnTick`), `308603` giảm 50% thời gian CC trong `applyBuffModifiersLocked`, `OnTakeDamage(!isSkill)` hồi `3%` máu mất + giảm `10%` CD E/R + `Stacks: 0` cho `308631`/`308641` | Khớp (100%) |
 | R (`308401`) | Nổ `192px` (`1.63x`) + `308402` + `308403` | Nổ `192px` (`1.63x`) + `308402` + `308403` | Khớp |
+
+> **Parity Score (Gate A–D PASS):** **100%** — Đã xác minh qua `hulk_test.go`, `handler/hulk_dispatch_test.go` và Gate D Reviewer (`4c9e905a`).
 
 ---
 

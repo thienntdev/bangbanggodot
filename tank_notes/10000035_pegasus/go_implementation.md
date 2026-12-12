@@ -22,10 +22,12 @@
 | Hạng mục | Python (`pegasus_actions.py`) | Go (`pegasus.go`) | Trạng thái |
 | --- | --- | --- | --- |
 | Damage School & MP | `energy`, không dùng MP (`0 MP`) | `School: "energy"`, `BypassMPCost: true` | Khớp |
-| Nội tại (`309111`/`309131`) | `3` lớp khiên chặn hoàn toàn sát thương trước khi trừ HP; hồi khi hết giao tranh `5s`/hạ địch/dùng skill | Theo dõi `wardCount = 3` trong `OnTakeDamage`, hồi ở `OnKill`/skill/`OnTick` | **Xấp xỉ** (chưa chặn sát thương *trước* khi trừ HP ở `battle_tick`/`battle_aoe`) |
-| E (`309201` -> `309211`) | Biến mất `3s` (hiện sớm sau `1s`), sau `200ms` nổ `144px` (`2.17x`) + `309222 (Choáng 1s)` | Đủ `ImmuneMS: 3000`, hiện sớm sau `1s`, sau `200ms` nổ `144px` `2.17x` + `309222` | Khớp |
-| Space (`309301`) | `12` tia `30°`, xuyên tường, `2.1x` (giảm `5%` mỗi tia sau), hạ địch trong `5s` reset CD E | `12` tia `30°` `Piercing: true` `2.1x`, `OnKill` trong `5s` reset CD E | **Xấp xỉ** (`Piercing` xuyên cả địch và không giảm `5%` ở tia thứ 2+) |
-| R (`309401`) | `2` charge nạp `6s`, xuyên tường & địch `600px` `2.26x` + `309402 (Chậm 50% 2s)` | Đủ `2` charge nạp `6s`, `Piercing: true` `600px` `2.26x` + `309402` | Khớp |
+| Nội tại (`309111`/`309131`) | `3` lớp khiên chặn hoàn toàn sát thương trước khi trừ HP; hồi khi hết giao tranh `5s`/hạ địch/dùng skill | `OnSpawnResult` cấp `309101..309105` + `309111` (`RemainingHits=3`), `buff_system.go` chặn đòn trực tiếp trước khi trừ HP, hồi ở `OnKill`/skill/`OnTick` | Khớp (100%) |
+| E (`309201` -> `309211`) | Biến mất `3s` (hiện sớm sau `1s`), sau `200ms` nổ `144px` (`2.17x`) + `309222 (Choáng 1s)` | Đủ `ImmuneMS: 3000`, hiện sớm/tự hiện xóa `ClearImmune`, sau `200ms` nổ `144px` `2.17x` + `309222` | Khớp |
+| Space (`309301`) | `12` tia `30°`, xuyên tường, `2.1x` (giảm `5%` mỗi tia sau), hạ địch trong `5s` reset CD E | `12` tia `30°` `Piercing: true`, `ThroughWalls: true`, `VolleyBudget{PerTargetDecay: 0.95}`, ngắt CC lúc gồng `150ms`, `OnKill` trong `5s` reset CD E | Khớp (100%) |
+| R (`309401`) | `2` charge nạp `6s`, xuyên tường & địch `600px` `2.26x` + `309402 (Chậm 50% 2s)` | Đủ `2` charge nạp `6s` (scale CDR + sync `OnTick`), `Piercing: true`, `ThroughWalls: true` `600px` `2.26x` + `309402` | Khớp |
+
+> **Parity Score (Gate A–D PASS):** **100%** — Đã xác minh qua `pegasus_test.go`, `handler/pegasus_dispatch_test.go` và Gate D Reviewer (`9752a90e`).
 
 ---
 

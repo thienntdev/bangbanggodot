@@ -3480,6 +3480,9 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				if game.PointInsideWall(game.NPCMovementWalls(room.Battle.NPCs), destX, destY) {
 					return nil // position inside alive NPC bounding box — reject
 				}
+				if game.PointInsideWall(room.Battle.DynamicWaterWallsSnapshot(nowMS), destX, destY) {
+					return nil // position inside active dynamic water wall — reject
+				}
 				// Anti-teleport guard: reject implausibly large single-packet jumps (> 450px)
 				curX, curY := c.roomMgr.GetMemberPos(room.ID, charID)
 				if curX != 0 || curY != 0 {

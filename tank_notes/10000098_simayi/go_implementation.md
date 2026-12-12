@@ -1,14 +1,39 @@
-# Tư Mã Ý (`10000098`) — Triển khai Go (`SimayiBehavior`)
+# Tư Mã Ý (`10000098`) — Báo cáo Parity Go vs Python/XML (`SimayiBehavior`)
 
-## 1. Cấu trúc & Đăng ký
-- File triển khai: [simayi.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go)
-- Unit test: [simayi_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi_test.go)
-- Đăng ký `RegisterTankBehavior(10000098, ...)` trong `init()`.
+## 1. Thông tin chung & Chỉ số cấu hình
+- **TankID**: `10000098` (Tư Mã Ý — *Pháp Sư Bạo Phát Đơn Thể*, cls `1`, type `2`)
+- **Python**: `SimayiActions` / `SimaOrb` ([simayi_actions.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/simayi_actions.py))
+- **Go**: `SimayiBehavior` ([simayi.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go))
+- **Tests**: [simayi_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi_test.go), [simayi_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/simayi_dispatch_test.go)
+- **IDs**:
+  - Skills: `373100` (Đánh thường), `373101` (Bị động), `373201` (E — Pháp Cầu Hỗn Độn), `373301` (Space — Hỗn Độn Chi Phệ, 0 cầu), `373310` (Đạn Hắc Cầu từ sân), `373320`/`373330`/`373340` (Space 1/2/3 cầu), `373350` (Hiệu ứng khóa mục tiêu), `373401` (R — U Minh Trủng Hổ), `373410` (Tạo cầu khi đẩy trúng), `373420` (Sát thương Hắc Cầu va chạm), `373430` (Nổ Hắc Cầu hết hạn).
+  - Buffs: `373101` (Tích cầu bị động), `373102`/`373103`/`373104` (1/2/3 cầu quanh thân), `373105`/`373106` (Biểu diễn 2/1 cầu còn lại khi phóng Space), `373111` (Hạ gục tank địch hồi 3 cầu + reset Space), `373202`/`373203`/`373204`/`373440` (Buff trên Hắc Cầu), `373301`/`373350`/`373330` (Biểu diễn Space), `373311..373314` (Tăng +50%/hit Space), `373403` (Hắc Cầu đang bị đẩy), `373404` (Làm chậm 50% 2s), `373421` (Choáng 1s).
+  - Skin (`skin_catalog.go:990-996`): `10800` (map skill `373* -> 615*`, buff `373* -> 615*`, scene `373201/373202 -> 615201/615202`, NPC `373201 -> 615201`).
+- **Chỉ số gốc (`tank_stats.go:96`)**: `HP: 2756`, `Armor: 168`, `Attack: 107`, `Pierce: 18`, `EnergyDef: 183`, `EnergyAtk: 293`, `EnergyPen: 34`, `FireRateMS: 1000`, `MoveSpeed: 160`, `MP: 100`, `Range: 480`.
 
-## 2. Đối chiếu cơ chế Python → Go
-| Cơ chế | Python (`SimayiActions`) | Go (`SimayiBehavior`) |
-|---|---|---|
-| Bị động Cầu (`373101`) | `+1` cầu mỗi `5000ms` (tối đa 3), kill hồi `3` cầu + reset CD Space | `OnTick` cộng `orbCount` mỗi `5000ms` + `SlotSwap` `2 → 373320/330/340`; `OnKill` set `orbCount=3` + reset CD Space |
-| E (`373201`) | 3 charge (`6s`), `300ms` nổ `108px` `1.83x` + Hắc Cầu `8s` nổ `1.83x` | `eCount` (max 3), `Delayed` `300ms` nổ `108px` `1.83x` + lưu `orb` & `Delayed` `8300ms` nổ `96px` `1.83x` |
-| Space (`373301..340`) | Phóng `orbCount` viên + Hắc Cầu (`1500px/s`, `(1 + 0.5*n)x`, hồi `0.5 * EnergyAtk`) | Phóng `orbCount` + số Hắc Cầu đang sống (`FireEvent{ThroughWalls: true}`), `OnBulletHit` tăng `hitStacks` & hồi máu |
-| R (`373401`) | 2 charge (`8s`), nón `384px/45°` `1.83x` + đẩy lùi + đẩy Hắc Cầu `480px` (`2.04x`) | `rCount` (max 2), `AreaHitEvent{Shape: "cone", Radius: 384, AngleDeg: 45, PushTargets: true}` + đẩy Hắc Cầu (`AreaHitEvent` `2.04x`) |
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
+
+| Chiêu / Cơ chế | Mô tả chiêu (`garage.json` & `SkillTemplate` FULL TEXT) | Python (`simayi_actions.py`) & XML | Go (`server_game/`) | Trạng thái |
+|---|---|---|---|---|
+| **Bị động (`373101`, `373111`)** | `garage.json[373101]`: *"Bị động của Tư Mã Ý"*; `garage.json[373401]`: *"Bị động: Cứ mỗi 3 giây Tư Mã Ý tự động nhận một Pháp Cầu Hỗn Độn bay quanh bản thân; mỗi lần hạ gục tank địch lập tức nhận 3 quả pháp cầu và làm mới ngay hồi chiêu kỹ năng Space."* | `on_spawn`: buff `373101`, `373111`, swap Space `373301`. `sima_passive`: Python `5000ms` (khác XML `BuffTemplate 373101` `iCoolTime=3000` & mô tả dài `3 giây` → ưu tiên XML/mô tả `3000ms`). `on_target_death`: chỉ tính tank (`!npc_template`), cấp `3` cầu + reset CD Space. | `OnSpawnResult` ([simayi.go:103-122](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go#L103-L122)), `OnTick` 3000ms + `PreserveCooldown: true` ([simayi.go:205-217](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go#L205-L217)), `OnKill` check `!ctx.NonTankTarget && !s.dead` ([simayi.go:223-232](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go#L223-L232)) | **100%** (Theo XML/mô tả `3000ms`) |
+| **Đánh thường (`373100`)** | `SkillTemplate[373100]`: `iRange=480`, `iFlyRange=480`, `iLifeTime=700`, `fEffect=373100` (`1.0x EnergyAtk`, `energy`, `basic`). | `shoot(373100, ..., power, school='energy', basic=True)`, tốc độ `480*1000/700 = 686 px/s`, `start != dest`. | `OnUseSkill(slot=0)`: `Speed: 686`, `School: "energy"`, `Basic: true`, `start != dest` ([simayi.go:349-364](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go#L349-L364)) | **100%** |
+| **E — Pháp Cầu Hỗn Độn (`373201`)** | `garage.json[373201]`: *"Sau một nhịp ngắn gây #EN_183%_ER# Sát Thương Năng Lượng lên khu vực mục tiêu và triệu hồi một Pháp Cầu Hỗn Độn ở giữa khu vực; pháp cầu tồn tại 8 giây, khi biến mất gây #EN_183%_ER# Sát Thương Năng Lượng lên kẻ địch xung quanh. Kỹ năng có thể tích lũy, tối đa 3 lần."* (`iCoolTime=6000`, `iStackCount=3`, `iStackCoolTime=2000`, `iRange=600`, `iSelectRange=108`). | 3 charge (`6000ms`), CD `2000ms`, `aimed(start, dest, 600)`, đặt `373201` (`950ms`) & `373202` (`300ms`). Sau `300ms`: `108px` (`ExactCenter`) `1.83x energy` + `SimaOrb` (`ObjectKind=5`, `8000ms`). Hết hạn tại vị trí sống (`posAt`): `373430` `96px` (`EffectTemplate 373430` `iRange1=96`) `1.83x energy`. | `eCount` max 3 (`6000ms` trong `OnTick`), `CooldownMS: 2000`, `HasCount: true`, `300ms` `Delayed` nổ `108px` `1.83x` + `spawnOrbLocked` (`ObjectKind: 5`, `OnSpawned`), `8000ms` đọc `o.posAt` nổ `96px` `1.83x` + xóa object ([simayi.go:234-295, 366-409](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go#L234-L295)) | **100%** |
+| **Space — Hỗn Độn Chi Phệ (`373301` / `373320..373340`)** | `garage.json[373301]`: *"Điều khiển mọi Pháp Cầu Hỗn Độn quanh bản thân và trên sân oanh kích đơn vị mục tiêu; quả đầu tiên gây #EN_100%_ER# Sát Thương Năng Lượng, mỗi quả tiếp theo gây Sát Thương Năng Lượng cao hơn quả trước #EN_50%_ER#. Pháp Cầu Hỗn Độn có thể bị các mục tiêu địch khác chặn lại; mỗi lần pháp cầu trúng sẽ hồi cho bản thân #EN_50%_ER# máu."* (`iCoolTime=20000`, `iRange=720`, `iFlyRange=1200`, `iLifeTime=1500`). | Guard mục tiêu sống địch `<=720px`. Phóng `0..3` cầu quanh thân (`500*i` ms từ vị trí sống caster tới vị trí sống địch) + mọi `SimaOrb` trên sân (`373310`, xóa orb). Tốc độ `1200*1000/1500 = 800 px/s`, `ThroughWalls`, có thể bị chặn bởi địch khác. Trúng (không bị khiên chặn): `(1 + 0.5*cnt)*EnergyAtk` (cửa sổ `1000ms`, max 10) + hồi `0.5*EnergyAtk` HP + buff `373311..373314`. Cấp `373105`/`373106` biểu diễn. | `OnUseSkill(slot=2)` guard target + live pos `RunEx` + `Speed: 800` + `SkipDirectDamage: true` + xóa `fieldOrbs` + `373105`/`373106`; `OnBulletHit` check `!ctx.ShieldBlocked`, scaling `1.0 + 0.5*cnt` (1000ms window) qua `AreaHitEvent` + `HealSelfFlat` (`0.5 * EnergyAttack`) ([simayi.go:411-536, 616-668](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go#L411-L536)) | **100%** |
+| **R — U Minh Trủng Hổ (`373401`)** | `garage.json[373401]`: *"Chủ động: Đẩy lùi mọi đơn vị địch và Pháp Cầu Hỗn Độn trong vùng phía trước, gây #EN_183%_ER# Sát Thương Năng Lượng lên đơn vị địch và làm chậm 50% trong 2 giây; đơn vị địch bị Pháp Cầu Hỗn Độn đánh trúng chịu #EN_204%_ER# Sát Thương Năng Lượng và bị choáng 1 giây. Khi trúng tank địch, tạo một Pháp Cầu Hỗn Độn mới tại vị trí của địch và giảm 10% hồi chiêu mọi kỹ năng. Kỹ năng có thể tích lũy, tối đa 2 lần."* (`iCoolTime=8000`, `iStackCount=2`, `iStackCoolTime=2000`, `iRange=384`, `iRange2=45`). | 2 charge (`8000ms`), CD `2000ms`. Nón `384px/45°` `1.83x energy` + `373404` (`-50%` `2s`) + đẩy lùi hướng tâm `168px` (`504px/s`). Đẩy `SimaOrb` trong nón `480px` (`960px/s`, `500ms`), quét `20ms` `sima_orb_push`: trúng tank địch gây `2.04x energy` + `373421` (choáng `1s`) + giảm `10%` CD còn lại E/Space/R + tạo `SimaOrb` mới tại vị trí địch. | `rCount` max 2, cone `384px/45°` `PushRadial: true, PushDist: 168, PushSpeed: 504` (`actor_behavior.go:131`, `battle_aoe.go:452`), `MoveEvent` đẩy orb `960px/s`, `buildOrbPushStepLocked` quét `20ms` bằng `SegmentCircleContact`: `2.04x` + `373421` + `CooldownPcts` `0.9` E/Space/R + `spawnOrbLocked` ([simayi.go:297-347, 538-613](file:///e:/Thien_Personal/bangbanggodot/server_game/game/simayi.go#L297-L347)) | **100%** |
+
+## 3. Kiểm kê Assets, Skin & Âm thanh
+- **Chassis / Skin**: `10000098` + skin `10800` (`615*` trong `skin_catalog.go:990-996`).
+- **Effects (`a/e/`)**: `bullet_sima*` (`373100`, `373310`, `373320..340`), `buff_simab1..3` (`373102..106`), `buff_simae` (`373201/202`), `buff_simak*` (`373301`, `373350`, `373303`, `373330`), `slow01`/`slow` (`373404`/`373421`).
+- **Âm thanh**: `bullet/simayi_k01.mp3` (gắn trên `373301`).
+
+## 4. Checklist 8 đầu mục & Parity Score
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`373100`): **100%**
+3. Nội tại & Spawn (`373101`, `373111`): **100%**
+4. Chiêu E (`373201`): **100%**
+5. Chiêu Space (`373301`..`373340`): **100%**
+6. Chiêu R (`373401`): **100%**
+7. Phi chức năng, `PushRadial`, `OnKill`, `PreserveCooldown`, Bot AI (`bot_tank_kits.go:1003`): **100%**
+8. Dual-layer Test (`simayi_test.go` + `simayi_dispatch_test.go`, `go test -count=1 ./...` PASS): **100%**
+
+**Tổng Parity Score: 100%**

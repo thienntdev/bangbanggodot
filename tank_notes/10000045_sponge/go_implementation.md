@@ -1,64 +1,59 @@
-# Bọt Biển (`10000045`) — Triển khai Go & Kiểm kê Assets
+# Báo cáo Parity Audit — Bọt Biển (`10000045`)
 
-## 1. So sánh Chỉ số cấu hình (XML/Python vs Go)
+## 1. Thông tin chung & Chỉ số cấu hình
 
-### Chỉ số Tank (`TankUpTemplate_table.xml` Lv.1 vs `tank_stats.go` / `tank_skills.go`)
+- **TankID:** `10000045` — **Bọt Biển** (`SpongeBehavior` / `SpongeActions`)
+- **Phân loại:** Chống Chịu Hỗn Loạn ST Nhóm (`cls: 2`, `type: 2`, `hard: 1`)
+- **Hệ sát thương:** Năng Lượng (`energy`)
+- **Danh sách SkillID & BuffID:**
+  - `319100` (Đánh thường — `336px`, `Speed=480`, `1.0x` energy)
+  - `319101` (Nội tại — Nhặt Xà Phòng)
+  - `319102` (Cục xà phòng — ném `1000ms` đáp đất, tồn tại `8000ms`, đồng minh/bản thân nhặt hồi `10% MaxHP`, địch nhặt trói `1s`)
+  - `319104` (Nhặt xà phòng — trói chân `1000ms`)
+  - `319201` (Chiêu E — Thổi Bong Bóng, tầm `360px`, bay `1000ms` nổ `96px` `1.7x` energy)
+  - `319211` (Lơ lửng bong bóng — choáng `1500ms`)
+  - `319301` (Chiêu Space — Phát Bằng Lái, nổ `288px` `3.8x` energy)
+  - `319311` (Hỗn loạn hướng di chuyển — `3000ms`)
 
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Kết quả |
-| :--- | :---: | :---: | :---: |
-| `HP` | `4250` | `4250` | Khớp |
-| `Armor` | `275` | `275` | Khớp |
-| `Attack` | `107` | `107` | Khớp |
-| `Pierce` | `28` | `28` | Khớp |
-| `EnergyDef` | `310` | `310` | Khớp |
-| `EnergyAtk` | `201` | `201` | Khớp |
-| `EnergyPen` | `34` | `34` | Khớp |
-| `FireRateMS` | `1000` | `1000` | Khớp |
-| `MoveSpeed` | `155` | `155` | Khớp |
-| `Range` | `336` | `336` | Khớp |
-| `MP` | `—` (không tốn MP) | `100` (`BypassMPCost: true`) | Khớp |
-| `Slots {E, Space, Passive, R}` | `{319201, 319301, 319101, 0}` | `{319201, 319301, 319101, 0}` | Khớp |
-
-### Cấu hình Skill & Buff (`SkillTemplate` / `BuffTemplate` vs `skill_effect_data.go` / `buff_data.go`)
-
-- `skill_effect_data.go`:
-  - `319100`: `MpCost=0`, `Range=336`, `LifeTime=700`, `1.0x energy`. Khớp.
-  - `319201`: `CoolTime=8000`, `Range=360`, `LifeTime=1000`, `Radius=96`, `1.7x energy`. Khớp.
-  - `319301`: `CoolTime=20000`, `Radius=288`, `3.8x energy`. Khớp.
-- `buff_data.go`: Đầy đủ `319101`, `319104`, `319211`, `319311`.
+| Chỉ số | XML / `garage.json` | Go (`tank_stats.go:43`) | Trạng thái |
+|---|---:|---:|---|
+| HP | 4250 | 4250 | Khớp |
+| EnergyAtk / EnergyPen | 201 / 34 | 201 / 34 | Khớp |
+| Armor / EnergyDef | 275 / 310 | 275 / 310 | Khớp |
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/sponge.go`)
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
 
-- **Struct `SpongeBehavior`:**
-  - `spawnBuffSent bool`, `castEpoch uint64`: gắn `319101` ở tick đầu tiên và hủy `DelayedAction` của E/xà phòng khi chết.
-- **Tích hợp `ActorBehavior`:**
-  - `OnSpawn`: reset state.
-  - `OnUseSkill`:
-    - `0` (`319100`): đạn `energy` `1.0x`, `Speed: 480`, `BypassMPCost: true`.
-    - `1` (`319201` E): bắn visual `319201` tới `dest` (cắt `360px`, `1000ms`), `DelayedAction` `1000ms` nổ `AreaHitEvent` `96px` (`1.7x energy`, `OnHitBuffs: 319211`), `OnAreaHit` nếu `hitCount > 0` gọi `triggerPassiveLocked` (hồi `10% MaxHP` + ném xà phòng `319102`).
-    - `2` (`319301` Space): nổ `AreaHitEvent` `288px` (`3.8x energy`, `OnHitBuffs: 319311`), `OnAreaHit` nếu `hitCount > 0` gọi `triggerPassiveLocked`.
-  - `triggerPassiveLocked`: hồi `HealSelfMaxPct: 0.1`, chọn điểm `ClearTankLanding` cách bản thân `120px`, gửi `FireEvent` `319102` và `DelayedAction` `1000ms` đặt `ObjectEvent` `319102` (`8000ms`, `DestroyOnExpire: true`) + `AreaHitEvent` `36px` (`OnHitBuffs: 319104`).
-  - `OnTick`: gắn `319101` ở tick đầu tiên.
-
-### Bảng đối chiếu Python vs Go
-
-| Cơ chế | Trạng thái | Ghi chú chi tiết |
-| :--- | :---: | :--- |
-| Chỉ số gốc, hệ `energy`, không có R, `MpCost=0` | **Khớp** | Đầy đủ chỉ số Lv.1, 3 slot `{319201, 319301, 319101, 0}`, `BypassMPCost: true` |
-| Đánh thường `319100` | **Khớp** | Đạn `energy` `1.0x`, `Speed: 480`, tầm `336px` |
-| Nội tại `319101` (hồi `10% MaxHP` + ném xà phòng `319102`) | **Xấp xỉ** | Khớp hồi `10% MaxHP` khi E/Space trúng địch và đặt Object `319102` `8000ms`; chưa có cơ chế pickup `circle_contact` liên tục mỗi `50ms` cho đồng minh/địch nên dùng 1 `AreaHitEvent` `36px` gắn `319104` khi rơi xuống |
-| Chiêu E `319201` (ném `1000ms`, nổ `96px` `1.7x` + `319211`) | **Khớp** | Đủ tầm `360px`, delay `1000ms`, nổ `96px` `1.7x energy` + `319211` `1500ms` + kích hoạt nội tại |
-| Chiêu Space `319301` (`288px` `3.8x` + hỗn loạn `319311`) | **Khớp** | Đủ `288px` `3.8x energy` + `319311` `3000ms` + kích hoạt nội tại |
+| Hạng mục / Nhánh | Mô tả chiêu FULL TEXT (`garage.json` & `SkillTemplate`) | Python (`sponge_actions.py`) & XML | Go (`server_game/game/sponge.go`) | Trạng thái |
+|---|---|---|---|---|
+| **Đánh thường (`319100`)** | XML `319100`: `iRange=336`, `iLifeTime=700` | `shoot(319100, power, school='energy', basic=True)` (`Speed=480`) | `sponge.go:130-143` (`336px`, `Speed: 480`, `1.0x`, `energy`, `Basic: true`) | **Khớp 100%** |
+| **Nội tại (`319101` & `319102`)** | **garage.json `319101`:** `["Nhặt Xà Phòng", ..., "Khi 【E Thổi Bong Bóng】 và 【Space - Phát Bằng Lái】 gây sát thương, bản thân hồi lượng máu bằng 10% máu tối đa và tạo ra một bánh xà phòng. Bản thân và đồng đội nhặt xà phòng được hồi lượng máu bằng 10% máu tối đa. Kẻ địch nhặt xà phòng sẽ trượt ngã, không thể di chuyển trong 1 giây.", 0]` | Khi E hoặc Space gây mất HP (`lost`): hồi `10% MaxHP`, ném `319102` (`1000ms`, `ThroughWalls`, `IgnoreActors`) tới điểm hợp lệ cách `72/120/168px` -> tạo `Object 319102` (`8000ms`). Mỗi `50ms` check trong `36px`: đồng minh/bản thân hồi `10% MaxHP`, địch dính `319104` (1s), xóa ngay `Object 319102`. | `sponge.go:57-121` (`pickSoapLanding`, `triggerPassive`, `ThroughWalls`, `IgnoreActors`, `OnEnd` spawn `319102`), `sponge.go:234-289` (`OnTick` mỗi `50ms` check `36px`, xóa `ObjectEvent{Remove: true}`, hồi `AllyHealMaxPct: 0.10` hoặc gắn `319104`). | **Khớp 100%** |
+| **Chiêu E (`319201`)** | **garage.json `319201`:** `["Thổi Bong Bóng", ..., "Thổi một quả bong bóng lớn về vị trí chỉ định; sau 1 giây bong bóng rơi xuống, gây 170% Sát Thương Năng Lượng lên kẻ địch trong phạm vi. Kẻ địch trúng phải bị nhốt trong bong bóng lơ lửng trên không, không thể di chuyển trong 1,5 giây.", 8000]` | Clamp `<=360px`, `_lob` `1000ms` (`IgnoreActors`, `ThroughWalls`, chỉ chặn bởi `projectile_blocked`) -> `OnEnd` nổ `96px` (`ExactCenter`) `1.7x` energy + `319211` (1.5s), kích `_passive` nếu `lost`. | `sponge.go:145-190` (`<=360px`, `IgnoreActors`, `ThroughWalls`, `SkipDirectDamage`, `OnEnd` `ExactCenter: true` `96px` `1.7x` + `319211`, `RequireHPLossForCallback: true`). | **Khớp 100%** |
+| **Chiêu Space (`319301`)** | **garage.json `319301`:** `["Phát Bằng Lái", ..., "Bé Xà Phòng phát bằng lái cho mọi kẻ địch trong phạm vi, khiến chúng chịu 380% Sát Thương Năng Lượng và rơi vào trạng thái hỗn loạn trong 3 giây.", 20000]` | `SkillEvent(319301, target=self)`, nổ `288px` (`ExactCenter`) `3.8x` energy + `319311` (3s), kích `_passive` nếu `lost`. | `sponge.go:192-222` (`ExactCenter: true`, `288px`, `3.8x`, `319311`, `RequireHPLossForCallback: true`). | **Khớp 100%** |
 
 ---
 
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
+## 3. Bảng kiểm kê Assets, Skin & Âm thanh
 
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
-| :--- | :--- | :--- | :---: | :--- |
-| Model / Skin | `c/5319.{json,webp}`, `c/6319.{json,webp}` | External `304`, `305` | Đã dùng | Khung & thân xe skin Bọt Biển |
-| Đạn & Blow FX | `bullet/chuipaopao@6`, `diufeizao@6`, `feizao@4`, `blow/paopaobaozha`, `feizaojianshe` | `319100`, `319102`, `319201` | Đã dùng | FX bong bóng & xà phòng |
-| Buff & Item FX | `e/buff/buff_paopao`, `e/item/fxstart_diufeizao` | `319104`, `319211`, `319102` | Đã dùng | FX trói xà phòng & bong bóng |
-| Icon & Kho | `i/{b,s,s4}/*chuipaopao*`, `l/it/ds_feizaobaobao.webp`, `l/t/feizao03..05.webp` | Skill/buff UI & kho | Đã dùng | Assets UI client |
+| Asset / ID | Thời điểm phát | Hiển thị trên ai | Trạng thái trong Go |
+|---|---|---|---|
+| `319100` | Đánh thường | Đạn bay | Đã map đầy đủ |
+| `319101` / `319102` / `319104` | Spawn / Xà phòng / Trói | Bản thân / SceneItem / Địch | Đã map đầy đủ |
+| `319201` / `319211` | Chiêu E | Đạn cầu / Địch choáng | Đã map đầy đủ |
+| `319301` / `319311` | Chiêu Space | Bản thân / Địch hỗn loạn | Đã map đầy đủ |
+
+---
+
+## 4. Checklist 8 đầu mục & Parity Score
+
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`319100`, `336px`, `Speed: 480`, `1.0x` energy): **100%**
+3. Nội tại (`319101`, `10% MaxHP` heal, xà phòng `319102` `50ms` pickup suốt 8s cho cả đồng minh & địch + xóa object): **100%**
+4. Chiêu E (`IgnoreActors`/`ThroughWalls` lob `1000ms` -> `OnEnd` `96px` `ExactCenter` `1.7x` + `319211` + `RequireHPLossForCallback`): **100%**
+5. Chiêu Space (`288px` `ExactCenter` `3.8x` + `319311` + `RequireHPLossForCallback`): **100%**
+6. Chiêu R: *Không có (đúng với `garage.json` `skills[3]=0`)*
+7. Phi chức năng & Bot AI: **100%**
+8. Dual-layer Test (`sponge_test.go` + `sponge_dispatch_test.go`): **100%**
+
+**Tổng Parity Score: 100%**

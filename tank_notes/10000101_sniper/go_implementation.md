@@ -1,16 +1,30 @@
-# Sniper (`10000101`) — Triển khai Go (`SniperBehavior`)
+# Sniper (`10000101`) — Báo cáo Parity Go vs Python/XML (`SniperBehavior`)
 
-## 1. Cấu trúc & Đăng ký
-- File triển khai: [sniper.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go)
-- Unit test: [sniper_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper_test.go)
-- Đăng ký `RegisterTankBehavior(10000101, ...)` trong `init()`.
+## 1. Thông tin chung & Chỉ số cấu hình
+- **TankID**: `10000101` (Sniper — *Sát Thủ Đánh Úp Thu Hoạch*, cls `1`, type `1`)
+- **Python**: `SniperActions` ([sniper_actions.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/sniper_actions.py))
+- **Go**: `SniperBehavior` ([sniper.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go))
+- **Tests**: [sniper_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper_test.go), [sniper_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/sniper_dispatch_test.go)
+- **Chỉ số gốc (`tank_stats.go:99`)**: `HP: 2389`, `Armor: 152`, `Attack: 300`, `Pierce: 60`, `EnergyDef: 123`, `EnergyAtk: 107`, `EnergyPen: 18`, `FireRateMS: 800`, `MoveSpeed: 185`, `MP: 100`, `Range: 480`.
 
-## 2. Đối chiếu cơ chế Python → Go
-| Cơ chế | Python (`SniperActions`) | Go (`SniperBehavior`) |
-|---|---|---|
-| Bị động Ngắm & Ngụy trang | `OnTick` đứng yên `1500ms` bật `376142`, tích `376141` x10; `2000ms` ngoài giao tranh bật `376111/112` | `OnTick` theo dõi vị trí `lastX/Y` & `combatEndMS`, cấp `376142`/`376141` và `SlotSwap(0→376151)` hoặc `376111/112` |
-| Dấu ấn `376410` | Kỹ năng trúng địch kích hoạt `1.0 * Attack` chuẩn nếu đã có `376410` | `markHitArea` đính kèm `OnHitBuffs: [376410]` + `rMarks` hoặc `MarkBuff: 376410` |
-| Đánh thường (`376100` / `376151`) | `376151` (`960px`, `2.0x`) giảm `15%` CD Space | `OnBulletHit(376151)` trả `376321` + `CooldownPcts(2, 0.85)` |
-| E (`376201`) | Xuyên tường `480px` (`1.75x`) + đẩy lùi `240px` + `376203` | `FireEvent{ThroughWalls: true}`, `OnBulletHit(376201)` đẩy `AreaHitEvent` `PushTargets: true` + `376203` |
-| Space (`376301` → `376310/320/330`) | 3 phát đặc biệt tuần tự (`2.5x`, `3.0x` AOE, `3.5x` tia `960x48`) | `specialIdx` `0..2`, `SlotSwap` `0 → 376310/320/330`, `Delayed` windup + `AreaHitEvent` tia `rect 960x48` ở phát 3 |
-| R (`376401`) | Đặt mìn `15s`, chạm nổ `120px` sau `1s` (`2.05x`) | `ObjectEvent{376401}` + `OnTick` kiểm tra hoặc `Delayed` kích nổ `120px` (`2.05x`) |
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
+
+| Chiêu / Cơ chế | Mô tả chiêu (`garage.json` FULL TEXT) | Python (`sniper_actions.py`) & XML | Go (`server_game/`) | Trạng thái |
+|---|---|---|---|---|
+| **Bị động Ngắm, Ngụy trang & Ấn (`376101..107`, `376111/112`, `376141/142`, `376410/412`)** | `garage.json[376401]`: *"Ngắm bắn tỉa: khi U Ảnh đứng yên sẽ dần vào dạng ngắm bắn; đứng yên quá 1,5 giây, đánh thường chuyển thành súng bắn tỉa, tầm bắn và sát thương tăng 100%, đồng thời cứ mỗi 0,5 giây tăng 10% xuyên giáp Vật Lý, cộng dồn tối đa 10 lớp; nếu đánh thường ở dạng ngắm bắn trúng mục tiêu còn lập tức giảm 15% hồi chiêu Space. Sau khi thoát giao tranh sẽ dần vào trạng thái ẩn thân; khi ẩn thân tốc độ di chuyển tăng 25%. Mọi kỹ năng của U Ảnh gắn lên mục tiêu Ấn Bắn Tỉa trong 3 giây; kỹ năng trúng mục tiêu mang Ấn Bắn Tỉa gây thêm #PH_100%_IC# Sát Thương Chuẩn."* | `on_spawn`: `376101..107`, `376111/112`, swap `0 -> 376100`. `OnTick`: đứng yên `1500ms` bật `376142`, mỗi `500ms` tích `376141` x10; `2000ms` ngoài giao tranh bật `376111/112`. `_mark_hit`: kích nổ `376410` gây `1.0 * Attack` true + `376412`. | `OnSpawnResult` ([sniper.go:108-127](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go#L108-L127)), `OnTick` + `PreserveCooldown: true` ([sniper.go:135-204](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go#L135-L204)), `markTargetLocked` `1.0 * Attack` true + `376412` ([sniper.go:303-351](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go#L303-L351)) | **100%** |
+| **Đánh thường (`376100` / `376151`)** | `SkillTemplate[376100]`: `480px/600ms = 800 px/s`; `SkillTemplate[376151]`: `960px/600ms = 1600 px/s`, `2.0x`. | `376100` (`800px/s`, `1.0x`), `376151` (`1600px/s`, `2.0x`, trúng gắn `376321` + giảm `15%` CD Space). | `OnUseSkill(slot=0)` `800`/`1600 px/s` + `OnBulletHit(376151)` gắn `376321` & `-15%` CD Space ([sniper.go:476-513, 601-614](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go#L476-L513)) | **100%** |
+| **E — U Ám Đả Kích (`376201`)** | `garage.json[376201]`: *"Bắn một viên đạn mạnh về phía trước, gây #PH_175%_IC# Sát Thương Vật Lý lên đơn vị trúng phải và đẩy lùi mục tiêu; nếu va vào vật cản trong lúc bị đẩy lùi sẽ bị choáng 1 giây. Nếu gây sát thương, bản thân còn được tăng 100% tốc độ di chuyển trong 2 giây (không nhận được ở dạng bắn tỉa)."* (`480px/400ms = 1200 px/s`). | `1200px/s`, `ThroughWalls: true`, `1.75x`, trúng đẩy lùi `240px` (`720px/s`) theo hướng đạn + `376210` (choáng `1s` khi đụng tường), chỉ cấp `376203` **khi trúng** và không đang ngắm/Space, kích `_mark_hit`. | `Speed: 1200`, `OnBulletHit(376201)` check `!ShieldBlocked`, `PushDist: 240`, `WallSlamBuff: 376210`, cấp `376203` khi trúng (!aimed/special) + `markTargetLocked` ([sniper.go:515-536, 616-648](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go#L616-L648)) | **100%** |
+| **Space — Ám Ảnh Bắn Tỉa (`376301` → `376310/320/330`)** | `garage.json[376301]`: *"Phát 1: #PH_250%_IC#... Phát 2: Nổ tung khi trúng kẻ địch đầu tiên, gây #PH_300%_IC#... Phát 3: Gây #PH_350%_IC# lên kẻ địch trên đường thẳng. ... khoảng cách tấn công cố định 1,25 giây... Kỹ năng không gây sát thương lên công trình và chỉ bắt đầu hồi chiêu sau khi thi triển xong."* | 3 phát (`960px`, `2400px/s`, `1250ms/phát`), không trúng công trình; phát 1 `2.5x`, phát 2 `SkipDirectDamage` + nổ `120px` tại `HitX/Y` `3.0x`, phát 3 `rect` `960x48` chặn nước động `3.5x`; tất cả kích `_mark_hit` + `376421`. | `nextSpecialShotMS` `1250ms`, `Speed: 2400`, `SkipStructures: true`, `376320` `SkipDirectDamage` nổ tại `HitX/Y`, `376330` `BlockedByDynamicWater: true`, `makeMarkCallback` ([sniper.go:359-475, 650-687](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go#L359-L475)) | **100%** |
+| **R — Lôi Ẩn Nặc (`376401`)** | `garage.json[376401]`: *"Đặt một quả mìn, mìn tồn tại tối đa 15 giây; nếu mục tiêu địch đi vào vùng chỉ định sẽ kích hoạt mìn, khiến mục tiêu bị làm chậm 75% trong 2 giây (giảm dần); sau một khoảng trễ ngắn mìn phát nổ, gây #PH_205%_IC# Sát Thương Vật Lý lên mục tiêu địch trong phạm vi. Không gây sát thương lên công trình."* | `100ms` gồng đặt mìn `376401` (`15s`), quét `20ms` địch vào `96px` → đặt `376402` + chậm `376404` (`120px`), `1000ms` sau nổ `120px` `2.05x` + `_mark_hit`, không trúng công trình. | `OnUseSkill(slot=10)` đặt `snTrap` sau `100ms` + `OnTick` quét `96px` → `376402`/`376404` + `Delayed` `1000ms` (`RunEvenDead: true`, `SkipStructures: true`, `2.05x` + `makeMarkCallback`) ([sniper.go:206-277, 554-594](file:///e:/Thien_Personal/bangbanggodot/server_game/game/sniper.go#L206-L277)) | **100%** |
+
+## 3. Checklist 8 đầu mục & Parity Score
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`376100`/`376151`, `800`/`1600 px/s`): **100%**
+3. Nội tại Ngắm/Ngụy trang/Ấn `376410` (`1.0x` true): **100%**
+4. Chiêu E (`376201`, `1200px/s`, `376203` khi trúng, `PushDist=240` + `376210`): **100%**
+5. Chiêu Space (`376301`, `2400px/s`, `1250ms`, `SkipStructures`, `BlockedByDynamicWater`): **100%**
+6. Chiêu R (`376401`, mìn `15s` kích hoạt theo vùng `96px` → nổ `1000ms`): **100%**
+7. Phi chức năng, `IsMoveLocked`, `OnTakeDamage` CC/chết, Bot AI: **100%**
+8. Dual-layer Test (`sniper_test.go` + `sniper_dispatch_test.go`, `go test -count=1 ./...` PASS): **100%**
+
+**Tổng Parity Score: 100%**

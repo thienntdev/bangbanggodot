@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -70,6 +71,17 @@ func (g *GhostBehavior) OnSpawn(ctx *ActorContext) {
 	g.channelTicks = 0
 }
 
+func (g *GhostBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	g.mu.Lock()
+	g.spawnBuffSent = true
+	g.mu.Unlock()
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID: ctx.ActorID, TemplateID: ghostPassiveBuff, InstID: ghostPassiveBuff, Stacks: 1,
+		}},
+	}
+}
+
 func (g *GhostBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -84,6 +96,9 @@ func (g *GhostBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo: 0, SkillID: ghostBasicNormal, CooldownMS: ctx.FireIntervalMS, ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   ghostBasicNormal,
 				StartX:     ctx.PosX,
@@ -121,6 +136,21 @@ func (g *GhostBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 }
 
 func (g *GhostBehavior) useSkillSpace(ctx *ActorContext, targetID uint32, destX, destY int16, now int64) ActionResult {
+	if targetID == 0 {
+		return ActionResult{}
+	}
+	if len(ctx.Actors) > 0 {
+		valid := false
+		for _, a := range ctx.Actors {
+			if a.ID == targetID && a.Alive && a.Camp != ctx.Camp && !a.Untargetable && math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) <= 264 {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return ActionResult{}
+		}
+	}
 	g.channelActive = true
 	g.channelTarget = targetID
 	g.channelEndMS = now + 2500
@@ -171,22 +201,23 @@ func (g *GhostBehavior) useSkillR(ctx *ActorContext) ActionResult {
 			DestY:    ctx.PosY,
 		}},
 		AreaHits: []AreaHitEvent{{
-			Shape:      "circle",
-			Template:   ghostSkillR,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      ctx.PosX,
-			DestY:      ctx.PosY,
-			Radius:     192,
-			School:     "energy",
-			DamageMult: 2.21,
-			OnHitBuffs: []uint32{ghostBuffRSlow},
+			Shape:               "circle",
+			Template:            ghostSkillR,
+			StartX:              ctx.PosX,
+			StartY:              ctx.PosY,
+			DestX:               ctx.PosX,
+			DestY:               ctx.PosY,
+			Radius:              192,
+			School:              "energy",
+			DamageMult:          2.21,
+			ExtraTrueMissingPct: 0.15,
+			OnHitBuffs:          []uint32{ghostBuffRSlow},
 			OnAreaHit: func(hitCount int) ActionResult {
 				if hitCount <= 0 {
 					return ActionResult{}
 				}
 				return ActionResult{
-					CooldownPcts: []CooldownPctEvent{{SlotNo: 10, SkillID: ghostSkillR, Factor: 0.67}},
+					CooldownPcts: []CooldownPctEvent{{SlotNo: 10, SkillID: ghostSkillR, ReduceMS: 2000}},
 				}
 			},
 		}},
@@ -199,6 +230,22 @@ func (g *GhostBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 			Buffs: []BuffEvent{{
 				TargetID: targetID, TemplateID: ghostBuffESil, InstID: ghostBuffESil, Stacks: 1, DurationMS: 500,
 			}},
+			AreaHits: []AreaHitEvent{{
+				Shape:        "circle",
+				Template:     ghostSkillE,
+				TargetID:     targetID,
+				StartX:       ctx.PosX,
+				StartY:       ctx.PosY,
+				DestX:        ctx.PosX,
+				DestY:        ctx.PosY,
+				Radius:       5000,
+				NoDamage:     true,
+				PushTargets:  true,
+				PushDestX:    ctx.PosX,
+				PushDestY:    ctx.PosY,
+				PushStopDist: 72,
+				PushMoveType: 5,
+			}},
 		}
 	}
 	return ActionResult{}
@@ -209,7 +256,52 @@ func (g *GhostBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damag
 	defer g.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if !g.soulActive && now >= g.passiveReadyMS && damage >= 900 {
+	if ctx.Killed && g.soulActive {
+		g.soulActive = false
+		g.emberStage = 0
+		px, py := ctx.PosX, ctx.PosY
+		return ActionResult{
+			Buffs: g.clearSoulBuffsLocked(ctx.ActorID),
+			Objects: []ObjectEvent{{
+				Template:        ghostDeathFlame,
+				PosX:            px,
+				PosY:            py,
+				Camp:            ctx.Camp,
+				OwnerID:         ctx.ActorID,
+				LifeMS:          410,
+				DestroyOnExpire: true,
+			}},
+			Delayed: []DelayedAction{{
+				DelayMS:     410,
+				RunEvenDead: true,
+				Run: func() ActionResult {
+					return ActionResult{
+						AreaHits: []AreaHitEvent{{
+							Shape:               "circle",
+							Template:            ghostDeathFlame,
+							StartX:              px,
+							StartY:              py,
+							DestX:               px,
+							DestY:               py,
+							Radius:              192,
+							School:              "energy",
+							DamageMult:          2.21,
+							ExtraTrueMissingPct: 0.15,
+							MarkBuff:            ghostBuffSoulMark,
+							MarkBonusPerStack:   0.1,
+							OnHitBuffs:          []uint32{ghostBuffRSlow},
+						}},
+					}
+				},
+			}},
+		}
+	}
+	if ctx.Killed {
+		g.channelActive = false
+		return ActionResult{}
+	}
+
+	if !g.soulActive && now >= g.passiveReadyMS && ctx.Rescued {
 		g.passiveReadyMS = now + 10000
 		g.soulActive = true
 		g.soulNextTickMS = now + 300
@@ -273,26 +365,43 @@ func (g *GhostBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 	}
 
-	// 1. Space Đoạn Tội Chi Đồng (312301): 5 ticks of 1.5x energy every 500ms
+	// 1. Space Đoạn Tội Chi Đồng (312301): 5 ticks of 1.5x energy every 500ms on single target within 264px
 	if g.channelActive && nowMs >= g.channelNextMS {
-		g.channelTicks++
-		g.channelNextMS += 500
-		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:      "circle",
-			Template:   ghostSkillSpace,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      ctx.PosX,
-			DestY:      ctx.PosY,
-			Radius:     264,
-			School:     "energy",
-			DamageMult: 1.5,
-			OnHitBuffs: []uint32{ghostBuffSpRoot, ghostBuffSpSil},
-		})
-		if g.channelTicks >= 5 || nowMs >= g.channelEndMS {
+		targetValid := true
+		if len(ctx.Actors) > 0 {
+			targetValid = false
+			for _, a := range ctx.Actors {
+				if a.ID == g.channelTarget && a.Alive && math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) <= 264 {
+					targetValid = true
+					break
+				}
+			}
+		}
+		if !targetValid {
 			g.channelActive = false
 			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: ghostSkillSpace})
 			res.Buffs = append(res.Buffs, g.clearChannelBuffsLocked(ctx.ActorID)...)
+		} else {
+			g.channelTicks++
+			g.channelNextMS += 500
+			res.AreaHits = append(res.AreaHits, AreaHitEvent{
+				Shape:      "circle",
+				Template:   ghostSkillSpace,
+				TargetID:   g.channelTarget,
+				StartX:     ctx.PosX,
+				StartY:     ctx.PosY,
+				DestX:      ctx.PosX,
+				DestY:      ctx.PosY,
+				Radius:     264,
+				School:     "energy",
+				DamageMult: 1.5,
+				OnHitBuffs: []uint32{ghostBuffSpRoot, ghostBuffSpSil},
+			})
+			if g.channelTicks >= 5 || nowMs >= g.channelEndMS {
+				g.channelActive = false
+				res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: ghostSkillSpace})
+				res.Buffs = append(res.Buffs, g.clearChannelBuffsLocked(ctx.ActorID)...)
+			}
 		}
 	}
 

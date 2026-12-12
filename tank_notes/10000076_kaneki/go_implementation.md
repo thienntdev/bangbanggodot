@@ -1,63 +1,38 @@
 # Triển khai Go & Kiểm kê Assets: Kaneki - Ghoul (`10000076`)
 
-## 1. Đối chiếu Chỉ số & Cấu hình (XML/Python vs Go)
-
-### 1.1. Chỉ số cơ bản (`TankUpTemplate_table.xml` Lv1 vs `tank_stats.go` / `tank_skills.go`)
-
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Trạng thái |
-|---|---|---|---|
-| HP | `4200` | `4200` | ✅ Khớp |
-| Giáp VL (`Armor`) | `266` | `266` | ✅ Khớp |
-| Công VL (`Attack`) | `207` | `207` | ✅ Khớp |
-| Xuyên VL (`Pierce`) | `26` | `26` | ✅ Khớp |
-| Giáp NL (`EnergyDef`) | `344` | `344` | ✅ Khớp |
-| Công NL (`EnergyAtk`) | `107` | `107` | ✅ Khớp |
-| Xuyên NL (`EnergyPen`) | `18` | `18` | ✅ Khớp |
-| Tốc bắn (`FireRateMS`) | `900` | `900` | ✅ Khớp |
-| Tốc chạy (`MoveSpeed`) | `155` | `155` | ✅ Khớp |
-| Tầm bắn (`Range`) | `336` | `336` | ✅ Khớp |
-| MP | `100` | `100` | ✅ Khớp |
-| Slots `{E, Space, Passive, R}` | `{350201, 350301, 350101, 350401}` | `{350201, 350301, 350101, 350401}` | ✅ Khớp |
-
-### 1.2. Dữ liệu Skill & Buff (`skill_effect_data.go` & `buff_data.go`)
-- Đầy đủ Skill ID (`350100..350401`) và Buff ID (`350101..350405`).
+## 1. Thông tin chung & Chỉ số cấu hình
+- **TankID:** `10000076` (Kaneki - Ghoul)
+- **File Go:** [kaneki.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/kaneki.go), [kaneki_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/kaneki_test.go), [kaneki_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/kaneki_dispatch_test.go)
+- **Python tham chiếu:** [kaneki_actions.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/kaneki_actions.py)
+- **ID chính:** `350100` (Đánh thường Hách Tử), `350101` (Nội tại Khát Khao Máu Tươi), `350111` (+10% hồi máu/lớp, tối đa 5 lớp), `350112` (+10% tốc chạy/lớp, tối đa 5 lớp), `350201`/`350211` (E Săn Mồi Đói Khát), `350215` (Làm chậm 30%+15%/lớp, tối đa 3 lớp 2.5s), `350301..350303` (Space Kagune Tiến Hóa: hồi máu, giới hạn 5% MaxHP/hit, bá thể), `350401` (R Bữa Tiệc Tàn Sát), `350405` (Làm chậm 30% 2s).
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/kaneki.go`)
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
 
-- **Struct `KanekiBehavior`** đăng ký cho `TankID = 10000076`:
-  - `epoch uint64`, `spawnBuffSent bool`, `rCharges int` (`0..2`), `rNextChargeMS int64`, `passiveReadyAtMS int64`, `spaceEndMS int64`.
-
-### Bảng đối chiếu Parity Python vs Go
-
-| Cơ chế | Python (`kaneki_actions.py`) | Go (`kaneki.go`) | Đánh giá |
-|---|---|---|---|
-| Đánh thường (`350100`) | `1.0 * Attack`, physical, `336px`, `560px/s` | `FireEvent` `1.0 * Attack`, physical, `Speed 560` | ✅ Khớp |
-| Nội tại (`350101`) | Cộng dồn `350111` + `350112` (5 tầng, `5s`, ICD `100ms`) khi E/R gây mất máu | `applyProcLocked` gắn `350111` + `350112` (ICD `100ms`) khi E/R trúng địch | ✅ Khớp |
-| Chiêu E (`350201`/`350211`) | Tiêu hao `15% HP hiện tại`, bắn đạn xuyên tường `1.47 * Attack + 10% HP đã mất`, trúng -> hồi `10% MaxHP`, đặt CD `1500ms`, gắn `350215` | `FireEvent 350211` `ThroughWalls: true` `1.47 * Attack`, `OnBulletHit` -> `HealSelfMaxPct: 0.10`, `Cooldowns` `1500ms`, gắn `350215` + `_proc` | ⚠️ Xấp xỉ (không trừ trực tiếp 15% HP hiện tại và cộng 10% HP đã mất của Kaneki do `ActorContext` chưa đọc trực tiếp `state.HP`) |
-| Chiêu Space (`350301`) | Dùng được khi bị choáng (`iUseInStun=1`), gắn `350301` (`5%` missing HP x 10 đợt), `350302` (cap 5% MaxHP/đòn), `350303` (Unstoppable `5s`) | Gắn `350301`, `350302`, `350303` (`5s`) + `10` đợt `DelayedAction` `HealSelfMissingPct: 0.05` mỗi `500ms` | ⚠️ Xấp xỉ (`CanCastSlot` vẫn chặn khi bị Stun nếu chưa có ngoại lệ `iUseInStun`, và `EffectType 48` cap 5% MaxHP chưa gắn vào `applyDefenseModifiers`) |
-| Chiêu R (`350401`) | 2 tích trữ (`10s`), tốn `20% HP hiện tại`, nón `408px / 60°`, `1.64 * Attack + 10% HP đã mất`, trúng -> hồi `10% MaxHP` + `350405` + `_proc` | `rCharges` (2), `AreaHitEvent` `"cone"` `408px / 60°`, `1.64 * Attack`, `OnHitBuffs: [350405]`, `OnAreaHit` (`hitCount > 0`) -> hồi `10% MaxHP` + `_proc` | ⚠️ Xấp xỉ (không trừ trực tiếp 20% HP hiện tại và cộng 10% HP đã mất của Kaneki) |
-
----
-
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
-
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
+| Chiêu / Cơ chế | Mô tả (`garage.json` & `SkillTemplate` FULL TEXT) | Python (`kaneki_actions.py`) & XML | Go (`kaneki.go` & engine) | Trạng thái |
 |---|---|---|---|---|
-| Model | `c/6351.json`, `c/6351-0.webp` | Model Kaneki | Đã dùng | Khung model tank |
-| Đạn (`e/bullet/`) | `bullet_jinmuyan01@4`, `02@4` (+ `_pf01`, `_pf02`) | `350100`, `350211` | Đã dùng | Đầy đủ bản gốc & skin |
-| Buff (`e/buff/`) | `buff_jinmuyan01` (+ `_pf01`, `_pf02`) | `350302` (Tiến hóa Kagune) | Đã dùng | Hiệu ứng khiên/tiến hóa |
-| Thi triển (`e/use/`) | `skill_jinmuyan01` (+ `_pf01`, `_pf02`) | E / Space / R | Đã dùng | Hiệu ứng cast |
-| Icon (`i/s/`, `i/s4/`, `i/b/`) | `kaneki_default_01..03_v2`, `kaneki_ss_*`, `kaneki_sss_*` | UI Skill & Buff | Đã dùng | Hiển thị giao diện |
-| Lobby & Item (`l/t/`, `l/it/`, `e/face/`) | `jinmuyan03..05`, `jinmuyan_pf01/02`, `ds_jinmu`, `jinmuegg`, `upitem_jinmu_S` | Shop / Nâng cấp / Avatar | Đã dùng | Tài nguyên sảnh |
-| Âm thanh (`s/f/`) | *(không có file `.mp3` riêng cho `kaneki` / `jinmu`)* | — | Chưa có asset | Dùng âm thanh chung |
+| **Spawn & Nội tại (`350101`, `350111`, `350112`)** | `garage 350101`: `Khi kỹ năng của Kaneki gây sát thương sẽ khơi dậy khát khao chân lý, giúp hiệu quả hồi máu nhận được tăng 10%, tốc độ di chuyển tăng 5%, kéo dài 5 giây; hiệu ứng này cộng dồn được, tối đa 5 lớp.` (`BuffTemplate 350112`: `0.1`, `iStackAdd: 0.1`, `iStackCount: 5`) | `on_spawn`: `350101`; `_proc`: ICD `100ms`, cộng dồn `350111` & `350112` (`5s`, max 5 lớp). | `OnSpawnResult` (`kaneki.go:63-86`) + `applyProcLocked` (`88-97`) dùng `Stacks: 0` để cộng dồn `350111` (`AttrHealMod`) & `350112` (`AttrMoveSpeed`). | ✅ Khớp |
+| **Đánh thường (`350100`)** | `SkillTemplate 350100`: `普通炮弹，造成物理伤害` (`336px`, `600ms`) | `cast(0)`: `1.0x` physical `Speed 560`, `336px` fixed, `self._cooldown(0)`. | `OnUseSkill(0)` (`kaneki.go:130-156`) `Slot 0` `ExactCooldown: true`, `Aimed(..., 336, true)`. | ✅ Khớp |
+| **Chiêu E (`350201` -> `350211`)** | `garage 350201`: `Tự mất 15% máu hiện tại, truy kích kẻ địch theo hướng chỉ định, gây 147% Sát Thương Vật Lý lên kẻ địch đầu tiên trúng phải, kèm sát thương thêm bằng 10% máu hiện đã mất. Đồng thời làm chậm kẻ địch 30% trong 2,5 giây; làm chậm cộng dồn được, mỗi lần cộng dồn thêm 15%, tối đa 60%. Sau khi trúng kẻ địch, lập tức hồi lượng máu bằng 10% máu tối đa của bản thân và hồi chiêu 【E Săn Mồi Đói Khát】 giảm còn 1,5 giây.` | `-15%` HP hiện tại (tối thiểu `1`), đạn `ThroughWalls` `480px` (`HitRadius 72`), sát thương `1.47*Attack + 10%*(MaxHP - postCostHP)`; trúng: hồi `10% MaxHP`, đặt CD E `1500ms`, gắn `350215` (max 3 lớp) & nội tại. | `OnUseSkill(1)` (`kaneki.go:158-203`) trừ `15%` HP qua `TargetSetHPs`, `RawOverride: physAtk*1.47 + 0.10*missingHP`, `HitRadius: 72`; `OnBulletHit` (`302-324`) dùng `Stacks: 0` cho `350215`, kiểm tra `!ctx.AttackerDead`. | ✅ Khớp |
+| **Chiêu Space (`350301..350303`)** | `garage 350301`: `Trong 5 giây sau khi thi triển, mỗi giây hồi 10% máu đã mất. Trong thời gian này Kaneki ở trạng thái bá thể; nếu một lần chịu sát thương lớn hơn 5% máu tối đa của bản thân thì chỉ mất lượng máu bằng 5% máu tối đa.` | `iUseInStun=1` (dùng được khi choáng), gắn `350301..350303` (`5s`), `10` nhịp mỗi `500ms` hồi `5%` máu đã mất, `limit_hit` chặn mỗi hit `<= 5% MaxHP`. | `handler_battle.go:101` bật `CanCastSlotUseInStun`; `OnUseSkill(2)` (`kaneki.go:205-242`) + `capDamagePerHitLocked` (`buff_system.go`, `battle_tick.go`, `battle_aoe.go`) chặn `EffectType == 48` (`5% MaxHP/hit`). | ✅ Khớp |
+| **Chiêu R (`350401`)** | `garage 350401`: `Tự mất 20% máu hiện tại, gây 164% Sát Thương Vật Lý lên mọi kẻ địch trong vùng hình quạt chỉ định, kèm sát thương thêm bằng 10% máu hiện đã mất, đồng thời làm chậm kẻ địch 30% trong 2 giây. Mỗi 1 kẻ địch trúng phải hồi lượng máu bằng 10% máu tối đa của bản thân. Kỹ năng có thể tích lũy 2 lần, mỗi lần dùng cách nhau 5 giây.` | `2` tích trữ (`10s` hồi, `5s` CD), `-20%` HP hiện tại (min `1`), nón `408px/60°` gây `1.64*Attack + 10%*missingHP`, hồi `10% MaxHP`/địch trúng + `350405` + nội tại. | `OnUseSkill(10)` (`kaneki.go:244-298`) giữ charge qua hồi sinh + `HasCount/Count/NextChargeMS`, trừ `20%` HP, nón `ExactCenter: true` `RawOverride`, `OnAreaHit` hồi `0.10*hitCount` + nội tại. | ✅ Khớp |
 
 ---
 
-## 4. Unit Test (`server_game/game/kaneki_test.go`)
+## 3. Kiểm kê Assets, Skin & Âm thanh
+- Đầy đủ asset Đạn (`bullet_jinmuyan01/02`), Buff (`buff_jinmuyan01/02`, `buff_huamulan_b`), Thi triển (`skill_jinmuyan01..03`) và skin `465*`/`466*` trong `skin_catalog.go`.
 
-- Kiểm tra đăng ký `NewTankBehavior(10000076)` và cấp `350101`.
-- Kiểm tra E (`350201`/`350211`) xuyên tường `1.47x`, `OnBulletHit` hồi `10% MaxHP`, đặt CD `1500ms`, gắn `350215` và `_proc` (`350111`, `350112`).
-- Kiểm tra Space (`350301`) gắn `350301..350303` + `10` đợt hồi `5%` missing HP mỗi `500ms`.
-- Kiểm tra R (`350401`) 2 tích trữ, chém nón `408px / 60°` `1.64x`, hồi `10% MaxHP` + `_proc` khi trúng địch (`hitCount > 0`).
+---
+
+## 4. Checklist 8 đầu mục & Parity Score
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`350100`): **100%**
+3. Nội tại / Spawn (`350101`, `350111`, `350112`): **100%**
+4. Chiêu E (`350201` -> `350211`): **100%**
+5. Chiêu Space (`350301..350303` + `EffectType 48` + `iUseInStun=1`): **100%**
+6. Chiêu R (`350401`): **100%**
+7. Vòng đời & Hồi sinh (giữ charge R, epoch khi chết): **100%**
+8. Dual-layer Test (`kaneki_test.go` + `kaneki_dispatch_test.go`): **100%**
+
+**Tổng Parity Score: 100%**

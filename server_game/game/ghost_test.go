@@ -38,30 +38,36 @@ func TestGhostBasicESpaceRAndSoulForm(t *testing.T) {
 	beh := NewTankBehavior(10000038).(*GhostBehavior)
 	beh.OnSpawn(ctx)
 
-	// 0. Basic attack 312100: energy 1.0x
+	// 0. OnSpawnResult + Basic attack 312100: energy 1.0x + Slot 0 ExactCooldown
+	spRes := beh.OnSpawnResult(ctx)
+	if len(spRes.Buffs) != 1 || spRes.Buffs[0].TemplateID != ghostPassiveBuff {
+		t.Fatalf("expected passive buff 312101 on spawn, got %+v", spRes.Buffs)
+	}
+	ctx.FireIntervalMS = 670
 	b := beh.OnUseSkill(ctx, 0, 0, 800, 500)
-	if !b.BypassMPCost || len(b.Fires) != 1 || b.Fires[0].School != "energy" || b.Fires[0].DamageMult != 1.0 {
+	if !b.BypassMPCost || len(b.Fires) != 1 || b.Fires[0].School != "energy" || b.Fires[0].DamageMult != 1.0 ||
+		len(b.Cooldowns) != 1 || b.Cooldowns[0].SlotNo != 0 || b.Cooldowns[0].CooldownMS != 670 || !b.Cooldowns[0].ExactCooldown {
 		t.Fatalf("unexpected basic attack: %+v", b)
 	}
 
-	// 1. E (312201): 2.35x energy + silence 312212 on hit
+	// 1. E (312201): 2.35x energy + silence 312212 + pull to 72px on hit
 	eRes := beh.OnUseSkill(ctx, 1, 0, 900, 500)
 	if !eRes.BypassMPCost || len(eRes.Fires) != 1 || eRes.Fires[0].DamageMult != 2.35 || eRes.Fires[0].School != "energy" {
 		t.Fatalf("unexpected E hook: %+v", eRes)
 	}
 	eHit := beh.OnBulletHit(ctx, ghostSkillE, 2002)
-	if len(eHit.Buffs) != 1 || eHit.Buffs[0].TemplateID != ghostBuffESil {
-		t.Fatalf("expected silence buff 312212 on E hit, got %+v", eHit)
+	if len(eHit.Buffs) != 1 || eHit.Buffs[0].TemplateID != ghostBuffESil || len(eHit.AreaHits) != 1 || !eHit.AreaHits[0].PushTargets || eHit.AreaHits[0].PushStopDist != 72 {
+		t.Fatalf("expected silence 312212 + pull AreaHit on E hit, got %+v", eHit)
 	}
 
-	// 2. R (312401): 192px 2.21x energy + slow 312403 + CD reduction on hit
+	// 2. R (312401): 192px 2.21x energy + 15% missing HP true + slow 312403 + 2000ms flat CD reduction
 	rRes := beh.OnUseSkill(ctx, 10, 0, 500, 500)
-	if !rRes.BypassMPCost || len(rRes.AreaHits) != 1 || rRes.AreaHits[0].Radius != 192 || rRes.AreaHits[0].DamageMult != 2.21 {
+	if !rRes.BypassMPCost || len(rRes.AreaHits) != 1 || rRes.AreaHits[0].Radius != 192 || rRes.AreaHits[0].DamageMult != 2.21 || rRes.AreaHits[0].ExtraTrueMissingPct != 0.15 {
 		t.Fatalf("unexpected R flame: %+v", rRes)
 	}
 	rHit := rRes.AreaHits[0].OnAreaHit(1)
-	if len(rHit.CooldownPcts) != 1 || rHit.CooldownPcts[0].SkillID != ghostSkillR {
-		t.Fatalf("expected R CD reduction when hitting target, got %+v", rHit)
+	if len(rHit.CooldownPcts) != 1 || rHit.CooldownPcts[0].SkillID != ghostSkillR || rHit.CooldownPcts[0].ReduceMS != 2000 {
+		t.Fatalf("expected R 2000ms flat CD reduction when hitting target, got %+v", rHit)
 	}
 
 	// 3. Space (312301): 2500ms channel, MoveType=5, 5 ticks of 1.5x energy, SkillStop on end
@@ -82,8 +88,10 @@ func TestGhostBasicESpaceRAndSoulForm(t *testing.T) {
 		}
 	}
 
-	// 4. Passive Soul Form: heavy damage triggers CleanseCC + 100% heal + 50% shield + FORM_BUFFS; 10 hellfire hits revive
-	dmgRes := beh.OnTakeDamage(ctx, 2002, 1000, true)
+	// 4. Passive Soul Form: lethal rescue (Rescued=true) triggers CleanseCC + 100% heal + 50% shield + FORM_BUFFS; 10 hellfire hits revive
+	rescueCtx := *ctx
+	rescueCtx.Rescued = true
+	dmgRes := beh.OnTakeDamage(&rescueCtx, 2002, 1000, true)
 	if !dmgRes.CleanseCC || dmgRes.HealSelfMaxPct != 1.0 || len(dmgRes.Shields) != 1 || len(dmgRes.Buffs) != len(ghostFormBuffs) {
 		t.Fatalf("unexpected Soul Form activation: %+v", dmgRes)
 	}

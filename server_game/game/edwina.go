@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -10,10 +11,11 @@ const (
 	edBuffIdleHP   = uint32(341111) // Hồi 3% HP ngoài giao tranh
 	edBuffIdleMP   = uint32(341112) // Hồi 5 MP ngoài giao tranh
 	edSkillE       = uint32(341201) // Phong Thần Kết Giới
-	edBuffESlow    = uint32(341212) // Làm chậm E (-25%/tầng, max 2)
+	edBuffESlow    = uint32(341212) // Làm chậm E (-25%/tầng)
 	edSkillECancel = uint32(341221) // Hủy kết giới E
 	edSkillSpace   = uint32(341301) // Thệ Ước Thắng Lợi Chi Kiếm
 	edObjField     = uint32(341302) // Vùng kiếm 6s
+	edBuffFldDot   = uint32(341311) // Dấu ấn sát thương vùng kiếm
 	edBuffFldSlow  = uint32(341312) // Làm chậm -75%
 	edBuffFldDR    = uint32(341313) // Giảm 30% sát thương nhận
 	edBuffSpImm    = uint32(341321) // Bá thể tụ lực 500ms
@@ -48,7 +50,7 @@ type EdwinaBehavior struct {
 	channelIdx    int
 
 	readyActive bool
-	readyAtMS   int64
+	readyGen    uint64
 	readyStartX int16
 	readyStartY int16
 	readyDestX  int16
@@ -79,8 +81,31 @@ func (e *EdwinaBehavior) OnSpawn(ctx *ActorContext) {
 	e.idleNextMS = 0
 	e.channelActive = false
 	e.readyActive = false
+	e.readyGen++
 	e.fields = nil
 	e.guardTicks = 0
+}
+
+func (e *EdwinaBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	e.mu.Lock()
+	e.spawnBuffSent = true
+	e.mp = 100
+	if ctx.Config != nil && ctx.Config.MP > 0 {
+		e.mp = ctx.Config.MP
+	}
+	e.idleNextMS = time.Now().UnixMilli() + 1000
+	e.mu.Unlock()
+
+	res := ActionResult{MPGain: e.mp}
+	for _, bid := range edPassiveBuffs {
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID:   ctx.ActorID,
+			TemplateID: bid,
+			Stacks:     1,
+			DurationMS: 0,
+		})
+	}
+	return res
 }
 
 func (e *EdwinaBehavior) addMPLocked(delta int32) {
@@ -90,6 +115,20 @@ func (e *EdwinaBehavior) addMPLocked(delta int32) {
 	} else if e.mp > 100 {
 		e.mp = 100
 	}
+}
+
+func edIsPointInStrip(px, py, sx, sy, dx, dy int16, length, halfWidth float64) bool {
+	vx := float64(dx - sx)
+	vy := float64(dy - sy)
+	d := math.Hypot(vx, vy)
+	if d <= 0 {
+		return math.Hypot(float64(px-sx), float64(py-sy)) <= halfWidth
+	}
+	ux, uy := vx/d, vy/d
+	rx, ry := float64(px-sx), float64(py-sy)
+	along := rx*ux + ry*uy
+	perp := math.Abs(rx*uy - ry*ux)
+	return along >= 0 && along <= length && perp <= halfWidth
 }
 
 func (e *EdwinaBehavior) endChannelLocked(ctx *ActorContext) ActionResult {
@@ -131,6 +170,9 @@ func (e *EdwinaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	if slotNo == 1 && e.channelActive {
 		return e.endChannelLocked(ctx)
 	}
+	if (slotNo == 0 || slotNo == 2 || slotNo == 3 || slotNo == 10) && destX == ctx.PosX && destY == ctx.PosY {
+		return ActionResult{}
+	}
 
 	switch slotNo {
 	case 0:
@@ -151,15 +193,18 @@ func (e *EdwinaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 
 	case 1:
-		if e.mp < 10 {
+		curMP := e.mp
+		if ctx.HasMP {
+			curMP = ctx.MP
+		}
+		if curMP < 10 {
 			return ActionResult{}
 		}
 		e.channelActive = true
 		e.channelNextMS = now + 500
 		e.channelIdx = 1
 		res := ActionResult{
-			BypassMPCost:   true,
-			BypassCooldown: true,
+			BypassMPCost: true,
 			SlotSwaps: []SlotSwapEvent{{
 				SlotNo:  1,
 				SkillID: edSkillECancel,
@@ -183,11 +228,67 @@ func (e *EdwinaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	case 2:
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, true)
 		e.readyActive = true
-		e.readyAtMS = now + 500
+		e.readyGen++
+		gen := e.readyGen
 		e.readyStartX = ctx.PosX
 		e.readyStartY = ctx.PosY
 		e.readyDestX = tx
 		e.readyDestY = ty
+		sx, sy := ctx.PosX, ctx.PosY
+		actorID, camp := ctx.ActorID, ctx.Camp
+
+		landSword := func() ActionResult {
+			e.mu.Lock()
+			if !e.readyActive || e.readyGen != gen {
+				e.mu.Unlock()
+				return ActionResult{}
+			}
+			e.readyActive = false
+			nowLand := time.Now().UnixMilli()
+			e.fields = append(e.fields, edFieldState{
+				startX: sx,
+				startY: sy,
+				destX:  tx,
+				destY:  ty,
+				nextMS: nowLand + 500,
+				ticks:  0,
+			})
+			e.mu.Unlock()
+			return ActionResult{
+				Skills: []SkillEvent{{
+					Template: edSkillSpace,
+					TargetID: actorID,
+					StartX:   sx,
+					StartY:   sy,
+					DestX:    tx,
+					DestY:    ty,
+					Ready:    0,
+				}},
+				AreaHits: []AreaHitEvent{{
+					Shape:       "rect",
+					Template:    edSkillSpace,
+					StartX:      sx,
+					StartY:      sy,
+					DestX:       tx,
+					DestY:       ty,
+					Radius:      600,
+					HalfWidth:   75,
+					ExactCenter: true,
+					School:      "energy",
+					DamageMult:  2.23,
+				}},
+				Objects: []ObjectEvent{{
+					Template:        edObjField,
+					PosX:            sx,
+					PosY:            sy,
+					Camp:            camp,
+					OwnerID:         actorID,
+					LifeMS:          6000,
+					DestroyOnExpire: true,
+				}},
+			}
+		}
+
 		return ActionResult{
 			BypassMPCost: true,
 			ImmuneMS:     500,
@@ -217,6 +318,10 @@ func (e *EdwinaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				DestX:    tx,
 				DestY:    ty,
 				Ready:    1,
+			}},
+			Delayed: []DelayedAction{{
+				DelayMS: 500,
+				Run:     landSword,
 			}},
 		}
 
@@ -265,10 +370,30 @@ func (e *EdwinaBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 }
 
 func (e *EdwinaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	if damage > 0 {
-		e.mu.Lock()
 		e.combatUntilMS = time.Now().UnixMilli() + 5000
-		e.mu.Unlock()
+	}
+	if ctx != nil && ctx.Killed {
+		var res ActionResult
+		if e.readyActive {
+			e.readyActive = false
+			e.readyGen++
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{
+				CasterID: ctx.ActorID,
+				SkillID:  edSkillSpace,
+			})
+		}
+		if e.channelActive {
+			endRes := e.endChannelLocked(ctx)
+			res.SlotSwaps = append(res.SlotSwaps, endRes.SlotSwaps...)
+			res.Cooldowns = append(res.Cooldowns, endRes.Cooldowns...)
+			res.Buffs = append(res.Buffs, endRes.Buffs...)
+		}
+		e.guardTicks = 0
+		return res
 	}
 	return ActionResult{}
 }
@@ -293,20 +418,27 @@ func (e *EdwinaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 
 	if e.idleNextMS != 0 && nowMs >= e.idleNextMS {
 		e.idleNextMS += 1000
-		if !e.channelActive && !e.readyActive && e.guardTicks == 0 && nowMs >= e.combatUntilMS {
-			e.addMPLocked(5)
-			res.HealSelfMaxPct += 0.03
-			res.MPGain += 5
+		idle := !e.channelActive && !e.readyActive && e.guardTicks == 0 && nowMs >= e.combatUntilMS
+		if idle {
 			res.Buffs = append(res.Buffs,
 				BuffEvent{TargetID: ctx.ActorID, TemplateID: edBuffIdleHP, Stacks: 1, DurationMS: 1000},
 				BuffEvent{TargetID: ctx.ActorID, TemplateID: edBuffIdleMP, Stacks: 1, DurationMS: 1000},
+			)
+		} else {
+			res.Buffs = append(res.Buffs,
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: edBuffIdleHP},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: edBuffIdleMP},
 			)
 		}
 	}
 
 	if e.channelActive && nowMs >= e.channelNextMS {
 		e.channelNextMS += 500
-		if e.mp < 10 {
+		curMP := e.mp
+		if ctx.HasMP {
+			curMP = ctx.MP
+		}
+		if curMP < 10 {
 			endRes := e.endChannelLocked(ctx)
 			res.SlotSwaps = append(res.SlotSwaps, endRes.SlotSwaps...)
 			res.Cooldowns = append(res.Cooldowns, endRes.Cooldowns...)
@@ -316,17 +448,18 @@ func (e *EdwinaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			res.MPGain -= 10
 			if e.channelIdx%2 == 0 {
 				res.AreaHits = append(res.AreaHits, AreaHitEvent{
-					Shape:      "circle",
-					Template:   edSkillE,
-					StartX:     ctx.PosX,
-					StartY:     ctx.PosY,
-					DestX:      ctx.PosX,
-					DestY:      ctx.PosY,
-					Radius:     144,
-					School:     "energy",
-					DamageMult: 1.52,
-					Lifesteal:  0.30,
-					OnHitBuffs: []uint32{edBuffESlow},
+					Shape:       "circle",
+					Template:    edSkillE,
+					StartX:      ctx.PosX,
+					StartY:      ctx.PosY,
+					DestX:       ctx.PosX,
+					DestY:       ctx.PosY,
+					Radius:      144,
+					ExactCenter: true,
+					School:      "energy",
+					DamageMult:  1.52,
+					Lifesteal:   0.30,
+					OnHitBuffs:  []uint32{edBuffESlow},
 				})
 			}
 			e.channelIdx++
@@ -336,41 +469,6 @@ func (e *EdwinaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	if e.guardTicks > 0 && nowMs >= e.guardNextMS {
 		e.guardTicks--
 		e.guardNextMS += 500
-		e.addMPLocked(10)
-		res.HealSelfMaxPct += 0.03
-		res.MPGain += 10
-	}
-
-	if e.readyActive && nowMs >= e.readyAtMS {
-		e.readyActive = false
-		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:      "rect",
-			Template:   edSkillSpace,
-			StartX:     e.readyStartX,
-			StartY:     e.readyStartY,
-			DestX:      e.readyDestX,
-			DestY:      e.readyDestY,
-			Radius:     600,
-			HalfWidth:  75,
-			School:     "energy",
-			DamageMult: 2.23,
-		})
-		res.Objects = append(res.Objects, ObjectEvent{
-			Template: edObjField,
-			PosX:     e.readyStartX,
-			PosY:     e.readyStartY,
-			Camp:     ctx.Camp,
-			OwnerID:  ctx.ActorID,
-			LifeMS:   6000,
-		})
-		e.fields = append(e.fields, edFieldState{
-			startX: e.readyStartX,
-			startY: e.readyStartY,
-			destX:  e.readyDestX,
-			destY:  e.readyDestY,
-			nextMS: nowMs + 500,
-			ticks:  0,
-		})
 	}
 
 	remFields := e.fields[:0]
@@ -380,30 +478,34 @@ func (e *EdwinaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			f.ticks++
 			f.nextMS += 500
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
-				Shape:      "rect",
-				Template:   edObjField,
-				StartX:     f.startX,
-				StartY:     f.startY,
-				DestX:      f.destX,
-				DestY:      f.destY,
-				Radius:     600,
-				HalfWidth:  75,
-				School:     "energy",
-				DamageMult: 0.82,
-				OnHitBuffs: []uint32{edBuffFldSlow},
+				Shape:       "rect",
+				Template:    edObjField,
+				StartX:      f.startX,
+				StartY:      f.startY,
+				DestX:       f.destX,
+				DestY:       f.destY,
+				Radius:      600,
+				HalfWidth:   75,
+				ExactCenter: true,
+				Periodic:    true,
+				School:      "energy",
+				DamageMult:  0.82,
+				OnHitBuffs:  []uint32{edBuffFldDot, edBuffFldSlow},
 			})
-			res.DamageReducePct = 0.30
-			res.DamageReduceMS = 550
-			res.Buffs = append(res.Buffs, BuffEvent{
-				TargetID:   ctx.ActorID,
-				TemplateID: edBuffFldDR,
-				Stacks:     1,
-				DurationMS: 550,
-			})
-			if f.ticks%2 == 0 {
-				e.addMPLocked(15)
-				res.HealSelfMaxPct += 0.03
-				res.MPGain += 15
+			if edIsPointInStrip(ctx.PosX, ctx.PosY, f.startX, f.startY, f.destX, f.destY, 600, 75) {
+				res.DamageReducePct = 0.30
+				res.DamageReduceMS = 550
+				res.Buffs = append(res.Buffs, BuffEvent{
+					TargetID:   ctx.ActorID,
+					TemplateID: edBuffFldDR,
+					Stacks:     1,
+					DurationMS: 550,
+				})
+				if f.ticks%2 == 0 {
+					e.addMPLocked(15)
+					res.HealSelfMaxPct += 0.03
+					res.MPGain += 15
+				}
 			}
 			if f.ticks >= 12 {
 				continue

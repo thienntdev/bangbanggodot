@@ -201,4 +201,39 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 	if len(deadRes.Cooldowns) != 1 || deadRes.Cooldowns[0].SkillID != qvSkillE1 || deadRes.Cooldowns[0].CooldownMS < 7000 {
 		t.Fatalf("expected dying during E2 to emit E1 Cooldown, got %+v", deadRes.Cooldowns)
 	}
+
+	// Gate C extra: E2 bleed RunEx tracks moving target and requires 331212 buff; Space rejects invalid target when Actors populated
+	b.OnSpawn(ctx)
+	_ = b.OnUseSkill(ctx, 1, 0, 800, 500)
+	e2Live := b.OnUseSkill(&ActorContext{
+		RoomID: 1, ActorID: 106, TankID: 10000056, Camp: 1, PosX: 500, PosY: 500,
+		Actors: []ActorPosSnapshot{{ID: 206, Camp: 2, X: 650, Y: 500, Alive: true}},
+		Bounds: ctx.Bounds,
+	}, 1, 206, 650, 500)
+	if len(e2Live.Delayed) != 3 || e2Live.Delayed[0].RunEx == nil {
+		t.Fatalf("expected E2 to schedule 3 RunEx bleed ticks, got %+v", e2Live.Delayed)
+	}
+	bleedMoved := e2Live.Delayed[0].RunEx(&DelayedContext{
+		Actors:        []ActorPosSnapshot{{ID: 206, Camp: 2, X: 820, Y: 500, Alive: true}},
+		IsTargetAlive: func(id uint32) bool { return id == 206 },
+	})
+	if len(bleedMoved.AreaHits) != 1 || bleedMoved.AreaHits[0].StartX != 820 || bleedMoved.AreaHits[0].RequireTargetBuff != qvBuffEBleed || bleedMoved.AreaHits[0].RequireTargetBuffCaster != 106 {
+		t.Fatalf("expected E2 bleed RunEx to track moved target at 820 and require 331212 caster buff, got %+v", bleedMoved.AreaHits)
+	}
+	bleedDead := e2Live.Delayed[1].RunEx(&DelayedContext{
+		Actors:        []ActorPosSnapshot{{ID: 206, Camp: 2, X: 820, Y: 500, Alive: false}},
+		IsTargetAlive: func(id uint32) bool { return false },
+	})
+	if len(bleedDead.AreaHits) != 0 {
+		t.Fatalf("expected E2 bleed RunEx to skip dead target, got %+v", bleedDead.AreaHits)
+	}
+
+	spNoTarget := b.OnUseSkill(&ActorContext{
+		RoomID: 1, ActorID: 106, TankID: 10000056, Camp: 1, PosX: 500, PosY: 500,
+		Actors: []ActorPosSnapshot{{ID: 206, Camp: 2, X: 650, Y: 500, Alive: true, Untargetable: true}},
+		Bounds: ctx.Bounds,
+	}, 2, 206, 650, 500)
+	if len(spNoTarget.AreaHits) != 0 {
+		t.Fatalf("expected Space to reject untargetable target when Actors populated, got %+v", spNoTarget.AreaHits)
+	}
 }

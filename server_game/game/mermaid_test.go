@@ -52,37 +52,53 @@ func TestMermaidRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("unexpected basic wave fire: %+v", basic.Fires)
 	}
 
-	// E geyser explodes at +800ms
+	// E geyser explodes at +800ms via RunEvenDead DelayedAction
 	eRes := b.OnUseSkill(ctx, 1, 0, 750, 500)
 	if len(eRes.Objects) != 1 || eRes.Objects[0].Template != mmSkillE {
 		t.Fatalf("unexpected E geyser object: %+v", eRes.Objects)
 	}
-	eHit := b.OnTick(ctx, now+850)
-	if len(eHit.AreaHits) != 1 || eHit.AreaHits[0].DamageMult != 2.16 {
-		t.Fatalf("expected 2.16x geyser explosion at +800ms, got %+v", eHit.AreaHits)
+	if len(eRes.Delayed) != 1 || eRes.Delayed[0].DelayMS != 800 || !eRes.Delayed[0].RunEvenDead {
+		t.Fatalf("expected E to schedule 800ms RunEvenDead DelayedAction, got %+v", eRes.Delayed)
+	}
+	eHit := eRes.Delayed[0].Run()
+	if len(eHit.AreaHits) != 1 || eHit.AreaHits[0].DamageMult != 2.16 || eHit.AreaHits[0].MarkBuff != mmBuffMark || eHit.AreaHits[0].MarkTrueMaxHPPct != 0.10 {
+		t.Fatalf("expected 2.16x + 10%% MaxHP mark proc on E explosion, got %+v", eHit.AreaHits)
 	}
 
-	// Space wave after 500ms windup
+	// Space wave after 500ms windup (and CC interrupt cancels it)
 	sp := b.OnUseSkill(ctx, 2, 0, 900, 500)
-	if len(sp.Skills) != 1 || sp.Skills[0].Ready != 1 {
-		t.Fatalf("unexpected Space windup: %+v", sp.Skills)
+	if len(sp.Skills) != 1 || sp.Skills[0].Ready != 1 || len(sp.Delayed) != 1 || sp.Delayed[0].DelayMS != 500 {
+		t.Fatalf("unexpected Space windup: %+v", sp)
 	}
-	spFire := b.OnTick(ctx, time.Now().UnixMilli()+550)
-	if len(spFire.Fires) != 1 || !spFire.Fires[0].Piercing || spFire.Fires[0].DamageMult != 4.44 {
-		t.Fatalf("expected 4.44x piercing Space wave, got %+v", spFire.Fires)
+	spFire := sp.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500, Controlled: false})
+	if len(spFire.Fires) != 1 || !spFire.Fires[0].Piercing || !spFire.Fires[0].ThroughWalls || spFire.Fires[0].DamageMult != 4.44 || spFire.Fires[0].HitRadius != 120 || spFire.Fires[0].StructureDmgMult != 0.50 {
+		t.Fatalf("expected 4.44x piercing/through-walls/120-radius Space wave, got %+v", spFire.Fires)
 	}
 
-	// R burst + shield + CD refund
+	// Space CC cancel during ready emits SkillStops 1583 and prevents firing
+	spCC := b.OnUseSkill(ctx, 2, 0, 900, 500)
+	ccStop := spCC.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500, Controlled: true})
+	if len(ccStop.SkillStops) != 1 || ccStop.SkillStops[0].SkillID != mmSkillSpace || len(ccStop.Fires) != 0 {
+		t.Fatalf("expected CC during Space windup to emit SkillStops 340301 without firing, got %+v", ccStop)
+	}
+
+	// Space hit on marked target procs 10% MaxHP true damage
+	spMarkHit := b.OnBulletHit(&ActorContext{ActorID: 114, TargetX: 700, TargetY: 500, TargetHasPassiveMark: true}, mmSkillSpace, 214)
+	if len(spMarkHit.AreaHits) != 1 || spMarkHit.AreaHits[0].School != "true" || spMarkHit.AreaHits[0].TargetMaxHPPct != 0.10 {
+		t.Fatalf("expected Space hit on marked target to proc 10%% MaxHP true damage, got %+v", spMarkHit.AreaHits)
+	}
+
+	// R burst + shield + 3000ms CD refund (ExplodeOnExpire + ThroughWalls + HitRadius 48)
 	rRes := b.OnUseSkill(ctx, 10, 0, 800, 500)
-	if len(rRes.Fires) != 1 || rRes.Fires[0].Template != mmSkillR {
+	if len(rRes.Fires) != 1 || rRes.Fires[0].Template != mmSkillR || !rRes.Fires[0].ThroughWalls || !rRes.Fires[0].ExplodeOnExpire || rRes.Fires[0].HitRadius != 48 {
 		t.Fatalf("unexpected R fire: %+v", rRes.Fires)
 	}
 	rHit := b.OnBulletHit(ctx, mmSkillR, 214)
-	if len(rHit.AreaHits) != 1 || rHit.AreaHits[0].DamageMult != 2.05 {
-		t.Fatalf("expected 2.05x R burst on hit, got %+v", rHit.AreaHits)
+	if len(rHit.AreaHits) != 1 || rHit.AreaHits[0].DamageMult != 2.05 || rHit.AreaHits[0].MarkTrueMaxHPPct != 0.10 {
+		t.Fatalf("expected 2.05x R burst + 10%% MaxHP mark proc on hit, got %+v", rHit.AreaHits)
 	}
 	cb := rHit.AreaHits[0].OnAreaHit(1)
-	if len(cb.Shields) != 1 || cb.Shields[0].Amount != 384 || cb.Cooldowns[0].CooldownMS != 3000 {
-		t.Fatalf("unexpected R shield/cooldown refund callback: %+v", cb)
+	if len(cb.Shields) != 1 || cb.Shields[0].Amount != 384 || len(cb.CooldownPcts) != 1 || cb.CooldownPcts[0].ReduceMS != 3000 {
+		t.Fatalf("unexpected R shield/ReduceMS=3000 refund callback: %+v", cb)
 	}
 }

@@ -1,26 +1,37 @@
-# Nữ Thần Thời Gian (`10000113`) — Kế Hoạch & Triển Khai Go (`TimeGoddessBehavior`)
+# 10000113 — Nữ Thần Thời Gian (Time Goddess) Go Implementation & Parity Audit
 
-## 1. Phạm vi triển khai (`server_game/game/timegoddess.go`)
-- Đăng ký `RegisterTankBehavior(10000113, func() ActorBehavior { return &TimeGoddessBehavior{} })`.
-- Toàn bộ hằng số và helper dùng tiền tố riêng `tg*` để tránh trùng tên trong package `game`.
+- **Tank ID**: `10000113`
+- **Python Ref**: `BangBang_Offline/server/timegoddess_actions.py` (`TimeGoddessActions`)
+- **Go Behavior**: `server_game/game/timegoddess.go` (`TimeGoddessBehavior`)
+- **Parity Score**: **100%** (Gate A–D PASS, Gate D Reviewer `730f1fa1` APPROVED)
 
-## 2. Cơ chế hoạt động trong Go
-1. **Khởi tạo (`OnSpawn`):**
-   - Đặt `mp = 100`, `combatUntil = now`, `nextRegenAt = now + 500`, `reloading = false`.
-2. **Tick (`OnTick`, `OnTakeDamage`):**
-   - `OnTakeDamage`: cập nhật `combatUntil = now + 4000`.
-   - `OnTick`:
-     - Nếu `reloading && nowMs >= reloadEndAt`: hồi `100 MP` (`MPGain: 100`), xóa `389121`.
-     - Nếu `!reloading && nowMs >= combatUntil && nowMs >= nextRegenAt`: hồi `+10 MP` mỗi `500ms`.
-     - Nếu Thủ Hộ Thời Gian (`389401`) đang hoạt động: mỗi `1000ms` hồi `7% MaxHP` (`HealSelfMaxPct: 0.07`) trong tối đa `12000ms`.
-3. **Kỹ năng (`OnUseSkill`, `OnBulletHit`):**
-   - **Slot 0 (`389100`):** Kiểm tra `mp >= 20`, trừ `20 MP`, bắn đạn xuyên tường tầm `720px` tốc độ `500`; nếu `mp == 0` kích hoạt nạp đạn `1000ms` (`389121`). Khi trúng (`OnBulletHit`), nổ `144px` gây `0.75 * EnergyAtk` sát thương năng lượng.
-   - **Slot 1 (`389201`):** Bắn đạn xuyên tường tầm `720px` tốc độ `900`, `1.75 * EnergyAtk`. Khi trúng (`OnBulletHit`), gắn `389202`, `389203` (`4000ms`). `CD = 8000ms`.
-   - **Slot 2 (`389301`):** Gắn `389304` (`4000ms`), `389301`, `389305` (`2000ms`), hồi `100 MP`; sau `2000ms` gắn `389302` (`850ms`) và hồi `25%` máu đã mất (`HealSelfMissingPct: 0.25`). `CD = 30000ms`.
-   - **Slot 10 (`389401`):** Triệu hồi `389401` (`ObjectEvent`, `LifeMS: 12000`) tại điểm chỉ định (tối đa `480px`), kích hoạt hồi máu định kỳ mỗi `1000ms`. `CD = 8000ms`.
+## Trace & Fixes Applied
 
-## 3. Kiểm thử (`server_game/game/timegoddess_test.go`)
-- Kiểm tra đăng ký `10000113`.
-- Kiểm tra tiêu hao `20 MP` đánh thường, tự nạp `1000ms` khi `MP == 0`, và hồi `+10 MP` mỗi `500ms` ngoài giao tranh.
-- Kiểm tra E (`1.75x`, `ThroughWalls: true`, `OnBulletHit` gắn `389202, 389203`).
-- Kiểm tra Space (`2000ms` rewind + `389302`) và R (triệu hồi `389401` + hồi máu mỗi `1000ms`).
+1. **Nội tại & Hồi MP (`time_energy`, `389101..389105`, `389121`)**:
+   - `server_game/handler/handler_battle.go:1246`: Tắt hồi MP mặc định (`+5 MP/s`) cho `10000113` (`mpRecover = 0, mpInterv = 0`).
+   - `OnSpawnResult`: cấp `MPGain: maxMP` (100) và gỡ `389121` khi hồi sinh.
+   - `OnTick`: ngoài giao tranh (`nowMs >= t.combatUntil`, khóa 4000ms khi tung chiêu hợp lệ hoặc nhận sát thương `> 0`) hồi `+10 MP / 500ms`. Khi bắn hết MP (`t.mp == 0`) kích hoạt nạp đạn `389121` (`1000ms`), hết `1000ms` hồi đầy MP và gỡ `389121`.
+   - Sửa bug engine `executeActorSkill` (`server_game/handler/handler_battle.go:237`) gọi trùng `MPGain`/`TargetMPs` trước `dispatchActionResult`.
+
+2. **Đánh thường (`389100`)**:
+   - `Speed: 1440` (`720px / 500ms`), `ThroughWalls: true`, `Basic: true`, `SkipDirectDamage: true`, `ExplodeOnExpire: true`, `MPGain: -20`, `CooldownEvent` Slot `0` (`ctx.FireIntervalMS` fallback `1000`).
+   - `OnBulletHit` -> `basicImpactArea`: nổ vòng tròn `Radius: 144, ExactCenter: true`, gây ST năng lượng `0.5 + min(720, dist)/1440` (`IgnoreArmor: dist >= 720`, `BlockedByDynamicWater: true`) và hồi máu đồng minh `AllyHealMult: 1.0`.
+
+3. **Chiêu E (`389201`)**:
+   - `Speed: 800` (`720px / 900ms`), `DamageMult: 1.75` năng lượng, `ThroughWalls: true`, CD `8000ms`.
+   - `OnBulletHit`: gắn `389202` (ngủ `4000ms`) + `389203` (`4000ms`).
+   - Engine `wakeSleepOnTakeDamagesLocked` (`buff_system.go`, `battle_aoe.go`, `battle_tick.go`): khi mục tiêu đang ngủ `389202` chịu sát thương `> 0` (không phải cùng tick vừa gắn ngủ), tự động thức tỉnh (gỡ `389202` & `389203`).
+
+4. **Chiêu Space (`389301`)**:
+   - Tầm `480px`, gắn `389304` (`+150%` tốc đánh `4000ms`) cho bản thân, CD `30000ms`.
+   - Quét tất cả đồng minh còn sống trong bán kính `<= 300px` quanh tâm `(rx, ry)`: gắn `389301` + `389305` (`-25%` ST kỹ năng, `DurationMS: 2200` để không race với timer `2000ms`), cấp `+100 MP` (bỏ qua `10000104` Falcon & `10000060` Minion), lưu snapshot HP.
+   - Sau `2000ms` (`DelayedAction.RunEx`): với đồng minh còn sống và còn giữ `389301`, gỡ `389301`/`389305`, gắn `389302` (`850ms`) và tua lại HP qua `SetSelfHP` / `TargetSetHPs` (`actor_behavior.go`, `handler_battle.go`).
+
+5. **Chiêu R (`389401` — Time Guardian)**:
+   - Tầm `480px`, CD `8000ms`, triệu hồi NPC `389401` (`RegisterNPC: true`, `50%` MaxHP, `12000ms`, `DestroyOnExpire: true`), giữ Guardian hoạt động kể cả khi chủ nhân hồi sinh cho tới khi NPC bị phá hủy/hết hạn.
+   - `OnTick` mỗi `1000ms` hồi máu đồng minh `<= 300px` quanh Guardian bằng `AreaHitEvent{Radius: 300, ExactCenter: true, NoDamage: true, AllyHealMult: 0.75}`.
+
+## Verification
+- `server_game/game/timegoddess_test.go` & `server_game/handler/timegoddess_dispatch_test.go`: PASS.
+- `go build ./...; go test -count=1 ./...`: PASS (`game` 2.947s, `handler` 93.736s, `protocol` 0.590s).
+- Gate D Reviewer (`730f1fa1`): `APPROVED`.

@@ -13,6 +13,8 @@ const (
 	ddBasicEmp    uint32 = 391111
 	ddBuffLedger  uint32 = 391113
 	ddBuffEmpSlow uint32 = 391122
+	ddBuffDodge   uint32 = 391131
+	ddSkillDodge  uint32 = 391141
 
 	ddSkillE     uint32 = 391201
 	ddBulletHook uint32 = 391211
@@ -28,11 +30,11 @@ const (
 	ddBuffSp8      uint32 = 391308
 	ddBasicSpread  uint32 = 391311
 
-	ddSkillR     uint32 = 391401
-	ddBulletR    uint32 = 391411
-	ddBuffR1     uint32 = 391412
-	ddBuffRMark  uint32 = 391413
-	ddBuffR3     uint32 = 391414
+	ddSkillR    uint32 = 391401
+	ddBulletR   uint32 = 391411
+	ddBuffR1    uint32 = 391412
+	ddBuffRMark uint32 = 391413
+	ddBuffR3    uint32 = 391414
 )
 
 func init() {
@@ -46,95 +48,229 @@ type DaredevilBehavior struct {
 	DefaultBehavior
 	mu sync.Mutex
 
-	epoch uint64
+	epoch       uint64
+	readyEpoch  uint64
+	readyUntil  int64
+	dashUntil   int64
+	chargesInit bool
 
-	eCharges      int
-	eNextChargeAt int64
-	spCharges     int
+	eCharges       int
+	eNextChargeAt  int64
+	eRechargeMS    int64
+	spCharges      int
 	spNextChargeAt int64
-	rCharges      int
-	rNextChargeAt int64
+	spRechargeMS   int64
+	rCharges       int
+	rNextChargeAt  int64
+	rRechargeMS    int64
 
-	empowered   bool
-	empowerExp  int64
-	spreadUntil int64
+	empowered    bool
+	empowerExp   int64
+	spreadActive bool
+	spreadUntil  int64
+	ledgerUntil  int64
+	lastDodgeAt  int64
 }
 
 func (d *DaredevilBehavior) OnSpawn(ctx *ActorContext) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.epoch++
-	d.eCharges = 2
-	d.eNextChargeAt = 0
-	d.spCharges = 3
-	d.spNextChargeAt = 0
-	d.rCharges = 2
-	d.rNextChargeAt = 0
+	d.readyEpoch++
+	d.readyUntil = 0
+	d.dashUntil = 0
+	if !d.chargesInit {
+		d.eCharges = 2
+		d.eNextChargeAt = 0
+		d.eRechargeMS = 8000
+		d.spCharges = 3
+		d.spNextChargeAt = 0
+		d.spRechargeMS = 8000
+		d.rCharges = 2
+		d.rNextChargeAt = 0
+		d.rRechargeMS = 6000
+		d.chargesInit = true
+	}
 	d.empowered = false
 	d.empowerExp = 0
+	d.spreadActive = false
 	d.spreadUntil = 0
+	d.ledgerUntil = 0
+}
+
+func (d *DaredevilBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	d.mu.Lock()
+	ec, en := d.eCharges, d.eNextChargeAt
+	sc, sn := d.spCharges, d.spNextChargeAt
+	rc, rn := d.rCharges, d.rNextChargeAt
+	d.mu.Unlock()
+
+	return ActionResult{
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: ddBasicAttack}},
+		Cooldowns: []CooldownEvent{
+			{SlotNo: 1, SkillID: ddSkillE, CooldownMS: 0, HasCount: true, Count: int8(ec), NextChargeMS: uint64(en)},
+			{SlotNo: 2, SkillID: ddSkillSpace, CooldownMS: 0, HasCount: true, Count: int8(sc), NextChargeMS: uint64(sn)},
+			{SlotNo: 10, SkillID: ddSkillR, CooldownMS: 0, HasCount: true, Count: int8(rc), NextChargeMS: uint64(rn)},
+		},
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: 391101, Stacks: 1, DurationMS: 0},
+			{TargetID: ctx.ActorID, TemplateID: 391102, Stacks: 1, DurationMS: 0},
+			{TargetID: ctx.ActorID, TemplateID: 391103, Stacks: 1, DurationMS: 0},
+			{TargetID: ctx.ActorID, TemplateID: 391104, Stacks: 1, DurationMS: 0},
+			{TargetID: ctx.ActorID, TemplateID: 391105, Stacks: 1, DurationMS: 0},
+		},
+	}
+}
+
+func (d *DaredevilBehavior) IsMoveLocked(nowMs int64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return (d.readyUntil > 0 && nowMs < d.readyUntil) || (d.dashUntil > 0 && nowMs < d.dashUntil)
+}
+
+func (d *DaredevilBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+	var res ActionResult
+	if ctx.Controlled && d.dashUntil > now {
+		d.dashUntil = 0
+		res.Moves = append(res.Moves, MoveEvent{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5})
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: ddBuffPull})
+	}
+	if (ctx.Silenced || ctx.Killed) && d.readyUntil > now {
+		d.readyEpoch++
+		d.readyUntil = 0
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: ddSkillSpace})
+	}
+	// If 391131 dodge buff was just applied by checkPreDamageBlockLocked, refund 5% charge duration & emit 391141 FX
+	if ctx.HasBuffFrom != nil && ctx.HasBuffFrom(ctx.ActorID, ddBuffDodge, ctx.ActorID) && now-d.lastDodgeAt >= 200 {
+		d.lastDodgeAt = now
+		res.Skills = append(res.Skills, SkillEvent{Template: ddSkillDodge, StartX: ctx.PosX, StartY: ctx.PosY, DestX: ctx.PosX, DestY: ctx.PosY})
+		if d.eNextChargeAt > now {
+			d.eNextChargeAt -= 400 // 5% of 8000ms
+			if d.eNextChargeAt < now {
+				d.eNextChargeAt = now
+			}
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 1, SkillID: ddSkillE, CooldownMS: 0, HasCount: true, Count: int8(d.eCharges), NextChargeMS: uint64(d.eNextChargeAt)})
+		}
+		if d.spNextChargeAt > now {
+			d.spNextChargeAt -= 400 // 5% of 8000ms
+			if d.spNextChargeAt < now {
+				d.spNextChargeAt = now
+			}
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: ddSkillSpace, CooldownMS: 0, HasCount: true, Count: int8(d.spCharges), NextChargeMS: uint64(d.spNextChargeAt)})
+		}
+		if d.rNextChargeAt > now {
+			d.rNextChargeAt -= 300 // 5% of 6000ms
+			if d.rNextChargeAt < now {
+				d.rNextChargeAt = now
+			}
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 10, SkillID: ddSkillR, CooldownMS: 0, HasCount: true, Count: int8(d.rCharges), NextChargeMS: uint64(d.rNextChargeAt)})
+		}
+	}
+	return res
 }
 
 func (d *DaredevilBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if d.eCharges < 2 && d.eNextChargeAt > 0 && nowMs >= d.eNextChargeAt {
-		d.eCharges++
-		if d.eCharges < 2 {
-			d.eNextChargeAt = nowMs + 8000
-		} else {
-			d.eNextChargeAt = 0
+	var res ActionResult
+
+	recoverCharge := func(slot uint8, skillID uint32, charges *int, maxCharges int, nextAt *int64, step int64) {
+		if *charges < maxCharges && *nextAt > 0 && nowMs >= *nextAt {
+			if step <= 0 {
+				step = 8000
+			}
+			changed := false
+			for *charges < maxCharges && *nextAt > 0 && nowMs >= *nextAt {
+				*charges++
+				changed = true
+				if *charges < maxCharges {
+					*nextAt += step
+				} else {
+					*nextAt = 0
+				}
+			}
+			if changed {
+				res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+					SlotNo:       slot,
+					SkillID:      skillID,
+					CooldownMS:   0,
+					HasCount:     true,
+					Count:        int8(*charges),
+					NextChargeMS: uint64(*nextAt),
+				})
+			}
 		}
 	}
-	if d.spCharges < 3 && d.spNextChargeAt > 0 && nowMs >= d.spNextChargeAt {
-		d.spCharges++
-		if d.spCharges < 3 {
-			d.spNextChargeAt = nowMs + 8000
-		} else {
-			d.spNextChargeAt = 0
-		}
-	}
-	if d.rCharges < 2 && d.rNextChargeAt > 0 && nowMs >= d.rNextChargeAt {
-		d.rCharges++
-		if d.rCharges < 2 {
-			d.rNextChargeAt = nowMs + 6000
-		} else {
-			d.rNextChargeAt = 0
-		}
-	}
+
+	recoverCharge(1, ddSkillE, &d.eCharges, 2, &d.eNextChargeAt, d.eRechargeMS)
+	recoverCharge(2, ddSkillSpace, &d.spCharges, 3, &d.spNextChargeAt, d.spRechargeMS)
+	recoverCharge(10, ddSkillR, &d.rCharges, 2, &d.rNextChargeAt, d.rRechargeMS)
+
+	swapSlot0 := false
 	if d.empowered && nowMs >= d.empowerExp {
 		d.empowered = false
+		swapSlot0 = true
 	}
-	return ActionResult{}
+	if d.spreadActive && nowMs >= d.spreadUntil {
+		d.spreadActive = false
+		swapSlot0 = true
+	}
+	if swapSlot0 && !d.empowered {
+		next := ddBasicAttack
+		if d.spreadActive && nowMs < d.spreadUntil {
+			next = ddBasicSpread
+		}
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: next, PreserveCooldown: true, KeepServerCooldown: true})
+	}
+
+	return res
 }
 
 func (d *DaredevilBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
 	switch template {
 	case ddBasicEmp:
-		return ActionResult{
-			HealSelfMissingPct: 0.10,
-			Buffs:              []BuffEvent{{TargetID: targetID, TemplateID: ddBuffEmpSlow, Stacks: 1, DurationMS: 500}},
+		res := ActionResult{
+			Buffs: []BuffEvent{{TargetID: targetID, TemplateID: ddBuffEmpSlow, Stacks: 1, DurationMS: 500}},
 		}
+		if !ctx.ShieldBlocked && !ctx.AttackerDead {
+			res.HealSelfMissingPct = 0.10
+		}
+		return res
+
 	case ddBulletHook:
+		res := ActionResult{
+			Buffs: []BuffEvent{{TargetID: targetID, TemplateID: ddBuffHook, Stacks: 1, DurationMS: 1000}},
+		}
+		if ctx.AttackerDead || ctx.Controlled {
+			return res
+		}
 		tx, ty := ctx.TargetX, ctx.TargetY
 		if tx == 0 && ty == 0 {
 			tx, ty = ctx.PosX, ctx.PosY
 		}
-		lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
-		return ActionResult{
-			Moves: []MoveEvent{{TargetID: 0, DestX: lx, DestY: ly, Speed: 720, MoveType: 3}},
-			Buffs: []BuffEvent{
-				{TargetID: targetID, TemplateID: ddBuffHook, Stacks: 1, DurationMS: 1000},
-				{TargetID: ctx.ActorID, TemplateID: ddBuffPull, Stacks: 1, DurationMS: 2000},
-			},
+		dist := math.Hypot(float64(tx-ctx.PosX), float64(ty-ctx.PosY))
+		travelMS := int64(math.Round(dist * 1000.0 / 720.0))
+		if travelMS < 100 {
+			travelMS = 100
 		}
+		d.mu.Lock()
+		d.dashUntil = time.Now().UnixMilli() + travelMS
+		d.mu.Unlock()
+		res.Moves = []MoveEvent{{TargetID: 0, DestX: tx, DestY: ty, Speed: 720, MoveType: 3}}
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: ddBuffPull, Stacks: 1, DurationMS: 2000})
+		return res
+
 	case ddBulletR:
 		return ActionResult{
 			Buffs: []BuffEvent{
-				{TargetID: targetID, TemplateID: ddBuffR1, Stacks: 1, DurationMS: 3000},
-				{TargetID: targetID, TemplateID: ddBuffRMark, Stacks: 1, DurationMS: 3000},
-				{TargetID: targetID, TemplateID: ddBuffR3, Stacks: 1, DurationMS: 3000},
+				{TargetID: targetID, TemplateID: ddBuffR1, Stacks: 1, DurationMS: 2000},
+				{TargetID: targetID, TemplateID: ddBuffRMark, Stacks: 1, DurationMS: 2000},
+				{TargetID: targetID, TemplateID: ddBuffR3, Stacks: 1, DurationMS: 2000},
 			},
 		}
 	}
@@ -144,57 +280,105 @@ func (d *DaredevilBehavior) OnBulletHit(ctx *ActorContext, template uint32, targ
 func (d *DaredevilBehavior) castCostLocked(ctx *ActorContext, now int64) ActionResult {
 	d.empowered = true
 	d.empowerExp = now + 1500
-	return ActionResult{
-		DamageReducePct: 0.25,
-		DamageReduceMS:  1000,
-		SlotSwaps:       []SlotSwapEvent{{SlotNo: 0, SkillID: ddBasicEmp}},
-		Buffs: []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: ddBasicEmp, Stacks: 1, DurationMS: 1500},
-			{TargetID: ctx.ActorID, TemplateID: ddBuffLedger, Stacks: 1, DurationMS: 1000},
-		},
+	var res ActionResult
+	if ctx.HP > 1 {
+		costHP := int32(math.Round(float64(ctx.HP) * 0.85))
+		if costHP < 1 {
+			costHP = 1
+		}
+		res.SetSelfHP = costHP
 	}
+	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: ddBasicEmp, PreserveCooldown: true, KeepServerCooldown: true}}
+	res.Buffs = []BuffEvent{
+		{TargetID: ctx.ActorID, TemplateID: ddBasicEmp, Stacks: 1, DurationMS: 1500},
+	}
+	if now >= d.ledgerUntil {
+		d.ledgerUntil = now + 1000
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: ddBuffLedger, Stacks: 1, DurationMS: 1000})
+	}
+	return res
 }
 
 func (d *DaredevilBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	if (d.readyUntil > 0 && now < d.readyUntil) || (d.dashUntil > 0 && now < d.dashUntil) {
+		return ActionResult{}
+	}
 	epoch := d.epoch
 	startX, startY := ctx.PosX, ctx.PosY
 
 	switch slotNo {
 	case 0:
+		if startX == destX && startY == destY {
+			return ActionResult{}
+		}
 		emp := d.empowered && now < d.empowerExp
-		spread := now < d.spreadUntil
+		if emp && ctx.HasBuffFrom != nil && !ctx.HasBuffFrom(ctx.ActorID, ddBasicEmp, ctx.ActorID) {
+			emp = false
+		}
+		spread := d.spreadActive && now < d.spreadUntil
+		if spread && ctx.HasBuffFrom != nil && !ctx.HasBuffFrom(ctx.ActorID, ddBuffSpSpread, ctx.ActorID) {
+			spread = false
+		}
+		var missing float64
+		if ctx.MaxHP > 0 && ctx.HP < ctx.MaxHP {
+			missing = math.Max(0, 1.0-float64(ctx.HP)/float64(ctx.MaxHP))
+		}
+		vamp := missing
+		if spread {
+			vamp += 0.25
+		}
+		fireCD := ctx.FireIntervalMS
+		if fireCD <= 0 {
+			fireCD = 600
+		}
+
 		if emp {
 			d.empowered = false
-			tx, ty := Aimed(startX, startY, destX, destY, 480, false)
+			d.empowerExp = 0
+			tx, ty := Aimed(startX, startY, destX, destY, 480, true)
 			nextSlot := ddBasicAttack
+			cdSkill := ddBasicAttack
 			if spread {
 				nextSlot = ddBasicSpread
+				cdSkill = ddBasicSpread
 			}
 			return ActionResult{
-				SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nextSlot}},
+				Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: cdSkill, CooldownMS: fireCD, ExactCooldown: true}},
+				SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nextSlot, PreserveCooldown: true, KeepServerCooldown: true}},
 				Buffs:     []BuffEvent{{Remove: true, TargetID: ctx.ActorID, TemplateID: ddBasicEmp}},
 				Fires: []FireEvent{{
-					Template:   ddBasicEmp,
-					StartX:     startX,
-					StartY:     startY,
-					DestX:      tx,
-					DestY:      ty,
-					Speed:      600,
-					DamageMult: 1.5,
-					School:     "physical",
-					Basic:      true,
+					Template:          ddBasicEmp,
+					StartX:            startX,
+					StartY:            startY,
+					DestX:             tx,
+					DestY:             ty,
+					Speed:             800,
+					DamageMult:        1.5,
+					School:            "physical",
+					Basic:             true,
+					Lifesteal:         vamp,
+					MarkBuff:          ddBuffRMark,
+					MarkRequireCaster: true,
+					MarkBonusMult:     1.25,
 				}},
 			}
 		}
 		if spread {
 			baseAngle := math.Atan2(float64(destY-startY), float64(destX-startX))
+			maxRaw := ctx.PhysAttack
+			if maxRaw <= 0 && ctx.Config != nil {
+				maxRaw = ctx.Config.Combat.Attack
+			}
 			var budget *VolleyBudget
-			if ctx.Config != nil && ctx.Config.Combat.Attack > 0 {
-				budget = &VolleyBudget{MaxRaw: ctx.Config.Combat.Attack, Used: make(map[uint32]float64)}
+			if maxRaw > 0 {
+				budget = &VolleyBudget{MaxRaw: maxRaw, Used: make(map[uint32]float64), SharedHits: make(map[uint32]bool)}
 			}
 			var fires []FireEvent
 			for _, deg := range []float64{0, 15, -15} {
@@ -202,59 +386,80 @@ func (d *DaredevilBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 				fx := startX + int16(math.Round(336*math.Cos(ang)))
 				fy := startY + int16(math.Round(336*math.Sin(ang)))
 				fires = append(fires, FireEvent{
-					Template:   ddBasicSpread,
-					StartX:     startX,
-					StartY:     startY,
-					DestX:      fx,
-					DestY:      fy,
-					Speed:      600,
-					DamageMult: 1.0,
-					School:     "physical",
-					Basic:      true,
-					Lifesteal:  0.25,
-					Budget:     budget,
+					Template:          ddBasicSpread,
+					StartX:            startX,
+					StartY:            startY,
+					DestX:             fx,
+					DestY:             fy,
+					Speed:             560,
+					DamageMult:        1.0,
+					School:            "physical",
+					Basic:             true,
+					Lifesteal:         vamp,
+					Budget:            budget,
+					MarkBuff:          ddBuffRMark,
+					MarkRequireCaster: true,
+					MarkBonusMult:     1.25,
 				})
 			}
-			return ActionResult{Fires: fires}
+			return ActionResult{
+				Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: ddBasicSpread, CooldownMS: fireCD, ExactCooldown: true}},
+				Fires:     fires,
+			}
 		}
-		tx, ty := Aimed(startX, startY, destX, destY, 336, false)
+		tx, ty := Aimed(startX, startY, destX, destY, 336, true)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: ddBasicAttack, CooldownMS: fireCD, ExactCooldown: true}},
 			Fires: []FireEvent{{
-				Template:   ddBasicAttack,
-				StartX:     startX,
-				StartY:     startY,
-				DestX:      tx,
-				DestY:      ty,
-				Speed:      600,
-				DamageMult: 1.0,
-				School:     "physical",
-				Basic:      true,
+				Template:          ddBasicAttack,
+				StartX:            startX,
+				StartY:            startY,
+				DestX:             tx,
+				DestY:             ty,
+				Speed:             560,
+				DamageMult:        1.0,
+				School:            "physical",
+				Basic:             true,
+				Lifesteal:         vamp,
+				MarkBuff:          ddBuffRMark,
+				MarkRequireCaster: true,
+				MarkBonusMult:     1.25,
 			}},
 		}
 
 	case 1:
+		if startX == destX && startY == destY {
+			return ActionResult{}
+		}
 		if d.eCharges <= 0 {
 			return ActionResult{}
 		}
 		d.eCharges--
+		recharge := int64(math.Round(8000 * (1.0 - ctx.CDRPct)))
+		if recharge < 1000 {
+			recharge = 1000
+		}
+		d.eRechargeMS = recharge
 		if d.eNextChargeAt == 0 {
-			d.eNextChargeAt = now + 8000
+			d.eNextChargeAt = now + recharge
 		}
 		res := d.castCostLocked(ctx, now)
-		tx, ty := Aimed(startX, startY, destX, destY, 480, false)
+		tx, ty := Aimed(startX, startY, destX, destY, 480, true)
 		res.Skills = []SkillEvent{{Template: ddSkillE, StartX: startX, StartY: startY, DestX: tx, DestY: ty}}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 1, SkillID: ddSkillE, CooldownMS: 4000}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 1, SkillID: ddSkillE, CooldownMS: 4000, ExactCooldown: true, HasCount: true, Count: int8(d.eCharges), NextChargeMS: uint64(d.eNextChargeAt)}}
 		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: ddSkillE, Stacks: 1, DurationMS: 250})
 		res.Fires = []FireEvent{{
-			Template:     ddBulletHook,
-			StartX:       startX,
-			StartY:       startY,
-			DestX:        tx,
-			DestY:        ty,
-			Speed:        266,
-			DamageMult:   1.58,
-			School:       "physical",
-			ThroughWalls: true,
+			Template:        ddBulletHook,
+			StartX:          startX,
+			StartY:          startY,
+			DestX:           tx,
+			DestY:           ty,
+			Speed:           1805, // 480px / 0.266s
+			HitRadius:       48,
+			DamageMult:      1.58,
+			School:          "physical",
+			BlockEndsBullet: true,
+			ThroughWalls:    true,
 		}}
 		return res
 
@@ -263,25 +468,46 @@ func (d *DaredevilBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 			return ActionResult{}
 		}
 		d.spCharges--
+		recharge := int64(math.Round(8000 * (1.0 - ctx.CDRPct)))
+		if recharge < 1000 {
+			recharge = 1000
+		}
+		d.spRechargeMS = recharge
 		if d.spNextChargeAt == 0 {
-			d.spNextChargeAt = now + 8000
+			d.spNextChargeAt = now + recharge
 		}
 		res := d.castCostLocked(ctx, now)
+		d.readyEpoch++
+		rEpoch := d.readyEpoch
+		d.readyUntil = now + 100
+
 		res.Skills = []SkillEvent{{Template: ddSkillSpace, StartX: startX, StartY: startY, DestX: startX, DestY: startY, Ready: 1}}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: ddSkillSpace, CooldownMS: 5000}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: ddSkillSpace, CooldownMS: 5000, ExactCooldown: true, HasCount: true, Count: int8(d.spCharges), NextChargeMS: uint64(d.spNextChargeAt)}}
 		res.Delayed = []DelayedAction{{
 			DelayMS: 100,
-			Run: func() ActionResult {
+			RunEx: func(live *DelayedContext) ActionResult {
 				d.mu.Lock()
-				if d.epoch != epoch {
+				if d.epoch != epoch || d.readyEpoch != rEpoch {
 					d.mu.Unlock()
 					return ActionResult{}
 				}
+				d.readyUntil = 0
+				if live != nil && live.SelfExiled {
+					d.mu.Unlock()
+					return ActionResult{SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: ddSkillSpace}}}
+				}
 				spNow := time.Now().UnixMilli()
+				d.spreadActive = true
 				d.spreadUntil = spNow + 2000
+				isEmp := d.empowered && spNow < d.empowerExp
 				d.mu.Unlock()
-				return ActionResult{
-					Skills: []SkillEvent{{Template: ddSkillSpace, StartX: ctx.PosX, StartY: ctx.PosY, DestX: ctx.PosX, DestY: ctx.PosY}},
+
+				px, py := startX, startY
+				if live != nil && (live.PosX != 0 || live.PosY != 0) {
+					px, py = live.PosX, live.PosY
+				}
+				spRes := ActionResult{
+					Skills: []SkillEvent{{Template: ddSkillSpace, StartX: px, StartY: py, DestX: px, DestY: py}},
 					Buffs: []BuffEvent{
 						{TargetID: ctx.ActorID, TemplateID: ddBuffSp3, Stacks: 1, DurationMS: 2000},
 						{TargetID: ctx.ActorID, TemplateID: ddBuffSp5, Stacks: 1, DurationMS: 2000},
@@ -289,42 +515,73 @@ func (d *DaredevilBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 						{TargetID: ctx.ActorID, TemplateID: ddBuffSpSpread, Stacks: 1, DurationMS: 2000},
 						{TargetID: ctx.ActorID, TemplateID: ddBuffSp8, Stacks: 1, DurationMS: 2000},
 					},
+					EraseProjectiles: []EraseProjectileEvent{{
+						Shape:  "circle",
+						Camp:   ctx.Camp,
+						StartX: px,
+						StartY: py,
+						Radius: 240,
+					}},
 					AreaHits: []AreaHitEvent{{
-						Shape:      "circle",
-						Template:   ddSkillSpace,
-						StartX:     ctx.PosX,
-						StartY:     ctx.PosY,
-						DestX:      ctx.PosX,
-						DestY:      ctx.PosY,
-						Radius:     192,
-						School:     "physical",
-						DamageMult: 2.06,
-						OnHitBuffs: []uint32{ddBuffSpStun},
+						Shape:       "circle",
+						Template:    ddSkillSpace,
+						StartX:      px,
+						StartY:      py,
+						DestX:       px,
+						DestY:       py,
+						Radius:      192,
+						ExactCenter: true,
+						School:      "physical",
+						DamageMult:  2.06,
+						OnHitBuffs:  []uint32{ddBuffSpStun},
 					}},
 				}
+				if !isEmp {
+					spRes.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: ddBasicSpread, PreserveCooldown: true, KeepServerCooldown: true}}
+				}
+				return spRes
 			},
 		}}
 		return res
 
 	case 10:
+		if startX == destX && startY == destY {
+			return ActionResult{}
+		}
 		if d.rCharges <= 0 {
 			return ActionResult{}
 		}
 		d.rCharges--
+		recharge := int64(math.Round(6000 * (1.0 - ctx.CDRPct)))
+		if recharge < 1000 {
+			recharge = 1000
+		}
+		d.rRechargeMS = recharge
 		if d.rNextChargeAt == 0 {
-			d.rNextChargeAt = now + 6000
+			d.rNextChargeAt = now + recharge
 		}
 		res := d.castCostLocked(ctx, now)
-		tx, ty := Aimed(startX, startY, destX, destY, 480, false)
+		tx, ty := Aimed(startX, startY, destX, destY, 480, true)
 		res.Skills = []SkillEvent{{Template: ddSkillR, StartX: startX, StartY: startY, DestX: tx, DestY: ty}}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: ddSkillR, CooldownMS: 3000}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: ddSkillR, CooldownMS: 3000, ExactCooldown: true, HasCount: true, Count: int8(d.rCharges), NextChargeMS: uint64(d.rNextChargeAt)}}
+		res.EraseProjectiles = []EraseProjectileEvent{{
+			Shape:     "strip",
+			Camp:      ctx.Camp,
+			StartX:    startX,
+			StartY:    startY,
+			DestX:     tx,
+			DestY:     ty,
+			Radius:    480,
+			HalfWidth: 60,
+		}}
 		res.Fires = []FireEvent{{
 			Template:     ddBulletR,
 			StartX:       startX,
 			StartY:       startY,
 			DestX:        tx,
 			DestY:        ty,
-			Speed:        300,
+			Speed:        1600, // 480px / 0.3s
+			HitRadius:    96,
 			DamageMult:   1.87,
 			School:       "physical",
 			Piercing:     true,

@@ -405,6 +405,9 @@ func (bs *BattleState) resetDeathRoundLocked(positions map[uint32]*MemberPos, no
 		s.MP = s.MaxMP
 		s.Shield = 0
 		s.ShieldBuckets = nil
+		s.LedgerDamage = 0
+		s.LedgerHealing = 0
+		s.LedgerSource = 0
 		s.RespawnAt = 0
 		s.DamageImmuneUntil = bs.IntroUntil
 		s.DamageReduceUntil = 0

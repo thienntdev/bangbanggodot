@@ -50,6 +50,13 @@ type SonTinhBehavior struct {
 
 	spawnBuffSent bool
 
+	readyActive   bool
+	readySlot     uint8
+	readyAtMS     int64
+	readyDestX    int16
+	readyDestY    int16
+	readyTargetID uint32
+
 	rageEndMS      int64
 	rageEndPending bool
 
@@ -60,6 +67,7 @@ type SonTinhBehavior struct {
 	formLanded   bool
 	formDestX    int16
 	formDestY    int16
+	savedHP      int32
 
 	curses []sonCurseState
 }
@@ -75,6 +83,9 @@ func (s *SonTinhBehavior) OnSpawn(ctx *ActorContext) {
 	defer s.mu.Unlock()
 
 	s.spawnBuffSent = false
+	s.readyActive = false
+	s.readySlot = 0
+	s.readyAtMS = 0
 	s.rageEndMS = 0
 	s.rageEndPending = false
 	s.formPhase = ""
@@ -82,7 +93,157 @@ func (s *SonTinhBehavior) OnSpawn(ctx *ActorContext) {
 	s.formActiveMS = 0
 	s.formEndMS = 0
 	s.formLanded = false
+	s.savedHP = 0
 	s.curses = nil
+}
+
+// IsMoveLocked returns true while Sơn Tinh is in a 100ms ready windup (Boulder or Space).
+func (s *SonTinhBehavior) IsMoveLocked(nowMs int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readyActive && nowMs < s.readyAtMS
+}
+
+func (s *SonTinhBehavior) fireBasicVolleyLocked(ctx *ActorContext, now int64, isBoulder bool, destX, destY int16) ActionResult {
+	tpl := sonBasicSpear
+	rng := 580.0
+	dmgMult := 1.5
+	speed := int16(870)
+	if isBoulder {
+		tpl = sonBasicBoulder
+		rng = 552.0
+		dmgMult = 1.0
+		speed = int16(828)
+	}
+	lifesteal := 0.25
+	if s.rageEndPending && now < s.rageEndMS {
+		lifesteal = 0.50
+	}
+	tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, int16(rng), false)
+	var res ActionResult
+	if s.rageEndPending && now < s.rageEndMS {
+		atk := 100.0
+		if ctx.PhysAttack > 0 {
+			atk = ctx.PhysAttack
+		} else if ctx.Config != nil && ctx.Config.Combat.Attack > 0 {
+			atk = ctx.Config.Combat.Attack
+		}
+		budget := &VolleyBudget{
+			MaxRaw: atk * dmgMult,
+			Used:   make(map[uint32]float64),
+		}
+		angles := []float64{0, -15, 15}
+		baseAngle := math.Atan2(float64(ty-ctx.PosY), float64(tx-ctx.PosX))
+		for _, deg := range angles {
+			rad := baseAngle + deg*math.Pi/180.0
+			dx := ctx.PosX + int16(math.Round(math.Cos(rad)*rng))
+			dy := ctx.PosY + int16(math.Round(math.Sin(rad)*rng))
+			structMult := 0.0
+			if isBoulder {
+				structMult = 0.25
+			}
+			res.Fires = append(res.Fires, FireEvent{
+				Template:         tpl,
+				StartX:           ctx.PosX,
+				StartY:           ctx.PosY,
+				DestX:            dx,
+				DestY:            dy,
+				Speed:            speed,
+				DamageMult:       dmgMult,
+				School:           "physical",
+				Basic:            true,
+				Lifesteal:        lifesteal,
+				PreMissingPct:    0.03,
+				StopAtWalls:      true,
+				IgnoreArmor:      isBoulder,
+				StructureDmgMult: structMult,
+				Budget:           budget,
+			})
+		}
+	} else {
+		structMult := 0.0
+		if isBoulder {
+			structMult = 0.25
+		}
+		res.Fires = append(res.Fires, FireEvent{
+			Template:         tpl,
+			StartX:           ctx.PosX,
+			StartY:           ctx.PosY,
+			DestX:            tx,
+			DestY:            ty,
+			Speed:            speed,
+			DamageMult:       dmgMult,
+			School:           "physical",
+			Basic:            true,
+			Lifesteal:        lifesteal,
+			PreMissingPct:    0.03,
+			StopAtWalls:      true,
+			IgnoreArmor:      isBoulder,
+			StructureDmgMult: structMult,
+		})
+	}
+	return res
+}
+
+func (s *SonTinhBehavior) endRageLocked(ctx *ActorContext) ActionResult {
+	s.rageEndPending = false
+	res := ActionResult{
+		Cooldowns: []CooldownEvent{{
+			SlotNo:     1,
+			SkillID:    sonSkillE,
+			CooldownMS: 8000,
+		}},
+		Buffs: []BuffEvent{{
+			TargetID:   ctx.ActorID,
+			TemplateID: sonBuffEClear,
+			Stacks:     1,
+			DurationMS: 500,
+		}},
+	}
+	for _, bid := range sonRageBuffs {
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID:   ctx.ActorID,
+			TemplateID: bid,
+			InstID:     bid,
+			Remove:     true,
+		})
+	}
+	return res
+}
+
+func (s *SonTinhBehavior) endFormLocked(ctx *ActorContext) ActionResult {
+	s.formPhase = ""
+	restoredHP := s.savedHP
+	s.savedHP = 0
+	res := ActionResult{
+		SetSelfHP: restoredHP,
+		Cooldowns: []CooldownEvent{{
+			SlotNo:     2,
+			SkillID:    sonSkillSpace,
+			CooldownMS: 30000,
+		}},
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 0, SkillID: sonBasicSpear},
+			{SlotNo: 2, SkillID: sonSkillSpace},
+		},
+	}
+	for _, bid := range append([]uint32{sonSkillSpace, 326306, 326307, 326308}, sonActiveBuffs...) {
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID:   ctx.ActorID,
+			TemplateID: bid,
+			InstID:     bid,
+			Remove:     true,
+		})
+	}
+	for _, bid := range sonEndBuffs {
+		res.Buffs = append(res.Buffs, BuffEvent{
+			TargetID:   ctx.ActorID,
+			TemplateID: bid,
+			Stacks:     1,
+			DurationMS: 1000,
+		})
+	}
+	return res
 }
 
 func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
@@ -92,89 +253,50 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	now := time.Now().UnixMilli()
 	switch slotNo {
 	case 0:
-		if s.formPhase == "gathering" {
+		if s.formPhase == "gathering" || s.readyActive {
 			return ActionResult{}
 		}
-		isBoulder := s.formPhase == "active"
-		tpl := sonBasicSpear
-		rng := 580.0
-		dmgMult := 1.5
-		speed := int16(870) // 580 * 1.5
-		if isBoulder {
-			tpl = sonBasicBoulder
-			rng = 552.0
-			dmgMult = 1.0
-			speed = int16(828) // 552 * 1.5
-		}
-		lifesteal := 0.25
-		if s.rageEndPending && now < s.rageEndMS {
-			lifesteal = 0.50
-		}
-
-		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, int16(rng), false)
-		res := ActionResult{BypassMPCost: true}
-		if isBoulder {
-			res.Objects = append(res.Objects, ObjectEvent{
-				Template: sonObjBoulder,
-				PosX:     ctx.PosX,
-				PosY:     ctx.PosY,
-				Camp:     ctx.Camp,
-				OwnerID:  ctx.ActorID,
-				LifeMS:   300,
-			})
-		}
-
-		if s.rageEndPending && now < s.rageEndMS {
-			atk := 100.0
-			if ctx.Config != nil && ctx.Config.Combat.Attack > 0 {
-				atk = ctx.Config.Combat.Attack
+		if s.formPhase == "active" {
+			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 552, false)
+			s.readyActive = true
+			s.readySlot = 0
+			s.readyAtMS = now + 100
+			s.readyDestX = tx
+			s.readyDestY = ty
+			s.readyTargetID = targetID
+			return ActionResult{
+				BypassMPCost: true,
+				Skills: []SkillEvent{{
+					Template: sonBasicBoulder,
+					TargetID: targetID,
+					StartX:   ctx.PosX,
+					StartY:   ctx.PosY,
+					DestX:    tx,
+					DestY:    ty,
+					Ready:    1,
+				}},
+				Objects: []ObjectEvent{{
+					Template: sonObjBoulder,
+					PosX:     tx,
+					PosY:     ty,
+					Camp:     ctx.Camp,
+					OwnerID:  ctx.ActorID,
+					LifeMS:   500,
+				}},
 			}
-			budget := &VolleyBudget{
-				MaxRaw: atk * dmgMult,
-				Used:   make(map[uint32]float64),
-			}
-			angles := []float64{0, -15, 15}
-			baseAngle := math.Atan2(float64(ty-ctx.PosY), float64(tx-ctx.PosX))
-			for _, deg := range angles {
-				rad := baseAngle + deg*math.Pi/180.0
-				dx := ctx.PosX + int16(math.Round(math.Cos(rad)*rng))
-				dy := ctx.PosY + int16(math.Round(math.Sin(rad)*rng))
-				res.Fires = append(res.Fires, FireEvent{
-					Template:   tpl,
-					StartX:     ctx.PosX,
-					StartY:     ctx.PosY,
-					DestX:      dx,
-					DestY:      dy,
-					Speed:      speed,
-					DamageMult: dmgMult,
-					School:     "physical",
-					Basic:      true,
-					Lifesteal:  lifesteal,
-					Budget:     budget,
-				})
-			}
-		} else {
-			res.Fires = append(res.Fires, FireEvent{
-				Template:   tpl,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      tx,
-				DestY:      ty,
-				Speed:      speed,
-				DamageMult: dmgMult,
-				School:     "physical",
-				Basic:      true,
-				Lifesteal:  lifesteal,
-			})
 		}
+		res := s.fireBasicVolleyLocked(ctx, now, false, destX, destY)
+		res.BypassMPCost = true
 		return res
 
 	case 1:
+		if (s.rageEndPending && now < s.rageEndMS) || s.formPhase == "gathering" || s.readyActive {
+			return ActionResult{}
+		}
 		s.rageEndMS = now + 4000
 		s.rageEndPending = true
 		res := ActionResult{
-			BypassMPCost:   true,
-			BypassCooldown: true,
+			BypassMPCost: true,
 			Skills: []SkillEvent{{
 				Template: sonSkillE,
 				TargetID: ctx.ActorID,
@@ -195,66 +317,28 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		return res
 
 	case 2:
-		if s.formPhase != "" {
+		if s.formPhase != "" || s.readyActive {
 			return ActionResult{}
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
-		lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
-
-		s.formPhase = "gathering"
-		s.formLandMS = now + 1000
-		s.formActiveMS = now + 2600
-		s.formEndMS = now + 14600
-		s.formLanded = false
-		s.formDestX = lx
-		s.formDestY = ly
-
-		res := ActionResult{
-			BypassMPCost:   true,
-			BypassCooldown: true,
-			ImmuneMS:       2600,
-			HealSelfMaxPct: 1.0,
-			Moves: []MoveEvent{{
-				TargetID: 0,
-				DestX:    lx,
-				DestY:    ly,
-				Speed:    0,
-				MoveType: 3,
-			}},
+		s.readyActive = true
+		s.readySlot = 2
+		s.readyAtMS = now + 100
+		s.readyDestX = tx
+		s.readyDestY = ty
+		s.readyTargetID = targetID
+		return ActionResult{
+			BypassMPCost: true,
 			Skills: []SkillEvent{{
 				Template: sonSkillSpace,
 				TargetID: ctx.ActorID,
 				StartX:   ctx.PosX,
 				StartY:   ctx.PosY,
-				DestX:    lx,
-				DestY:    ly,
-			}},
-			SlotSwaps: []SlotSwapEvent{{
-				SlotNo:  2,
-				SkillID: sonSkillSpForm,
-			}},
-			Objects: []ObjectEvent{{
-				Template: sonObjGather,
-				PosX:     lx,
-				PosY:     ly,
-				Camp:     ctx.Camp,
-				OwnerID:  ctx.ActorID,
-				LifeMS:   2600,
+				DestX:    tx,
+				DestY:    ty,
+				Ready:    1,
 			}},
 		}
-		for _, bid := range sonGatherBuffs {
-			dur := uint32(14600)
-			if bid == 326304 || bid == 326305 {
-				dur = 2600
-			}
-			res.Buffs = append(res.Buffs, BuffEvent{
-				TargetID:   ctx.ActorID,
-				TemplateID: bid,
-				Stacks:     1,
-				DurationMS: dur,
-			})
-		}
-		return res
 
 	case 3, 10:
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
@@ -314,18 +398,58 @@ func (s *SonTinhBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 			DurationMS: 1000,
 		})
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:      "circle",
-			Template:   sonBasicBoulder,
-			StartX:     ctx.TargetX,
-			StartY:     ctx.TargetY,
-			DestX:      ctx.TargetX,
-			DestY:      ctx.TargetY,
-			Radius:     120,
-			School:     "physical",
-			DamageMult: 1.0,
-			Basic:      true,
-			OnHitBuffs: []uint32{sonBuffSlow},
+			Shape:               "circle",
+			Template:            sonBasicBoulder,
+			ExcludeTargetID:     targetID,
+			StartX:              ctx.TargetX,
+			StartY:              ctx.TargetY,
+			DestX:               ctx.TargetX,
+			DestY:               ctx.TargetY,
+			Radius:              120,
+			ExactCenter:         true,
+			School:              "physical",
+			DamageMult:          1.0,
+			IgnoreArmor:         true,
+			ExtraTrueMissingPct: 0.03,
+			StructureDmgMult:    0.25,
+			Basic:               true,
+			OnHitBuffs:          []uint32{sonPassiveMark, sonBuffSlow},
 		})
+	}
+	return res
+}
+
+func (s *SonTinhBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var res ActionResult
+	if s.formPhase == "active" && (ctx.Rescued || ctx.HP <= 1 || ctx.Killed) {
+		endRes := s.endFormLocked(ctx)
+		res.SetSelfHP = endRes.SetSelfHP
+		res.Cooldowns = append(res.Cooldowns, endRes.Cooldowns...)
+		res.SlotSwaps = append(res.SlotSwaps, endRes.SlotSwaps...)
+		res.Buffs = append(res.Buffs, endRes.Buffs...)
+	}
+	if ctx.Killed {
+		if s.readyActive {
+			tpl := sonBasicBoulder
+			if s.readySlot == 2 {
+				tpl = sonSkillSpace
+				res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+					SlotNo:     2,
+					SkillID:    sonSkillSpace,
+					CooldownMS: 30000,
+				})
+			}
+			s.readyActive = false
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: tpl})
+		}
+		if s.rageEndPending {
+			endRage := s.endRageLocked(ctx)
+			res.Cooldowns = append(res.Cooldowns, endRage.Cooldowns...)
+			res.Buffs = append(res.Buffs, endRage.Buffs...)
+		}
 	}
 	return res
 }
@@ -345,35 +469,112 @@ func (s *SonTinhBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 	}
 
+	if s.readyActive {
+		if ctx.Controlled || ctx.AttackerDead {
+			slot := s.readySlot
+			s.readyActive = false
+			tpl := sonBasicBoulder
+			if slot == 2 {
+				tpl = sonSkillSpace
+				res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+					SlotNo:     2,
+					SkillID:    sonSkillSpace,
+					CooldownMS: 30000,
+				})
+			}
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: tpl})
+		} else if nowMs >= s.readyAtMS {
+			slot := s.readySlot
+			dx, dy := s.readyDestX, s.readyDestY
+			s.readyActive = false
+			if slot == 0 {
+				fireRes := s.fireBasicVolleyLocked(ctx, nowMs, true, dx, dy)
+				res.Fires = append(res.Fires, fireRes.Fires...)
+			} else if slot == 2 {
+				lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, dx, dy, ctx.Bounds)
+				saved := ctx.HP
+				if saved <= 0 && ctx.Config != nil {
+					saved = ctx.Config.HP
+				}
+				if saved <= 0 {
+					saved = 1
+				}
+				s.savedHP = saved
+				s.formPhase = "gathering"
+				s.formLandMS = nowMs + 1000
+				s.formActiveMS = nowMs + 2600
+				s.formEndMS = nowMs + 14600
+				s.formLanded = false
+				s.formDestX = lx
+				s.formDestY = ly
+
+				res.ImmuneMS = 2600
+				res.HealSelfMaxPct = 1.0
+				res.Moves = append(res.Moves, MoveEvent{
+					TargetID: 0,
+					DestX:    lx,
+					DestY:    ly,
+					Speed:    0,
+					MoveType: 5,
+				})
+				res.Skills = append(res.Skills, SkillEvent{
+					Template: sonSkillSpace,
+					TargetID: ctx.ActorID,
+					StartX:   ctx.PosX,
+					StartY:   ctx.PosY,
+					DestX:    lx,
+					DestY:    ly,
+				})
+				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+					SlotNo:  2,
+					SkillID: sonSkillSpForm,
+				})
+				res.Objects = append(res.Objects, ObjectEvent{
+					Template: sonObjGather,
+					PosX:     lx,
+					PosY:     ly,
+					Camp:     ctx.Camp,
+					OwnerID:  ctx.ActorID,
+					LifeMS:   1000,
+				})
+				for _, bid := range sonGatherBuffs {
+					dur := uint32(14600)
+					if bid == 326304 || bid == 326305 {
+						dur = 2600
+					}
+					res.Buffs = append(res.Buffs, BuffEvent{
+						TargetID:   ctx.ActorID,
+						TemplateID: bid,
+						Stacks:     1,
+						DurationMS: dur,
+					})
+				}
+			}
+		}
+	}
+
 	if s.rageEndPending && nowMs >= s.rageEndMS {
-		s.rageEndPending = false
-		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
-			SlotNo:     1,
-			SkillID:    sonSkillE,
-			CooldownMS: 8000,
-		})
-		res.Buffs = append(res.Buffs, BuffEvent{
-			TargetID:   ctx.ActorID,
-			TemplateID: sonBuffEClear,
-			Stacks:     1,
-			DurationMS: 500,
-		})
+		endRage := s.endRageLocked(ctx)
+		res.Cooldowns = append(res.Cooldowns, endRage.Cooldowns...)
+		res.Buffs = append(res.Buffs, endRage.Buffs...)
 	}
 
 	if s.formPhase == "gathering" {
 		if !s.formLanded && nowMs >= s.formLandMS {
 			s.formLanded = true
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
-				Shape:      "circle",
-				Template:   sonSkillSpace,
-				StartX:     s.formDestX,
-				StartY:     s.formDestY,
-				DestX:      s.formDestX,
-				DestY:      s.formDestY,
-				Radius:     168,
-				School:     "physical",
-				DamageMult: 3.51,
-				OnHitBuffs: []uint32{sonBuffStun},
+				Shape:            "circle",
+				Template:         sonSkillSpace,
+				StartX:           s.formDestX,
+				StartY:           s.formDestY,
+				DestX:            s.formDestX,
+				DestY:            s.formDestY,
+				Radius:           168,
+				ExactCenter:      true,
+				School:           "physical",
+				DamageMult:       3.51,
+				StructureDmgMult: 0.25,
+				OnHitBuffs:       []uint32{sonBuffStun},
 			})
 			res.Objects = append(res.Objects, ObjectEvent{
 				Template: sonObjLand,
@@ -386,6 +587,10 @@ func (s *SonTinhBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		}
 		if nowMs >= s.formActiveMS {
 			s.formPhase = "active"
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+				SlotNo:  0,
+				SkillID: sonBasicBoulder,
+			})
 			for _, bid := range sonActiveBuffs {
 				dur := uint32(12000)
 				if bid == 326309 || bid == 326310 || bid == 326316 {
@@ -400,28 +605,11 @@ func (s *SonTinhBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			}
 		}
 	} else if s.formPhase == "active" && nowMs >= s.formEndMS {
-		s.formPhase = ""
-		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
-			SlotNo:     2,
-			SkillID:    sonSkillSpace,
-			CooldownMS: 30000,
-		})
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
-			SlotNo:  2,
-			SkillID: sonSkillSpace,
-		})
-		for _, bid := range sonEndBuffs {
-			dur := uint32(1000)
-			if bid == 326341 {
-				dur = 100
-			}
-			res.Buffs = append(res.Buffs, BuffEvent{
-				TargetID:   ctx.ActorID,
-				TemplateID: bid,
-				Stacks:     1,
-				DurationMS: dur,
-			})
-		}
+		endRes := s.endFormLocked(ctx)
+		res.SetSelfHP = endRes.SetSelfHP
+		res.Cooldowns = append(res.Cooldowns, endRes.Cooldowns...)
+		res.SlotSwaps = append(res.SlotSwaps, endRes.SlotSwaps...)
+		res.Buffs = append(res.Buffs, endRes.Buffs...)
 	}
 
 	remaining := s.curses[:0]
@@ -430,41 +618,50 @@ func (s *SonTinhBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		if !c.marked && nowMs >= c.markMS {
 			c.marked = true
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
-				Shape:      "circle",
-				Template:   sonSkillR,
-				StartX:     c.x,
-				StartY:     c.y,
-				DestX:      c.x,
-				DestY:      c.y,
-				Radius:     168,
-				OnHitBuffs: []uint32{sonBuffCurse1, sonBuffCurse2, sonBuffCurse3},
+				Shape:       "circle",
+				Template:    sonSkillR,
+				StartX:      c.x,
+				StartY:      c.y,
+				DestX:       c.x,
+				DestY:       c.y,
+				Radius:      168,
+				ExactCenter: true,
+				NoDamage:    true,
+				OnHitBuffs:  []uint32{sonBuffCurse1, sonBuffCurse2, sonBuffCurse3},
 			})
 		}
 		if !c.petrified && nowMs >= c.petrifyMS {
 			c.petrified = true
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
-				Shape:      "circle",
-				Template:   sonSkillR,
-				StartX:     c.x,
-				StartY:     c.y,
-				DestX:      c.x,
-				DestY:      c.y,
-				Radius:     168,
-				OnHitBuffs: []uint32{sonBuffPetrify},
+				Shape:                   "circle",
+				Template:                sonSkillR,
+				StartX:                  c.x,
+				StartY:                  c.y,
+				DestX:                   c.x,
+				DestY:                   c.y,
+				Radius:                  5000,
+				ExactCenter:             true,
+				NoDamage:                true,
+				RequireTargetBuff:       sonBuffCurse2,
+				RequireTargetBuffCaster: ctx.ActorID,
+				OnHitBuffs:              []uint32{sonBuffPetrify},
 			})
 		}
 		if nowMs >= c.endMS {
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
-				Shape:      "circle",
-				Template:   sonSkillR,
-				StartX:     c.x,
-				StartY:     c.y,
-				DestX:      c.x,
-				DestY:      c.y,
-				Radius:     168,
-				School:     "physical",
-				DamageMult: 2.23,
-				OnHitBuffs: []uint32{sonBuffCurseEnd},
+				Shape:                   "circle",
+				Template:                sonSkillR,
+				StartX:                  c.x,
+				StartY:                  c.y,
+				DestX:                   c.x,
+				DestY:                   c.y,
+				Radius:                  5000,
+				ExactCenter:             true,
+				School:                  "physical",
+				DamageMult:              2.23,
+				RequireTargetBuff:       sonBuffCurse2,
+				RequireTargetBuffCaster: ctx.ActorID,
+				OnHitBuffs:              []uint32{sonBuffCurseEnd},
 			})
 			continue
 		}

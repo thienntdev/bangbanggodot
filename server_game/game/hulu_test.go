@@ -38,38 +38,44 @@ func TestHuluPassiveEShieldConvertSpaceAndRTurret(t *testing.T) {
 	beh := NewTankBehavior(10000037).(*HuluBehavior)
 	beh.OnSpawn(ctx)
 
-	// 0. Basic attack 311100: energy 1.0x, BypassMPCost
+	// 0. OnSpawnResult + Basic attack 311100: energy 1.0x, BypassMPCost, Slot 0 ExactCooldown
+	spRes := beh.OnSpawnResult(ctx)
+	if len(spRes.Buffs) != 1 || spRes.Buffs[0].TemplateID != huluPassiveBuff {
+		t.Fatalf("expected passive buff 311101 on spawn, got %+v", spRes.Buffs)
+	}
+	ctx.FireIntervalMS = 670
 	b := beh.OnUseSkill(ctx, 0, 0, 800, 500)
-	if !b.BypassMPCost || len(b.Fires) != 1 || b.Fires[0].School != "energy" || b.Fires[0].DamageMult != 1.0 {
+	if !b.BypassMPCost || len(b.Fires) != 1 || b.Fires[0].School != "energy" || b.Fires[0].DamageMult != 1.0 ||
+		len(b.Cooldowns) != 1 || b.Cooldowns[0].SlotNo != 0 || b.Cooldowns[0].CooldownMS != 670 || !b.Cooldowns[0].ExactCooldown {
 		t.Fatalf("unexpected basic attack: %+v", b)
 	}
 
-	// 1. E (311201): 2.25 * 227 = 511 shield + 4 buffs
+	// 1. E (311201): 2.25 * 227 = 511 timed shield + 4 buffs
 	eRes := beh.OnUseSkill(ctx, 1, ctx.ActorID, 500, 500)
-	if !eRes.BypassMPCost || len(eRes.Shields) != 1 || eRes.Shields[0].Amount != 511 || len(eRes.Buffs) != 4 {
+	if !eRes.BypassMPCost || len(eRes.Shields) != 1 || eRes.Shields[0].Amount != 511 || eRes.Shields[0].DurationMS != 6000 || len(eRes.Buffs) != 4 {
 		t.Fatalf("unexpected E shield cast: %+v", eRes)
 	}
 
-	// E conversion tick after 1200ms: converts 0.45 * 227 = 102 shield to heal
+	// E conversion tick after 1200ms: converts 0.45 * 227 = 102 shield to heal via AreaHitEvent
 	beh.mu.Lock()
 	tConv := beh.eNextConvertMS
 	beh.mu.Unlock()
 	tkConv := beh.OnTick(ctx, tConv)
-	if len(tkConv.Shields) != 1 || tkConv.Shields[0].Amount != -102 || tkConv.HealSelfMaxPct <= 0 {
+	if len(tkConv.Shields) != 1 || tkConv.Shields[0].Amount != -102 || len(tkConv.AreaHits) != 1 || tkConv.AreaHits[0].AllyHealMult <= 0 {
 		t.Fatalf("expected E shield conversion tick, got %+v", tkConv)
 	}
 
-	// 2. Space (311301): places 4000ms SceneItem + 2 buffs (311312, 311313)
+	// 2. Space (311301): places 4000ms SceneItem + immediate AreaHit AllyBuffs (311312, 311313)
 	sp := beh.OnUseSkill(ctx, 2, 0, 600, 500)
-	if !sp.BypassMPCost || len(sp.Objects) != 1 || sp.Objects[0].Template != huluSkillSpace || sp.Objects[0].LifeMS != 4000 || len(sp.Buffs) != 2 {
+	if !sp.BypassMPCost || len(sp.Objects) != 1 || sp.Objects[0].Template != huluSkillSpace || sp.Objects[0].LifeMS != 4000 || len(sp.AreaHits) != 1 || len(sp.AreaHits[0].AllyBuffs) != 2 {
 		t.Fatalf("unexpected Space cast: %+v", sp)
 	}
 	beh.mu.Lock()
 	tSp := beh.spaceNextHealMS
 	beh.mu.Unlock()
 	tkSp := beh.OnTick(ctx, tSp)
-	if tkSp.HealSelfMaxPct <= 0 || len(tkSp.Buffs) < 2 {
-		t.Fatalf("expected Space heal & DR/CC-immune refresh on tick, got %+v", tkSp)
+	if len(tkSp.AreaHits) != 1 || tkSp.AreaHits[0].AllyHealMult != 0.5 || len(tkSp.AreaHits[0].AllyBuffs) != 2 {
+		t.Fatalf("expected Space heal & DR/CC-immune refresh AreaHit on tick, got %+v", tkSp)
 	}
 
 	// 3. R (311401): places 10000ms turret object & fires 0.5x energy ray on tick
@@ -85,10 +91,10 @@ func TestHuluPassiveEShieldConvertSpaceAndRTurret(t *testing.T) {
 		t.Fatalf("expected R turret fire on tick, got %+v", tkTurret)
 	}
 
-	// Turret hit applies slow 311412
+	// Turret hit applies stackable slow 311412 (Stacks: 0)
 	hit := beh.OnBulletHit(ctx, huluTurretRay, 2002)
-	if len(hit.Buffs) != 1 || hit.Buffs[0].TemplateID != huluBuffRSlow {
-		t.Fatalf("expected slow buff 311412 on turret ray hit, got %+v", hit)
+	if len(hit.Buffs) != 1 || hit.Buffs[0].TemplateID != huluBuffRSlow || hit.Buffs[0].Stacks != 0 {
+		t.Fatalf("expected stackable slow buff 311412 on turret ray hit, got %+v", hit)
 	}
 
 	// 4. Passive Hóa Sinh Thuật (311111) every 3000ms
@@ -96,7 +102,13 @@ func TestHuluPassiveEShieldConvertSpaceAndRTurret(t *testing.T) {
 	tPass := beh.passiveNextMS
 	beh.mu.Unlock()
 	tkPass := beh.OnTick(ctx, tPass)
-	if tkPass.HealSelfMaxPct <= 0 || len(tkPass.Skills) == 0 || tkPass.Skills[0].Template != huluPassiveHeal {
-		t.Fatalf("expected passive heal 311111 on tick, got %+v", tkPass)
+	foundPass := false
+	for _, ah := range tkPass.AreaHits {
+		if ah.Template == huluPassiveHeal && ah.AllyHealMult == 0.5 {
+			foundPass = true
+		}
+	}
+	if !foundPass || len(tkPass.Skills) == 0 || tkPass.Skills[0].Template != huluPassiveHeal {
+		t.Fatalf("expected passive heal 311111 AreaHit on tick, got %+v", tkPass)
 	}
 }

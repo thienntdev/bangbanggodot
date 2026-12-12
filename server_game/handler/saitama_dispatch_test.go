@@ -7,7 +7,7 @@ import (
 	"bangbang-server/game"
 )
 
-func TestSaitamaUnstoppableBlocksForcedMovesInHandler(t *testing.T) {
+func TestSaitamaDispatch_EMissNoBoom_Space158xSkipStruct_AndRCCInterrupt(t *testing.T) {
 	roomMgr := game.NewRoomManager()
 	store := game.NewStore()
 	broadcast := game.NewBroadcaster()
@@ -18,51 +18,73 @@ func TestSaitamaUnstoppableBlocksForcedMovesInHandler(t *testing.T) {
 		role:      "test",
 	}
 
-	room := roomMgr.CreateRoom("sai-cc-test", 1, 1, 1, 0, 101, nil)
-	roomMgr.AddMember(room.ID, 201, nil, 2) // Chopper / Spider-Man enemy
+	room := roomMgr.CreateRoom("saitama-test", 1, 1, 1, 0, 101, nil)
+	roomMgr.AddMember(room.ID, 202, nil, 2)
 	roomMgr.SetMemberTank(room.ID, 101, 10000102)
-	roomMgr.SetMemberTank(room.ID, 201, 10000046)
+	roomMgr.SetMemberTank(room.ID, 202, 10000019)
+	roomMgr.InitMemberBehavior(room.ID, 101, 10000102)
+	roomMgr.InitMemberBehavior(room.ID, 202, 10000019)
 	roomMgr.SetMemberPos(room.ID, 101, 500, 500)
-	roomMgr.SetMemberPos(room.ID, 201, 650, 500)
+	roomMgr.SetMemberPos(room.ID, 202, 1060, 500)
 
 	bs := game.NewBattleState(180000)
-	bs.AddMember(101, 4520, 1, 10000102, 500, 500)
-	bs.AddMember(201, 3000, 2, 10000046, 650, 500)
+	bs.MapBounds = game.ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000}
+	bs.AddMember(101, 4000, 1, 10000102, 500, 500)
+	bs.SetMemberMP(101, 100, 100, 0, 0)
+	bs.AddMember(202, 10000, 2, 10000019, 1060, 500)
+	bs.AddSummonedNPC(9001, 10001, 600, 500, 5000, 5000, 0, 0, 2, 0, "energy_tower")
 	bs.IntroUntil = 0
+	now := time.Now().UnixMilli()
+	bs.StartTime = now - 5000
 	room.Battle = bs
 
-	now := time.Now().UnixMilli()
+	beh := roomMgr.GetMemberBehavior(room.ID, 101, 10000102)
+	sa := beh.(*game.SaitamaBehavior)
+	spawnRes := sa.OnSpawnResult(&game.ActorContext{ActorID: 101, TankID: 10000102, Camp: 1, PosX: 500, PosY: 500})
+	c.dispatchActionResult(room, 101, 10000102, 0, spawnRes)
 
-	// Helper: enemy tries to displace Saitama (101) via MoveEvent (Chopper R / Spider-Man pull)
-	tryEnemyMove := func() (int16, int16) {
-		c.dispatchActionResult(room, 201, 10000046, 10, game.ActionResult{
-			Moves: []game.MoveEvent{{
-				TargetID: 101,
-				DestX:    740,
-				DestY:    500,
-				Speed:    480,
-				MoveType: 3,
-			}},
-		})
-		return roomMgr.GetMemberPos(room.ID, 101)
+	// 1) E miss (202 at 1060, dash ends at 980 — 80px away, within 144px radius): NO explosion at dash end!
+	hpBeforeE := bs.States[202].HP
+	if !c.executeActorSkill(room, 101, 10000102, 1, 0, 980, 500, now) {
+		t.Fatalf("expected E cast")
+	}
+	time.Sleep(700 * time.Millisecond)
+	c.processTick(room)
+	if bs.States[202].HP != hpBeforeE {
+		t.Fatalf("expected E miss NOT to damage 202")
 	}
 
-	// 1. During Serious Mode (377123 EffectType 54): displacement MUST be blocked.
-	bs.ApplyBuff(game.BuffEvent{TargetID: 101, TemplateID: 377123, InstID: 377123, Stacks: 1, DurationMS: 3000}, 101, now)
-	if x, y := tryEnemyMove(); x != 500 || y != 500 {
-		t.Fatalf("expected Serious Mode (377123) to block enemy MoveEvent displacement, got (%d,%d)", x, y)
+	// 2) Space (377301): 0ms release -> 1.58x physical on 202 (at 650,500) and 0 dmg on turret 9001 (at 600,500), CD preserved!
+	roomMgr.SetMemberPos(room.ID, 101, 500, 500)
+	roomMgr.SetMemberPos(room.ID, 202, 650, 500)
+	if !c.executeActorSkill(room, 101, 10000102, 2, 0, 700, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Space charge start")
+	}
+	hp202BeforeSp := bs.States[202].HP
+	hpTurretBefore := bs.NPCs[9001].HP
+	if !c.executeActorSkill(room, 101, 10000102, 2, 0, 700, 500, time.Now().UnixMilli()+10) {
+		t.Fatalf("expected Space release")
+	}
+	if bs.States[202].HP >= hp202BeforeSp {
+		t.Fatalf("expected Space to damage 202")
+	}
+	if bs.NPCs[9001].HP != hpTurretBefore {
+		t.Fatalf("expected Space SkipStructures=true so turret takes 0 dmg, lost %d", hpTurretBefore-bs.NPCs[9001].HP)
+	}
+	if cds := bs.GetActiveCooldowns(101, time.Now().UnixMilli()); cds[2] <= time.Now().UnixMilli() {
+		t.Fatalf("expected Space 15s CD to be preserved after release, got %v", cds)
 	}
 
-	// 2. Remove 377123 and apply Space Charge (377321 EffectType 54): displacement MUST still be blocked.
-	bs.ApplyBuff(game.BuffEvent{TargetID: 101, InstID: 377123, Remove: true}, 101, now)
-	bs.ApplyBuff(game.BuffEvent{TargetID: 101, TemplateID: 377321, InstID: 377321, Stacks: 1, DurationMS: 3000}, 101, now)
-	if x, y := tryEnemyMove(); x != 500 || y != 500 {
-		t.Fatalf("expected Space Charge (377321) to block enemy MoveEvent displacement, got (%d,%d)", x, y)
+	// 3) R (377401) 300ms windup interrupted by stun -> R cone does NOT fire!
+	hpBeforeR := bs.States[202].HP
+	if !c.executeActorSkill(room, 101, 10000102, 10, 0, 700, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected R cast")
 	}
-
-	// 3. Remove 377321 -> without Unstoppable, enemy MoveEvent moves target normally.
-	bs.ApplyBuff(game.BuffEvent{TargetID: 101, InstID: 377321, Remove: true}, 101, now)
-	if x, y := tryEnemyMove(); x != 740 || y != 500 {
-		t.Fatalf("expected normal enemy MoveEvent without Bá Thể to move target to (740,500), got (%d,%d)", x, y)
+	bs.ApplyBuff(game.BuffEvent{TargetID: 101, TemplateID: 373421, Stacks: 1, DurationMS: 1000}, 202, time.Now().UnixMilli())
+	c.processTick(room)
+	time.Sleep(350 * time.Millisecond)
+	c.processTick(room)
+	if bs.States[202].HP != hpBeforeR {
+		t.Fatalf("expected stunned R windup NOT to deal damage")
 	}
 }

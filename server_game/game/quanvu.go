@@ -218,19 +218,76 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 						}
 						return ActionResult{
 							AreaHits: []AreaHitEvent{{
-								Shape:          "circle",
-								Template:       qvBuffEBleed,
-								TargetID:       targetID,
-								StartX:         lx,
-								StartY:         ly,
-								DestX:          lx,
-								DestY:          ly,
-								Radius:         96,
-								School:         "physical",
-								Periodic:       true,
-								DamageMult:     0.5,
-								LowHPThreshold: 0.50,
-								LowHPBonusMult: 1.25,
+								Shape:                   "circle",
+								Template:                qvBuffEBleed,
+								TargetID:                targetID,
+								StartX:                  lx,
+								StartY:                  ly,
+								DestX:                   lx,
+								DestY:                   ly,
+								Radius:                  96,
+								School:                  "physical",
+								Periodic:                true,
+								DamageMult:              0.5,
+								LowHPThreshold:          0.50,
+								LowHPBonusMult:          1.25,
+								RequireTargetBuff:       qvBuffEBleed,
+								RequireTargetBuffCaster: ctx.ActorID,
+							}},
+						}
+					},
+					RunEx: func(live *DelayedContext) ActionResult {
+						q.mu.Lock()
+						dead := q.lifeGen != gen
+						q.mu.Unlock()
+						if dead {
+							return ActionResult{}
+						}
+						tx, ty := lx, ly
+						if live != nil {
+							if live.IsTargetAlive != nil && !live.IsTargetAlive(targetID) {
+								return ActionResult{}
+							}
+							found := false
+							for _, a := range live.Actors {
+								if a.ID == targetID {
+									if !a.Alive {
+										return ActionResult{}
+									}
+									tx, ty = a.X, a.Y
+									found = true
+									break
+								}
+							}
+							if !found {
+								for _, n := range live.NPCs {
+									if n.ID == targetID {
+										if !n.Alive {
+											return ActionResult{}
+										}
+										tx, ty = n.X, n.Y
+										break
+									}
+								}
+							}
+						}
+						return ActionResult{
+							AreaHits: []AreaHitEvent{{
+								Shape:                   "circle",
+								Template:                qvBuffEBleed,
+								TargetID:                targetID,
+								StartX:                  tx,
+								StartY:                  ty,
+								DestX:                   tx,
+								DestY:                   ty,
+								Radius:                  96,
+								School:                  "physical",
+								Periodic:                true,
+								DamageMult:              0.5,
+								LowHPThreshold:          0.50,
+								LowHPBonusMult:          1.25,
+								RequireTargetBuff:       qvBuffEBleed,
+								RequireTargetBuffCaster: ctx.ActorID,
 							}},
 						}
 					},
@@ -358,8 +415,17 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 	case 2:
 		aimX, aimY := destX, destY
-		if a, ok := quanVuFindActor(ctx, targetID); ok {
-			if !a.Alive || a.Camp == ctx.Camp {
+		if len(ctx.Actors) > 0 {
+			a, ok := quanVuFindActor(ctx, targetID)
+			if !ok {
+				for _, n := range ctx.NPCs {
+					if n.ID == targetID {
+						a, ok = n, true
+						break
+					}
+				}
+			}
+			if !ok || !a.Alive || a.Camp == ctx.Camp || a.Untargetable {
 				return ActionResult{}
 			}
 			if math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) > 288 {

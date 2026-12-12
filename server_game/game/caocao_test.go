@@ -41,23 +41,27 @@ func TestCaoCaoRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("unexpected E explosion: %+v", eExpl)
 	}
 
-	// 3. R (366401): 4 aura buffs + 10 aura ticks (0.5x)
+	// 3. R (366401): 4 aura buffs + recursive 500ms aura ticker (0.5x)
 	rRes := cc.OnUseSkill(ctx, 10, 0, 500, 500)
-	if len(rRes.Buffs) != 4 || len(rRes.Delayed) != 10 {
+	if len(rRes.Buffs) != 4 || len(rRes.Delayed) != 1 || rRes.Delayed[0].RunEx == nil {
 		t.Fatalf("unexpected R result: %+v", rRes)
 	}
-	rTick := rRes.Delayed[0].Run()
-	if len(rTick.AreaHits) != 1 || rTick.AreaHits[0].DamageMult != 0.5 {
+	rTick := rRes.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
+	if len(rTick.AreaHits) != 1 || rTick.AreaHits[0].DamageMult != 0.5 || len(rTick.Delayed) != 1 {
 		t.Fatalf("unexpected R aura tick: %+v", rTick)
 	}
 
-	// 4. Space (366301): dash 960px/s -> hold buffs + 12 periodic ticks (0.2x)
+	// 4. Space (366301): 10ms ready -> dash 960px/s -> 20ms hold -> 12 periodic ticks (0.2x)
 	spRes := cc.OnUseSkill(ctx, 2, 202, 700, 500)
-	if len(spRes.Moves) != 1 || spRes.Moves[0].Speed != 960 || len(spRes.Delayed) != 1 {
+	if len(spRes.Delayed) != 1 || spRes.Delayed[0].RunEx == nil {
 		t.Fatalf("unexpected Space cast: %+v", spRes)
 	}
-	hold := spRes.Delayed[0].Run()
-	if len(hold.Delayed) != 13 || hold.Delayed[0].Run().AreaHits[0].DamageMult != 0.2 {
+	dashRes := spRes.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
+	if len(dashRes.Moves) != 1 || dashRes.Moves[0].Speed != 960 || len(dashRes.Delayed) < 1 {
+		t.Fatalf("unexpected Space dash: %+v", dashRes)
+	}
+	hold := dashRes.Delayed[len(dashRes.Delayed)-1].RunEx(nil)
+	if len(hold.Delayed) != 13 || hold.Delayed[0].RunEx(&DelayedContext{}).AreaHits[0].DamageMult != 0.2 {
 		t.Fatalf("unexpected Space hostage hold: %+v", hold)
 	}
 }

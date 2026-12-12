@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -36,15 +37,18 @@ type TimeHunterBehavior struct {
 	mu sync.Mutex
 
 	spawnBuffSent  bool
-	castEpoch      uint64
 	passiveReadyMS int64
 
-	rewindActive bool
-	rewindX      int16
-	rewindY      int16
-	rewindDmg    int32
+	rewindActive  bool
+	rewindX       int16
+	rewindY       int16
+	rewindDmg     int32
+	rewindStartMS int64
+	rewindPhaseMS int64
+	rewindEndMS   int64
 
 	readySlot     uint8
+	readyAtMS     int64
 	channelActive bool
 	channelNextMS int64
 	channelTicks  int
@@ -53,6 +57,7 @@ type TimeHunterBehavior struct {
 	wormUsed   bool
 	wormX      int16
 	wormY      int16
+	wormSlotMS int64
 	wormEndMS  int64
 }
 
@@ -62,20 +67,40 @@ func init() {
 	})
 }
 
+func (t *TimeHunterBehavior) IsMoveLocked(nowMS int64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.readySlot != 0 || t.channelActive
+}
+
 func (t *TimeHunterBehavior) OnSpawn(ctx *ActorContext) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	t.spawnBuffSent = false
-	t.castEpoch++
 	t.passiveReadyMS = 0
 	t.rewindActive = false
 	t.rewindDmg = 0
+	t.rewindPhaseMS = 0
+	t.rewindEndMS = 0
 	t.readySlot = 0
+	t.readyAtMS = 0
 	t.channelActive = false
 	t.channelTicks = 0
 	t.wormActive = false
 	t.wormUsed = false
+	t.wormSlotMS = 0
+	t.wormEndMS = 0
+}
+
+func (t *TimeHunterBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	t.OnSpawn(ctx)
+	t.mu.Lock()
+	t.spawnBuffSent = true
+	t.mu.Unlock()
+	return ActionResult{
+		Buffs: []BuffEvent{{TargetID: ctx.ActorID, TemplateID: thPassiveBuff, InstID: thPassiveBuff, Stacks: 1}},
+	}
 }
 
 func (t *TimeHunterBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
@@ -109,8 +134,14 @@ func (t *TimeHunterBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetI
 	case 2:
 		return t.useSkillSpaceLocked(ctx, now)
 	case 10:
-		if t.wormActive && !t.wormUsed && now < t.wormEndMS {
-			return t.useRWarpLocked(ctx)
+		if t.wormActive && !t.wormUsed && now < t.wormSlotMS {
+			if math.Hypot(float64(t.wormX-ctx.PosX), float64(t.wormY-ctx.PosY)) > 600 {
+				return ActionResult{}
+			}
+			return t.useRWarpLocked(ctx, now)
+		}
+		if math.Hypot(float64(destX-ctx.PosX), float64(destY-ctx.PosY)) > 480 {
+			return ActionResult{}
 		}
 		return t.useSkillRLocked(ctx, destX, destY, now)
 	}
@@ -122,7 +153,9 @@ func (t *TimeHunterBehavior) useSkillELocked(ctx *ActorContext, now int64) Actio
 	t.rewindX = ctx.PosX
 	t.rewindY = ctx.PosY
 	t.rewindDmg = 0
-	epoch := t.castEpoch
+	t.rewindStartMS = now
+	t.rewindPhaseMS = now + 2000
+	t.rewindEndMS = now + 3500
 
 	var buffs []BuffEvent
 	for _, bid := range thRewindBuffs {
@@ -139,63 +172,12 @@ func (t *TimeHunterBehavior) useSkillELocked(ctx *ActorContext, now int64) Actio
 		Skills:       []SkillEvent{{Template: thSkillE, StartX: ctx.PosX, StartY: ctx.PosY, DestX: ctx.PosX, DestY: ctx.PosY}},
 		Objects:      []ObjectEvent{{Template: thRewindObj, PosX: ctx.PosX, PosY: ctx.PosY, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 3500, DestroyOnExpire: true}},
 		Buffs:        buffs,
-		Delayed: []DelayedAction{
-			{
-				DelayMS: 2000,
-				Run: func() ActionResult {
-					t.mu.Lock()
-					ok := t.castEpoch == epoch && t.rewindActive
-					t.mu.Unlock()
-					if !ok {
-						return ActionResult{}
-					}
-					return ActionResult{
-						Buffs: []BuffEvent{{TargetID: ctx.ActorID, TemplateID: thBuffEPhase, InstID: thBuffEPhase, Stacks: 1, DurationMS: 1500}},
-					}
-				},
-			},
-			{
-				DelayMS: 3500,
-				Run: func() ActionResult {
-					t.mu.Lock()
-					if t.castEpoch != epoch || !t.rewindActive {
-						t.mu.Unlock()
-						return ActionResult{}
-					}
-					t.rewindActive = false
-					rx, ry := t.rewindX, t.rewindY
-					dmg := t.rewindDmg
-					t.rewindDmg = 0
-					t.mu.Unlock()
-
-					lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, rx, ry, ctx.Bounds)
-					maxHP := float64(2800)
-					if ctx != nil && ctx.Config != nil && ctx.Config.HP > 0 {
-						maxHP = float64(ctx.Config.HP)
-					}
-					healPct := float64(dmg) / maxHP
-					if healPct > 1.0 {
-						healPct = 1.0
-					}
-
-					var rm []BuffEvent
-					for _, bid := range append(thRewindBuffs, thBuffEPhase) {
-						rm = append(rm, BuffEvent{TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true})
-					}
-					return ActionResult{
-						Moves:          []MoveEvent{{DestX: lx, DestY: ly, Speed: 0, MoveType: 5}},
-						HealSelfMaxPct: healPct,
-						Buffs:          rm,
-					}
-				},
-			},
-		},
 	}
 }
 
 func (t *TimeHunterBehavior) useSkillSpaceLocked(ctx *ActorContext, now int64) ActionResult {
 	t.readySlot = 2
-	epoch := t.castEpoch
+	t.readyAtMS = now + 200
 
 	var buffs []BuffEvent
 	for _, bid := range thSpaceSelfBuffs {
@@ -208,161 +190,240 @@ func (t *TimeHunterBehavior) useSkillSpaceLocked(ctx *ActorContext, now int64) A
 		Moves:        []MoveEvent{{DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}},
 		Objects:      []ObjectEvent{{Template: thSpaceObj, PosX: ctx.PosX, PosY: ctx.PosY, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 3200, DestroyOnExpire: true}},
 		Buffs:        buffs,
-		Delayed: []DelayedAction{{
-			DelayMS: 200,
-			Run: func() ActionResult {
-				t.mu.Lock()
-				if t.castEpoch != epoch || t.readySlot != 2 {
-					t.mu.Unlock()
-					return ActionResult{}
-				}
-				t.readySlot = 0
-				t.channelActive = true
-				t.channelNextMS = time.Now().UnixMilli() + 300
-				t.channelTicks = 0
-				t.mu.Unlock()
-
-				return ActionResult{
-					Skills: []SkillEvent{{Template: thSkillSpace, TargetID: ctx.ActorID, StartX: ctx.PosX, StartY: ctx.PosY, DestX: ctx.PosX, DestY: ctx.PosY}},
-					Buffs:  []BuffEvent{{TargetID: ctx.ActorID, TemplateID: thBuffSpDR, InstID: thBuffSpDR, Stacks: 1, DurationMS: 500}},
-					AreaHits: []AreaHitEvent{{
-						Shape:        "circle",
-						Template:     thSkillSpace,
-						StartX:       ctx.PosX,
-						StartY:       ctx.PosY,
-						DestX:        ctx.PosX,
-						DestY:        ctx.PosY,
-						Radius:       264,
-						OnHitBuffs:   thSpaceHitBuffs,
-						PushTargets:  true,
-						PushDestX:    ctx.PosX,
-						PushDestY:    ctx.PosY,
-						PushSpeed:    90,
-						PushMoveType: 1,
-					}},
-				}
-			},
-		}},
 	}
 }
 
 func (t *TimeHunterBehavior) useSkillRLocked(ctx *ActorContext, destX, destY int16, now int64) ActionResult {
-	tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 	t.wormActive = true
 	t.wormUsed = false
-	t.wormX = tx
-	t.wormY = ty
-	t.wormEndMS = now + 3500
+	t.wormX = destX
+	t.wormY = destY
+	t.wormSlotMS = now + 3500
+	t.wormEndMS = now + 3800
 
 	return ActionResult{
 		BypassMPCost: true,
 		Cooldowns:    []CooldownEvent{{SlotNo: 10, SkillID: thSkillR, CooldownMS: 8000}},
-		SlotSwaps:    []SlotSwapEvent{{SlotNo: 10, SkillID: thSkillRWarp}},
-		Skills:       []SkillEvent{{Template: thSkillR, StartX: ctx.PosX, StartY: ctx.PosY, DestX: tx, DestY: ty}},
+		SlotSwaps: []SlotSwapEvent{{
+			SlotNo:             10,
+			SkillID:            thSkillRWarp,
+			KeepServerCooldown: true,
+		}},
+		Skills: []SkillEvent{{Template: thSkillR, StartX: ctx.PosX, StartY: ctx.PosY, DestX: destX, DestY: destY}},
 		Objects: []ObjectEvent{
-			{Template: thSkillR, PosX: tx, PosY: ty, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 300, DestroyOnExpire: true},
-			{Template: thWormObj, PosX: tx, PosY: ty, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 3800, DestroyOnExpire: true},
+			{Template: thSkillR, PosX: destX, PosY: destY, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 300, DestroyOnExpire: true},
+			{Template: thWormObj, PosX: destX, PosY: destY, Camp: ctx.Camp, OwnerID: ctx.ActorID, LifeMS: 3800, DestroyOnExpire: true},
 		},
 		Buffs: []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: thBuffRWarp, InstID: thBuffRWarp, Stacks: 1, DurationMS: 3500},
 			{TargetID: ctx.ActorID, TemplateID: thBuffRLock, InstID: thBuffRLock, Stacks: 1, DurationMS: 300},
 		},
-		Delayed: []DelayedAction{{
-			DelayMS: 3800,
-			Run: func() ActionResult {
-				t.mu.Lock()
-				t.wormActive = false
-				t.mu.Unlock()
-				return ActionResult{
-					AreaHits: []AreaHitEvent{{
-						Shape:      "circle",
-						Template:   thSkillRBlast,
-						StartX:     tx,
-						StartY:     ty,
-						DestX:      tx,
-						DestY:      ty,
-						Radius:     192,
-						School:     "energy",
-						DamageMult: 3.24,
-						OnHitBuffs: []uint32{thBuffRSlow},
-					}},
-				}
-			},
-		}},
 	}
 }
 
-func (t *TimeHunterBehavior) useRWarpLocked(ctx *ActorContext) ActionResult {
+func (t *TimeHunterBehavior) useRWarpLocked(ctx *ActorContext, now int64) ActionResult {
 	t.wormUsed = true
 	t.readySlot = 10
-	epoch := t.castEpoch
+	t.readyAtMS = now + 50
 	wx, wy := t.wormX, t.wormY
 
 	return ActionResult{
 		BypassCooldown: true,
 		BypassMPCost:   true,
-		SlotSwaps:      []SlotSwapEvent{{SlotNo: 10, SkillID: thSkillR}},
-		Buffs:          []BuffEvent{{TargetID: ctx.ActorID, TemplateID: thBuffRWarp, InstID: thBuffRWarp, Remove: true}},
-		Skills:         []SkillEvent{{Template: thSkillRWarp, StartX: ctx.PosX, StartY: ctx.PosY, DestX: wx, DestY: wy, Ready: 1}},
-		Delayed: []DelayedAction{{
-			DelayMS: 50,
-			Run: func() ActionResult {
-				t.mu.Lock()
-				if t.castEpoch != epoch || t.readySlot != 10 {
-					t.mu.Unlock()
-					return ActionResult{}
-				}
-				t.readySlot = 0
-				t.mu.Unlock()
-
-				lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, wx, wy, ctx.Bounds)
-				return ActionResult{
-					Skills: []SkillEvent{{Template: thSkillRWarp, StartX: ctx.PosX, StartY: ctx.PosY, DestX: lx, DestY: ly}},
-					Moves:  []MoveEvent{{DestX: lx, DestY: ly, Speed: 0, MoveType: 5}},
-				}
-			},
+		SlotSwaps: []SlotSwapEvent{{
+			SlotNo:           10,
+			SkillID:          thSkillR,
+			PreserveCooldown: true,
 		}},
+		Buffs:  []BuffEvent{{TargetID: ctx.ActorID, TemplateID: thBuffRWarp, InstID: thBuffRWarp, Remove: true}},
+		Skills: []SkillEvent{{Template: thSkillRWarp, StartX: ctx.PosX, StartY: ctx.PosY, DestX: wx, DestY: wy, Ready: 1}},
+		Moves:  []MoveEvent{{DestX: ctx.PosX, DestY: ctx.PosY, MoveType: 5}},
 	}
+}
+
+func (t *TimeHunterBehavior) interruptChannelLocked(ctx *ActorContext) ActionResult {
+	slot := t.readySlot
+	wasChannel := t.channelActive
+	t.readySlot = 0
+	t.readyAtMS = 0
+	t.channelActive = false
+
+	var res ActionResult
+	if slot == 10 {
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: thSkillRWarp})
+	} else if slot == 2 || wasChannel {
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: thSkillSpace})
+		for _, bid := range append(thSpaceSelfBuffs, thBuffSpDR) {
+			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true})
+		}
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffSpEnd, InstID: thBuffSpEnd, Stacks: 1, DurationMS: 100})
+	}
+	return res
 }
 
 func (t *TimeHunterBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if damage <= 0 {
+	if damage <= 0 && !ctx.Killed && !ctx.Controlled {
 		return ActionResult{}
 	}
-	if t.rewindActive {
+	if damage > 0 && t.rewindActive {
 		t.rewindDmg += damage
 	}
 
 	var res ActionResult
-	if t.readySlot == 2 || t.channelActive {
-		t.readySlot = 0
-		t.channelActive = false
-		t.castEpoch++
-		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: thSkillSpace})
-		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffSpEnd, InstID: thBuffSpEnd, Stacks: 1, DurationMS: 100})
+	if (t.readySlot != 0 || t.channelActive) && (ctx.Killed || ctx.Controlled) {
+		intRes := t.interruptChannelLocked(ctx)
+		res.SkillStops = append(res.SkillStops, intRes.SkillStops...)
+		res.Buffs = append(res.Buffs, intRes.Buffs...)
+	}
+	if ctx.Killed && t.rewindActive {
+		t.rewindActive = false
+		for _, bid := range append(thRewindBuffs, thBuffEPhase) {
+			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true})
+		}
 	}
 
 	now := time.Now().UnixMilli()
-	if !isSkill && now >= t.passiveReadyMS {
+	if !ctx.Killed && damage > 0 && !isSkill && !ctx.AttackerDead && now >= t.passiveReadyMS {
 		t.passiveReadyMS = now + 1000
 		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffPassFX, InstID: thBuffPassFX, Stacks: 1, DurationMS: 500})
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:      "circle",
-			Template:   thPassiveBuff,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      ctx.PosX,
-			DestY:      ctx.PosY,
-			Radius:     192,
-			School:     "energy",
-			DamageMult: 1.5,
-			OnHitBuffs: []uint32{thBuffPassSlow},
+			Shape:       "circle",
+			Template:    thPassiveBuff,
+			StartX:      ctx.PosX,
+			StartY:      ctx.PosY,
+			DestX:       ctx.PosX,
+			DestY:       ctx.PosY,
+			Radius:      192,
+			ExactCenter: true,
+			School:      "energy",
+			DamageMult:  1.5,
+			OnHitBuffs:  []uint32{thBuffPassSlow},
 		})
 	}
 	return res
+}
+
+func (t *TimeHunterBehavior) buildPulseAreaHits(ctx *ActorContext, index int) []AreaHitEvent {
+	var hits []AreaHitEvent
+	if index == 0 {
+		return []AreaHitEvent{{
+			Shape:        "circle",
+			Template:     thSkillSpace,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        ctx.PosX,
+			DestY:        ctx.PosY,
+			Radius:       264,
+			ExactCenter:  true,
+			NoDamage:     true,
+			OnHitBuffs:   thSpaceHitBuffs,
+			PushTargets:  true,
+			PushDestX:    ctx.PosX,
+			PushDestY:    ctx.PosY,
+			PushMaxDist:  27,
+			PushStopDist: 72,
+			PushSpeed:    90,
+			PushMoveType: 1,
+		}}
+	}
+
+	var onHit []uint32
+	push := false
+	if index < 10 {
+		onHit = thSpaceHitBuffs
+		push = true
+	}
+
+	if len(ctx.Actors) == 0 && len(ctx.NPCs) == 0 {
+		return []AreaHitEvent{{
+			Shape:        "circle",
+			Template:     thSkillSpace,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        ctx.PosX,
+			DestY:        ctx.PosY,
+			Radius:       264,
+			ExactCenter:  true,
+			School:       "energy",
+			DamageMult:   1.26,
+			Periodic:     true,
+			OnHitBuffs:   onHit,
+			PushTargets:  push,
+			PushDestX:    ctx.PosX,
+			PushDestY:    ctx.PosY,
+			PushMaxDist:  27,
+			PushStopDist: 72,
+			PushSpeed:    90,
+			PushMoveType: 1,
+		}}
+	}
+
+	for _, a := range ctx.Actors {
+		if !a.Alive || a.Camp == ctx.Camp {
+			continue
+		}
+		d := math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY))
+		if d <= 264 {
+			mult := 1.26 - 0.63*d/264.0
+			hits = append(hits, AreaHitEvent{
+				Shape:        "circle",
+				Template:     thSkillSpace,
+				TargetID:     a.ID,
+				StartX:       ctx.PosX,
+				StartY:       ctx.PosY,
+				DestX:        ctx.PosX,
+				DestY:        ctx.PosY,
+				Radius:       264,
+				ExactCenter:  true,
+				School:       "energy",
+				DamageMult:   mult,
+				Periodic:     true,
+				OnHitBuffs:   onHit,
+				PushTargets:  push,
+				PushDestX:    ctx.PosX,
+				PushDestY:    ctx.PosY,
+				PushMaxDist:  27,
+				PushStopDist: 72,
+				PushSpeed:    90,
+				PushMoveType: 1,
+			})
+		}
+	}
+	for _, n := range ctx.NPCs {
+		if !n.Alive || n.Camp == ctx.Camp || n.IsStructure {
+			continue
+		}
+		d := math.Hypot(float64(n.X-ctx.PosX), float64(n.Y-ctx.PosY))
+		if d <= 264 {
+			mult := 1.26 - 0.63*d/264.0
+			hits = append(hits, AreaHitEvent{
+				Shape:        "circle",
+				Template:     thSkillSpace,
+				TargetID:     n.ID,
+				StartX:       ctx.PosX,
+				StartY:       ctx.PosY,
+				DestX:        ctx.PosX,
+				DestY:        ctx.PosY,
+				Radius:       264,
+				ExactCenter:  true,
+				School:       "energy",
+				DamageMult:   mult,
+				Periodic:     true,
+				OnHitBuffs:   onHit,
+				PushTargets:  push,
+				PushDestX:    ctx.PosX,
+				PushDestY:    ctx.PosY,
+				PushMaxDist:  27,
+				PushStopDist: 72,
+				PushSpeed:    90,
+				PushMoveType: 1,
+			})
+		}
+	}
+	return hits
 }
 
 func (t *TimeHunterBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
@@ -375,38 +436,118 @@ func (t *TimeHunterBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult
 		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thPassiveBuff, InstID: thPassiveBuff, Stacks: 1})
 	}
 
-	if t.wormActive && nowMs >= t.wormEndMS {
-		t.wormActive = false
-		if !t.wormUsed {
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 10, SkillID: thSkillR})
+	// 1. E Rewind lifecycle (2s immunity -> 1.5s phase interruptible by silence/CC -> 3.5s rewind)
+	if t.rewindActive {
+		if ctx.AttackerDead || (nowMs >= t.rewindStartMS+2000 && ctx.Silenced) {
+			t.rewindActive = false
+			for _, bid := range append(thRewindBuffs, thBuffEPhase) {
+				res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true})
+			}
+		} else {
+			if t.rewindPhaseMS > 0 && nowMs >= t.rewindPhaseMS {
+				t.rewindPhaseMS = 0
+				res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffEPhase, InstID: thBuffEPhase, Stacks: 1, DurationMS: 1500})
+			}
+			if nowMs >= t.rewindEndMS {
+				t.rewindActive = false
+				rx, ry := t.rewindX, t.rewindY
+				dmg := t.rewindDmg
+				t.rewindDmg = 0
+				lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, rx, ry, ctx.Bounds)
+				maxHP := float64(2800)
+				if ctx != nil && ctx.Config != nil && ctx.Config.HP > 0 {
+					maxHP = float64(ctx.Config.HP)
+				}
+				healPct := float64(dmg) / maxHP
+				if healPct > 1.0 {
+					healPct = 1.0
+				}
+				res.Moves = append(res.Moves, MoveEvent{DestX: lx, DestY: ly, Speed: 0, MoveType: 5})
+				res.HealSelfMaxPct += healPct
+				for _, bid := range append(thRewindBuffs, thBuffEPhase) {
+					res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true})
+				}
+			}
 		}
 	}
 
-	if t.channelActive && nowMs >= t.channelNextMS {
-		t.channelTicks++
-		t.channelNextMS += 300
-		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffSpDR, InstID: thBuffSpDR, Stacks: 1, DurationMS: 500})
-		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:        "circle",
-			Template:     thSkillSpace,
-			StartX:       ctx.PosX,
-			StartY:       ctx.PosY,
-			DestX:        ctx.PosX,
-			DestY:        ctx.PosY,
-			Radius:       264,
-			School:       "energy",
-			DamageMult:   1.26,
-			OnHitBuffs:   thSpaceHitBuffs,
-			PushTargets:  true,
-			PushDestX:    ctx.PosX,
-			PushDestY:    ctx.PosY,
-			PushSpeed:    90,
-			PushMoveType: 1,
-		})
-		if t.channelTicks >= 10 {
-			t.channelActive = false
-			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: thSkillSpace})
-			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffSpEnd, InstID: thBuffSpEnd, Stacks: 1, DurationMS: 100})
+	// 2. R wormhole slot swap & end blast (3.5s / 3.8s)
+	if t.wormActive {
+		if t.wormSlotMS > 0 && nowMs >= t.wormSlotMS {
+			t.wormSlotMS = 0
+			if !t.wormUsed {
+				t.wormUsed = true
+				res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffRWarp, InstID: thBuffRWarp, Remove: true})
+				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+					SlotNo:           10,
+					SkillID:          thSkillR,
+					PreserveCooldown: true,
+				})
+			}
+		}
+		if nowMs >= t.wormEndMS {
+			t.wormActive = false
+			wx, wy := t.wormX, t.wormY
+			res.AreaHits = append(res.AreaHits, AreaHitEvent{
+				Shape:       "circle",
+				Template:    thSkillRBlast,
+				StartX:      wx,
+				StartY:      wy,
+				DestX:       wx,
+				DestY:       wy,
+				Radius:      192,
+				ExactCenter: true,
+				School:      "energy",
+				DamageMult:  3.24,
+				OnHitBuffs:  []uint32{thBuffRSlow},
+			})
+		}
+	}
+
+	// 3. Ready windups (Space 200ms -> pulse 0; R Warp 50ms -> blink)
+	if t.readySlot != 0 {
+		if ctx.Controlled || ctx.AttackerDead {
+			intRes := t.interruptChannelLocked(ctx)
+			res.SkillStops = append(res.SkillStops, intRes.SkillStops...)
+			res.Buffs = append(res.Buffs, intRes.Buffs...)
+		} else if nowMs >= t.readyAtMS {
+			slot := t.readySlot
+			t.readySlot = 0
+			t.readyAtMS = 0
+			if slot == 10 {
+				lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, t.wormX, t.wormY, ctx.Bounds)
+				res.Skills = append(res.Skills, SkillEvent{Template: thSkillRWarp, StartX: ctx.PosX, StartY: ctx.PosY, DestX: lx, DestY: ly})
+				res.Moves = append(res.Moves, MoveEvent{DestX: lx, DestY: ly, Speed: 0, MoveType: 5})
+			} else if slot == 2 {
+				t.channelActive = true
+				t.channelTicks = 0
+				t.channelNextMS = nowMs + 300
+				res.Skills = append(res.Skills, SkillEvent{Template: thSkillSpace, TargetID: ctx.ActorID, StartX: ctx.PosX, StartY: ctx.PosY, DestX: ctx.PosX, DestY: ctx.PosY})
+				res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffSpDR, InstID: thBuffSpDR, Stacks: 1, DurationMS: 500})
+				res.AreaHits = append(res.AreaHits, t.buildPulseAreaHits(ctx, 0)...)
+			}
+		}
+	}
+
+	// 4. Space channel pulses 1..10 (every 300ms)
+	if t.channelActive {
+		if ctx.Controlled || ctx.AttackerDead {
+			intRes := t.interruptChannelLocked(ctx)
+			res.SkillStops = append(res.SkillStops, intRes.SkillStops...)
+			res.Buffs = append(res.Buffs, intRes.Buffs...)
+		} else if nowMs >= t.channelNextMS {
+			t.channelTicks++
+			t.channelNextMS += 300
+			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffSpDR, InstID: thBuffSpDR, Stacks: 1, DurationMS: 500})
+			res.AreaHits = append(res.AreaHits, t.buildPulseAreaHits(ctx, t.channelTicks)...)
+			if t.channelTicks >= 10 {
+				t.channelActive = false
+				res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: thSkillSpace})
+				for _, bid := range append(thSpaceSelfBuffs, thBuffSpDR) {
+					res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true})
+				}
+				res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: thBuffSpEnd, InstID: thBuffSpEnd, Stacks: 1, DurationMS: 100})
+			}
 		}
 	}
 

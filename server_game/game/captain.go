@@ -59,6 +59,7 @@ type CaptainBehavior struct {
 	lastAuraMS    int64
 	eCount        int
 	eNextChargeMS int64
+	eRechargeMS   int64
 	eGcdEndMS     int64
 
 	readyUntil int64
@@ -77,6 +78,7 @@ func (c *CaptainBehavior) OnSpawn(ctx *ActorContext) {
 	c.lastAuraMS = 0
 	c.eCount = 2
 	c.eNextChargeMS = 0
+	c.eRechargeMS = 8000
 	c.eGcdEndMS = 0
 	c.readyUntil = 0
 	c.shieldRuns = nil
@@ -186,9 +188,13 @@ func (c *CaptainBehavior) rechargeELocked(now int64) bool {
 	if c.eNextChargeMS == 0 || now < c.eNextChargeMS {
 		return false
 	}
+	rechargeMS := c.eRechargeMS
+	if rechargeMS <= 0 {
+		rechargeMS = 8000
+	}
 	for c.eCount < 2 && now >= c.eNextChargeMS {
 		c.eCount++
-		c.eNextChargeMS += 8000
+		c.eNextChargeMS += rechargeMS
 	}
 	if c.eCount >= 2 {
 		c.eNextChargeMS = 0
@@ -248,8 +254,13 @@ func (c *CaptainBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 
 func (c *CaptainBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 336, true)
+	var cds []CooldownEvent
+	if ctx != nil && ctx.FireIntervalMS > 0 {
+		cds = []CooldownEvent{{SlotNo: 0, SkillID: capBasicNormal, CooldownMS: ctx.FireIntervalMS, ExactCooldown: true}}
+	}
 	return ActionResult{
 		BypassMPCost: true,
+		Cooldowns:    cds,
 		Fires: []FireEvent{{
 			Template:   capBasicNormal,
 			StartX:     ctx.PosX,
@@ -270,8 +281,16 @@ func (c *CaptainBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16, now int
 		return ActionResult{}
 	}
 	c.eCount--
+	rechargeMS := int64(8000)
+	if ctx != nil && ctx.CDRPct > 0 {
+		rechargeMS = int64(math.Round(8000.0 * math.Max(0, 1.0-ctx.CDRPct)))
+		if rechargeMS < 500 {
+			rechargeMS = 500
+		}
+	}
+	c.eRechargeMS = rechargeMS
 	if c.eNextChargeMS == 0 {
-		c.eNextChargeMS = now + 8000
+		c.eNextChargeMS = now + rechargeMS
 	}
 	c.eGcdEndMS = now + 4000
 

@@ -49,7 +49,7 @@ func TestHikariSkillEChargesAndImpact(t *testing.T) {
 	}
 
 	hit := hk.OnBulletHit(ctx, hkSkillE, 2001)
-	if len(hit.AreaHits) != 2 || hit.AreaHits[0].Radius != 168 || math.Abs(hit.AreaHits[1].TargetMissingPct-0.05) > 1e-6 {
+	if len(hit.AreaHits) != 1 || hit.AreaHits[0].Radius != 168 || math.Abs(hit.AreaHits[0].ExtraTrueMissingPct-0.05) > 1e-6 {
 		t.Fatalf("unexpected E hit blast: %+v", hit.AreaHits)
 	}
 
@@ -65,19 +65,19 @@ func TestHikariSkillSpacePulses(t *testing.T) {
 	hk, ctx := newHikariTestContext()
 
 	sp := hk.OnUseSkill(ctx, 2, 0, 500, 500)
-	if len(sp.Cooldowns) != 1 || sp.Cooldowns[0].CooldownMS != 30000 {
-		t.Fatalf("expected Space cooldown 30000ms, got %+v", sp.Cooldowns)
+	if len(sp.Cooldowns) != 1 || sp.Cooldowns[0].CooldownMS != 34000 {
+		t.Fatalf("expected Space cooldown 34000ms, got %+v", sp.Cooldowns)
 	}
 	if len(sp.Delayed) != 3 || sp.Delayed[0].DelayMS != 1000 || sp.Delayed[1].DelayMS != 2500 || sp.Delayed[2].DelayMS != 4000 {
 		t.Fatalf("expected 3 Space pulses at 1000/2500/4000ms, got %+v", sp.Delayed)
 	}
 
-	p1 := sp.Delayed[0].Run()
-	if !p1.CleanseCC || math.Abs(p1.HealSelfMaxPct-0.10) > 1e-6 || math.Abs(p1.AreaHits[0].TargetMissingPct-0.10) > 1e-6 {
+	p1 := sp.Delayed[0].RunEx(&DelayedContext{PosX: 520, PosY: 500})
+	if len(p1.AreaHits) != 1 || !p1.AreaHits[0].AllyCleanse || math.Abs(p1.AreaHits[0].AllyHealCasterMaxPct-0.10) > 1e-6 || math.Abs(p1.AreaHits[0].TargetMissingPct-0.10) > 1e-6 || p1.AreaHits[0].PushMaxDist != 120 {
 		t.Fatalf("unexpected Space pulse 1: %+v", p1)
 	}
-	p2 := sp.Delayed[1].Run()
-	if math.Abs(p2.HealSelfMaxPct-0.05) > 1e-6 || math.Abs(p2.AreaHits[0].TargetMissingPct-0.05) > 1e-6 {
+	p2 := sp.Delayed[1].RunEx(&DelayedContext{PosX: 540, PosY: 500})
+	if math.Abs(p2.AreaHits[0].AllyHealCasterMaxPct-0.05) > 1e-6 || math.Abs(p2.AreaHits[0].TargetMissingPct-0.05) > 1e-6 {
 		t.Fatalf("unexpected Space pulse 2: %+v", p2)
 	}
 }
@@ -95,5 +95,30 @@ func TestHikariSkillR(t *testing.T) {
 	hit := r.Delayed[0].Run().AreaHits[0]
 	if hit.Radius != 168 || math.Abs(hit.DamageMult-1.0) > 1e-6 {
 		t.Fatalf("unexpected R blast: %+v", hit)
+	}
+	dotRes := hit.OnAreaHitTargets([]uint32{2001})
+	if len(dotRes.Delayed) != 3 || dotRes.Delayed[0].DelayMS != 1500 || dotRes.Delayed[1].DelayMS != 3000 || dotRes.Delayed[2].DelayMS != 4500 {
+		t.Fatalf("expected 3 R DoT ticks at 1500/3000/4500ms, got %+v", dotRes.Delayed)
+	}
+}
+
+func TestHikariSpawn_And_SpaceWindupInterrupt(t *testing.T) {
+	hk, ctx := newHikariTestContext()
+	spawnRes := hk.OnSpawnResult(ctx)
+	if len(spawnRes.Buffs) != 2 || len(spawnRes.SlotSwaps) != 1 || !spawnRes.SlotSwaps[0].PreserveCooldown {
+		t.Fatalf("unexpected OnSpawnResult: %+v", spawnRes)
+	}
+
+	now := time.Now().UnixMilli()
+	sp := hk.OnUseSkill(ctx, 2, 0, 500, 500)
+	if !hk.IsMoveLocked(ctx, now+100) {
+		t.Fatalf("expected IsMoveLocked during Space 1000ms windup")
+	}
+	ccRes := hk.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, Controlled: true}, 2001, 10, true)
+	if len(ccRes.SkillStops) != 1 || len(ccRes.Cooldowns) != 1 || ccRes.Cooldowns[0].CooldownMS != 8000 {
+		t.Fatalf("expected 8000ms refund CD and SkillStop on Space windup interrupt, got %+v", ccRes)
+	}
+	if p1 := sp.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500}); len(p1.AreaHits) != 0 {
+		t.Fatalf("expected cancelled Space pulse 1 after CC interrupt, got %+v", p1)
 	}
 }

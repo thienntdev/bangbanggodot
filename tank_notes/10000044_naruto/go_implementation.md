@@ -1,71 +1,61 @@
-# Naruto (`10000044`) — Triển khai Go & Kiểm kê Assets
+# Báo cáo Parity Audit — Naruto (`10000044`)
 
-## 1. So sánh Chỉ số cấu hình (XML/Python vs Go)
+## 1. Thông tin chung & Chỉ số cấu hình
 
-### Chỉ số Tank (`TankUpTemplate_table.xml` Lv.1 vs `tank_stats.go` / `tank_skills.go`)
+- **TankID:** `10000044` — **Naruto** (`NarutoBehavior` / `NarutoActions`)
+- **Phân loại:** Sát Thủ Khống Chế Bạo Phát (`cls: 1`, `type: 1`, `hard: 1`)
+- **Hệ sát thương:** Vật Lý (`physical`) + Sát Thương Chuẩn (`true` trên Nội tại 5% MaxMP & E phát 4 `10% MaxHP`)
+- **Danh sách SkillID & BuffID chính:**
+  - `318100` (Đánh thường — Phong Kiếm)
+  - `318101..318103` (Nội tại Nhân Trụ Lực: đánh thường +5% MaxMP true dmg, hồi 10 MP/3s, cướp 5 MP + giảm 5% CD mỗi hit, Cửu Vĩ khi hạ gục/hỗ trợ)
+  - `318111..318117` (Buff Cửu Vĩ 5s: +15% MaxHP hồi, +50 MP, đánh thường `1.5x` + `50%` hút máu)
+  - `318201` / `318202` (Chiêu E — Phân Thân Tứ Liên Đạn: giảm 50% dmg 2.5s, 4 phát `318211` trong 5s)
+  - `318211` (Phân Thân Liên Đạn — xuyên mục tiêu & xuyên tường, `0.75 + min(1, dist/480)`, `-50%` lên công trình)
+  - `318212..318214` (Làm chậm `-25% / -50% / -75%`, 1.5s), `318216` (Hất tung / Choáng 1s + 10% MaxHP true dmg)
+  - `318301` (Chiêu Space — Phong Độn · Rasenshuriken: gồng 500ms, xuyên tường, nổ 144px `3.5x`, `318302` câm lặng 1s, `318303` chậm 50% 2s, `318304` 4s: 8 tick x `0.5x` + `318311` + `318313` +50% dmg đánh thường)
+  - `318401` (Chiêu R — Rasengan: lướt 480px `960px/s`, `318402` hấp thụ đạn 1s, va chạm -> `318411` nổ `144px` `1.96x` + hút về `72px` + trói `318413` 1s + lùi `240px` + `+25 MP` + `318414/318415` 3s)
 
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Kết quả |
-| :--- | :---: | :---: | :---: |
-| `HP` | `2575` | `2575` | Khớp |
-| `Armor` | `165` | `165` | Khớp |
-| `Attack` | `239` | `239` | Khớp |
-| `Pierce` | `47` | `47` | Khớp |
-| `EnergyDef` | `135` | `135` | Khớp |
-| `EnergyAtk` | `107` | `107` | Khớp |
-| `EnergyPen` | `18` | `18` | Khớp |
-| `FireRateMS` | `850` | `850` | Khớp |
-| `MoveSpeed` | `160` | `160` | Khớp |
-| `Range` | `480` | `480` | Khớp |
-| `MP` | `100` (`+10/3s`, `E=25`, `Sp=50`, `R=25`) | `100` | Khớp |
-| `Slots {E, Space, Passive, R}` | `{318201, 318301, 318101, 318401}` | `{318201, 318301, 318101, 318401}` | Khớp |
-
-### Cấu hình Skill & Buff (`SkillTemplate` / `BuffTemplate` vs `skill_effect_data.go` / `buff_data.go`)
-
-- `skill_effect_data.go`:
-  - `318100`: `MpCost=0`, `Range=408`, `LifeTime=700`, `1.0x physical`. Khớp.
-  - `318201`: `CoolTime=5000`, `MpCost=25`; `318211`: `Range=480`, `LifeTime=500`, `0.75x`. Khớp.
-  - `318301`: `CoolTime=25000`, `MpCost=50`, `Range=528`, `LifeTime=500`, `Ready=500`, `Radius=144`, `3.5x`. Khớp.
-  - `318401`: `CoolTime=8000`, `MpCost=25`, `Range=480`; `318411`: `1.96x`, `Radius=144`. Khớp.
-- `buff_data.go`: Đầy đủ `318101..318103`, `318111..318117`, `318201`, `318202`, `318212..318214`, `318216`, `318302`, `318303`, `318311`, `318313`, `318402`, `318413..318416`.
+| Chỉ số | XML / `garage.json` | Go (`tank_stats.go:42`) | Trạng thái |
+|---|---:|---:|---|
+| HP | 2575 | 2575 | Khớp |
+| Attack / Pierce | 239 / 47 | 239 / 47 | Khớp |
+| Armor / EnergyDef | 165 / 135 | 165 / 135 | Khớp |
+| MP | 100 | 100 | Khớp |
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/naruto.go`)
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
 
-- **Struct `NarutoBehavior`:**
-  - `spawnBuffSent bool`, `castEpoch uint64`, `mpNextMS int64`: gắn `318101..318103`, hồi `+10 MP` mỗi `3000ms`, quản lý hủy gồng Space.
-  - `eShots int`, `eEndMS int64`, `eHits map[uint32]int`, `eHitExp map[uint32]int64`: quản lý 4 phát `318211` và cộng dồn `318212..318214 -> 318216` trên từng mục tiêu.
-  - `nineTailsEndMS int64`: trạng thái Cửu Vĩ (`5000ms` khi hạ gục: `1.5x` đánh thường + `50%` hút máu).
-  - `spaceReady bool`, `vortexActive bool`, `vortexX, vortexY int16`, `vortexNextMS int64`, `vortexTicks int`: quản lý gồng `500ms` và xoáy `318304` 8 nhịp (`500ms/nhịp`).
-- **Tích hợp `ActorBehavior`:**
-  - `OnSpawn`: reset toàn bộ state.
-  - `OnUseSkill`:
-    - `0` (`318100` hoặc `318211`): bắn đạn `physical`, kiểm tra `eShots > 0` để bắn `318211` (`Piercing: true`, `Speed: 960`) và trả `SlotSwap` về `318100` khi hết 4 phát; kiểm tra `nineTailsEndMS` để nhân `1.5x` & `Lifesteal: 0.5`.
-    - `1` (`318201` E, tốn `25 MP`): bật `eShots = 4`, `DamageReducePct: 0.5` (`2500ms`), gắn `318201`/`318202`, `SlotSwap` slot 0 → `318211`.
-    - `2` (`318301` Space, tốn `50 MP`): gồng `500ms` (`Ready: 1`), `DelayedAction` `500ms` bắn `318301` (`Speed: 1056`) và khi nổ kích hoạt `144px` `3.5x physical` + `318302`/`318303` + đặt xoáy `318304` 8 nhịp `0.5x`.
-    - `10` (`318401` R, tốn `25 MP`): `ClipTankMotion` lướt `480px` (`Speed: 960`, `MoveType: 3`), gắn `318402`/`318416`, `AreaHitEvent` `rect` `480x72` (`1.96x physical` + `318413` trói 1s + kéo `PushTargets`), `OnAreaHit` nếu `hitCount > 0` hồi `+25 MP` (`MPGain: 25`) + `318414`/`318415`.
-  - `OnBulletHit`:
-    - `318100` / `318211`: hồi `+5 MP` (`MPGain: 5`), giảm `5%` hồi chiêu E/Space/R (`CooldownPcts: 0.95`), nếu `318211` tích `318212..318214` -> `318216`.
-    - `318301`: kích nổ xoáy `144px` `3.5x` + `318302`/`318303` + khởi động `vortexActive`.
-  - `OnKill`: `+50 MP` (`MPGain: 50`) và gắn `318111..318117` (`5000ms`).
-  - `OnTick`: gắn `318101..318103`, hồi `+10 MP` mỗi `3000ms`, và 8 nhịp xoáy `318304` mỗi `500ms`.
-
-### Bảng đối chiếu Python vs Go
-
-| Cơ chế | Trạng thái | Ghi chú chi tiết |
-| :--- | :---: | :--- |
-| Chỉ số gốc, hệ `physical`, MP `100` (`+10/3s`, `25/50/25`) | **Khớp** | Đầy đủ chỉ số Lv.1, để engine kiểm tra/trừ MP đúng `25/50/25` |
-| Đánh thường `318100` (`+5 MP`, `-5%` CD E/Space/R) | **Khớp** | `MPGain: 5`, `CooldownPcts: 0.95` cho slot `1, 2, 10` |
-| Nội tại Cửu Vĩ khi hạ gục (`+50 MP`, `318111..318117`, `1.5x` + `50%` hút máu) | **Khớp** | Đủ `MPGain: 50`, 6 buff Cửu Vĩ `5000ms` và buff đánh thường |
-| Chiêu E `318201` (4 phát `318211`, DR `50%` `2.5s`, tích `318212..318216`) | **Xấp xỉ** | Khớp 4 phát `Piercing`, DR `50%`, `SlotSwap`, và 4 lần tích `318212..318216`; đòn `318211` dùng hệ số `1.0x` cố định và lần 4 chưa cộng thêm `10% MaxHP` chuẩn của mục tiêu |
-| Chiêu Space `318301` (gồng `500ms`, nổ `3.5x`, xoáy 8 nhịp `0.5x`) | **Khớp** | Đủ gồng `500ms`, nổ `144px` `3.5x`, `318302`/`318303`, xoáy `318304` 8 nhịp `500ms` (`0.5x` + `318311` + `318313`) |
-| Chiêu R `318401` (lướt `480px`, `1.96x`, `+25 MP`, `318414`/`318415`) | **Xấp xỉ** | Khớp lướt `ClipTankMotion`, `1.96x`, `318413`, `MPGain: 25` và `318414`/`318415` khi trúng; chưa thực hiện bước lùi `240px` (`MoveType: 4`) sau va chạm |
+| Hạng mục / Nhánh | Mô tả chiêu FULL TEXT (`garage.json` & `SkillTemplate`) | Python (`naruto_actions.py`) & XML | Go (`server_game/game/naruto.go`) | Trạng thái |
+|---|---|---|---|---|
+| **Đánh thường (`318100`) & Nội tại (`318101`)** | **garage.json `318101`:** `đánh thường của Naruto trúng mục tiêu gây thêm sát thương bằng 5% năng lượng tối đa; 【Phân Thân Liên Đạn】 cũng kích hoạt được. Mỗi lần hạ gục tank địch hoặc hỗ trợ sẽ vào trạng thái Cửu Vĩ: hồi 15% máu tối đa của bản thân, đồng thời tăng 125% tốc độ đánh, 35% tốc độ di chuyển và 25% công Vật Lý...` | Đánh thường hồi `+5 MP`, hút `-5 MP` địch (`_drain_mp`), giảm `5%` CD của E/Space/R, `+50%` khi địch có `318313`, `+5%` MaxMP true dmg. `on_spawn` + mỗi `3000ms` hồi `+10 MP`. `on_target_death`: `+50 MP`, `15% MaxHP`, buff `318111..318117` (5s). | `naruto.go:130-185` (`MarkBuff: 318313`), `naruto.go:335-363` (`MPGain: 5`, `TargetMPs: -5`, `RawOverride: 5% MaxMP true`), `naruto.go:436-462` (`OnKill`, `OnTick` +10 MP/3s). | **Khớp 100%** |
+| **Chiêu E (`318201` / `318211`)** | **garage.json `318201`:** `["Phân Thân Tứ Liên Đạn", ..., "Sau khi thi triển, trong 2,5 giây sát thương bản thân phải chịu giảm 50%; đồng thời trong 5 giây, 4 đòn đánh thường tiếp theo được cường hóa thành 【Phân Thân Liên Đạn】: xuyên qua mục tiêu, gây 75% Sát Thương Vật Lý kèm sát thương thêm (tính theo khoảng cách giữa bản thân và mục tiêu, càng xa sát thương càng cao), đồng thời giảm 25% tốc độ di chuyển của mục tiêu trong 1,5 giây; làm chậm cộng dồn theo số lần trúng. Khi trúng mục tiêu bốn lần liên tiếp sẽ hất tung mục tiêu 1 giây và gây thêm Sát Thương Chuẩn bằng 10% máu tối đa. Sát thương gây lên công trình giảm 50%.", 8000]` | MP `25`, CD `5000ms`, `318202` (2.5s -50% dmg taken), swap slot 0 sang `318211` (4 phát hoặc hết 5s trả về `318100`). `318211`: `through_walls=True`, `pierce=True`, `raw *= 0.75 + min(1, dist/480)`, `0.5x` công trình, stack `318212..318214` (1.5s), hit 4 gây `10% MaxHP` true dmg + `318216` (1s). | `naruto.go:187-200` (cast E), `naruto.go:464-475` (5s expiry swap back), `naruto.go:365-427` (`dist` scaling `0.75 + min(1, d/480)`, `StructureDmgMult: 0.5`, `ExtraTrueMaxHPPct: 0.10` + `318216` ở hit 4). | **Khớp 100%** |
+| **Chiêu Space (`318301`)** | **garage.json `318301`:** `["Phong Độn · Rasenshuriken", ..., "Tụ lực 0,5 giây rồi phóng Rasenshuriken, lập tức gây 350% Sát Thương Vật Lý lên mọi kẻ địch trong phạm vi và câm lặng mục tiêu 1 giây. Trong 4 giây tiếp theo, mọi kẻ địch trong phạm vi cứ mỗi 0,5 giây chịu 50% Sát Thương Vật Lý và bị giảm 50% tốc độ di chuyển; hiệu ứng làm chậm cộng dồn theo số lần chịu sát thương. Đánh thường của Naruto gây thêm 50% sát thương lên mục tiêu đang chịu ảnh hưởng của Rasenshuriken. Sát thương gây lên công trình giảm 50%.", 25000]` | MP `50`, CD `25000ms`, `MoveType: 5`, `Ready: 1` `500ms` (CC/chết ngắt -> `SkillStop` + hoàn CD `5000ms`), `shoot(318301, through_walls=True, raw=0)`, chạm địch hoặc hết tầm (`OnEnd`) nổ `_vortex` `144px` `3.5x` + `318302/318303`, tạo `318304` (4s) x 8 tick `0.5x` `periodic=True` + `318311/318313`. | `naruto.go:208-255` (`triggerVortexLocked`, `useSkillSpace`), `naruto.go:477-525` (`OnTick` 500ms, CC-only interrupt hoàn CD `5000ms`, `ThroughWalls`, `SkipDirectDamage`, `OnEnd` nổ vortex, 8 tick `Periodic: true` `StructureDmgMult: 0.5`). | **Khớp 100%** |
+| **Chiêu R (`318401`)** | **garage.json `318401`:** `["Rasengan", ..., "Naruto tụ chakra thành Rasengan rồi lao đến điểm chỉ định, hấp thụ vật thể bay trên đường đi; nếu va trúng kẻ địch sẽ hút các kẻ địch xung quanh lại, gây 196% Sát Thương Vật Lý và Định Thân mục tiêu 1 giây. Sau khi va trúng kẻ địch, bản thân lùi lại một đoạn, hồi 25 điểm chakra và tăng 50% tốc độ di chuyển cùng tốc độ đánh trong 3 giây.", 8000]` | MP `25`, CD `8000ms`, lướt `480px` (`960px/s`, `MoveType: 3`), gắn `318402` (1s) + `318416` (500ms). Quét va chạm mỗi `20ms`: chạm địch dừng lướt, nổ `144px` `1.96x`, kéo địch `72..144px` về `72px` (`MoveType: 5`), trói `318413` (1s), lùi `240px` (`MoveType: 4`, `960px/s`), `+25 MP`, `318414/318415` (3s). | `naruto.go:257-333` (`DashImpacts` quét va chạm thời gian thực dọc đường lướt, `OnImpact` nổ `144px` `1.96x` + `PushStopDist: 72` + `MoveType: 4` lùi `240px` + `+25 MP` + `318414/318415`; `OnExpire` gỡ `318416` nếu trượt). | **Khớp 100%** |
 
 ---
 
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
+## 3. Bảng kiểm kê Assets, Skin & Âm thanh
 
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
-| :--- | :--- | :--- | :---: | :--- |
-| Model / Skin | `c/5318.{json,webp}`, `c/6318.{json,webp}` | External `294`, `295` | Đã dùng | Khung & thân xe skin Naruto |
-| Map / Minimap | `m/{30102,31102}/npc-4318*.webp` | Minimap | Đã dùng | Icon hiển thị trên map |
+| Asset / ID | Thời điểm phát | Hiển thị trên ai | Trạng thái trong Go |
+|---|---|---|---|
+| `318100` / `318211` | Đánh thường / Phân thân | Đạn bay | Đã map đầy đủ |
+| `318101..318103` / `318111..318117` | Spawn / Cửu Vĩ | Bản thân Naruto | Đã map đầy đủ |
+| `318201` / `318202` / `318212..318216` | Chiêu E | Bản thân / Địch | Đã map đầy đủ |
+| `318301..318304` / `318311` / `318313` | Chiêu Space | Đạn / Vùng xoáy / Địch | Đã map đầy đủ |
+| `318401..318416` | Chiêu R | Bản thân / Va chạm / Địch | Đã map đầy đủ |
+
+---
+
+## 4. Checklist 8 đầu mục & Parity Score
+
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`+5 MP`, `-5 MP` target drain, `5% MaxMP` true dmg, `-5%` CD, `318313` `+50%` dmg): **100%**
+3. Nội tại & Cửu Vĩ (`OnSpawnResult`, `+10 MP/3s`, `OnKill` `+50 MP` + `15% MaxHP` + 6 buff): **100%**
+4. Chiêu E (`ThroughWalls`, `dist` scaling `0.75..1.75`, `0.5x` công trình, hit 4 `10% MaxHP` true dmg + `318216`, 5s expiry swap): **100%**
+5. Chiêu Space (`500ms` windup CC-only interrupt hoàn 5s, `ThroughWalls`, `SkipDirectDamage`, `OnEnd` nổ vortex, 8 tick `Periodic`): **100%**
+6. Chiêu R (`DashImpacts` thời gian thực, `PushStopDist: 72`, `MoveType: 4` lùi `240px`, `+25 MP`, `318414/415`): **100%**
+7. Phi chức năng & Bot AI: **100%**
+8. Dual-layer Test (`naruto_test.go` + `naruto_dispatch_test.go`): **100%**
+
+**Tổng Parity Score: 100%**

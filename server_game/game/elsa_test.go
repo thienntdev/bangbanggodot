@@ -58,8 +58,8 @@ func TestElsaSkillE(t *testing.T) {
 	if len(e.Delayed) != 1 || e.Delayed[0].DelayMS != 200 {
 		t.Fatalf("expected E 200ms windup, got %+v", e.Delayed)
 	}
-	hit := e.Delayed[0].Run().AreaHits[0]
-	if hit.Shape != "cone" || hit.Radius != 360 || hit.AngleDeg != 60 || math.Abs(hit.DamageMult-1.88) > 1e-6 || hit.MarkBuff != elBuffMark4 || math.Abs(hit.MarkBonusMult-0.5) > 1e-6 {
+	hit := e.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500}).AreaHits[0]
+	if hit.Shape != "cone" || hit.Radius != 360 || hit.AngleDeg != 60 || math.Abs(hit.DamageMult-1.88) > 1e-6 || hit.MarkBuff != elBuffMark4 || math.Abs(hit.MarkBonusMult-1.5) > 1e-6 || !hit.PushRadial || hit.PushDist != 216 {
 		t.Fatalf("unexpected E cone hit: %+v", hit)
 	}
 }
@@ -112,5 +112,38 @@ func TestElsaSkillRCharges(t *testing.T) {
 	r4 := el.OnUseSkill(ctx, 10, 0, 800, 500)
 	if len(r4.Delayed) != 1 {
 		t.Fatalf("expected R charge recharged after 8000ms")
+	}
+}
+
+func TestElsaSpawn_DamageCap15Pct_And_ChannelInterrupt(t *testing.T) {
+	el, ctx := newElsaTestContext()
+	spawnRes := el.OnSpawnResult(ctx)
+	if len(spawnRes.Buffs) != 5 || len(spawnRes.SlotSwaps) != 1 || !spawnRes.SlotSwaps[0].PreserveCooldown {
+		t.Fatalf("unexpected OnSpawnResult: %+v", spawnRes)
+	}
+
+	// Verify 15% MaxHP damage cap via applyDefenseModifiersEx when 381102 is active
+	bs := NewBattleState(60000)
+	bs.AddMember(ctx.ActorID, 2000, 1, elTankID, 500, 500)
+	now := time.Now().UnixMilli()
+	for _, bf := range spawnRes.Buffs {
+		bs.ApplyBuff(bf, ctx.ActorID, now)
+	}
+	cappedDmg, immune := applyDefenseModifiersEx(nil, bs.States[ctx.ActorID], 900, now, "energy", false)
+	if immune || cappedDmg != 300 {
+		t.Fatalf("expected 15%% MaxHP damage cap (300) on 2000 MaxHP Elsa, got dmg=%d immune=%v", cappedDmg, immune)
+	}
+
+	// Space channel interrupted by CC stops channel with PreserveCooldown
+	el.OnUseSkill(ctx, 2, 0, 700, 500)
+	if !el.IsMoveLocked(ctx, now+50) {
+		t.Fatalf("expected IsMoveLocked during Space channel")
+	}
+	ccRes := el.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, Controlled: true}, 2001, 10, true)
+	if len(ccRes.SkillStops) != 1 || len(ccRes.SlotSwaps) != 1 || !ccRes.SlotSwaps[0].PreserveCooldown {
+		t.Fatalf("expected Space channel stop with PreserveCooldown on CC, got %+v", ccRes)
+	}
+	if el.IsMoveLocked(ctx, now+60) {
+		t.Fatalf("expected IsMoveLocked=false after channel interrupt")
 	}
 }

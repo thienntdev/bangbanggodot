@@ -16,6 +16,7 @@ const (
 	krSkillE     uint32 = 370201
 	krBuffESpeed uint32 = 370202
 	krBuffEBeam  uint32 = 370203
+	krBuffEClone uint32 = 370204
 	krBuffCombo1 uint32 = 370205
 	krBuffCombo2 uint32 = 370206
 	krBuffEEnh   uint32 = 370207
@@ -28,10 +29,12 @@ const (
 	krBuffSpSil   uint32 = 370306
 	krObjSpVisual uint32 = 370307
 
-	krSkillR     uint32 = 370401
-	krObjRClone  uint32 = 370402
-	krObjRFX     uint32 = 370403
-	krSkillRExpl uint32 = 370411
+	krSkillR      uint32 = 370401
+	krObjRClone   uint32 = 370402
+	krObjRFX      uint32 = 370403
+	krBuffRClone  uint32 = 370404
+	krSkillRBeam  uint32 = 370211
+	krSkillRExpl  uint32 = 370411
 )
 
 var krFieldDebuffs = []uint32{370302, 370303, 370304, 370308}
@@ -47,11 +50,23 @@ type KurumiBehavior struct {
 	DefaultBehavior
 	mu sync.Mutex
 
-	epoch      uint64
-	beamUntil  int64
-	enhUntil   int64
-	comboCount int
-	comboUntil int64
+	epoch       uint64
+	beamUntil   int64
+	enhUntil    int64
+	slotSwapped bool
+	comboCount  int
+	comboUntil  int64
+
+	spaceEpoch  uint64
+	windupUntil int64
+
+	cloneID        uint32
+	cloneDead      bool
+	cloneExploded  bool
+	clonePosX      int16
+	clonePosY      int16
+	cloneBeamUntil int64
+	cloneNextAtk   int64
 }
 
 func (k *KurumiBehavior) OnSpawn(ctx *ActorContext) {
@@ -60,8 +75,136 @@ func (k *KurumiBehavior) OnSpawn(ctx *ActorContext) {
 	k.epoch++
 	k.beamUntil = 0
 	k.enhUntil = 0
+	k.slotSwapped = false
 	k.comboCount = 0
 	k.comboUntil = 0
+	k.spaceEpoch++
+	k.windupUntil = 0
+	k.cloneID = 0
+	k.cloneDead = false
+	k.cloneExploded = false
+	k.cloneBeamUntil = 0
+	k.cloneNextAtk = 0
+}
+
+func (k *KurumiBehavior) IsMoveLocked(nowMS int64) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.windupUntil > nowMS
+}
+
+func (k *KurumiBehavior) OnCCInterrupt(ctx *ActorContext) ActionResult {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.windupUntil <= 0 {
+		return ActionResult{}
+	}
+	k.windupUntil = 0
+	k.spaceEpoch++
+	return ActionResult{
+		SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: krSkillSpace}},
+	}
+}
+
+func (k *KurumiBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.cloneID == 0 || k.cloneExploded || ctx == nil {
+		return ActionResult{}
+	}
+
+	var cloneSnap *ActorPosSnapshot
+	for i := range ctx.NPCs {
+		if ctx.NPCs[i].ID == k.cloneID {
+			cloneSnap = &ctx.NPCs[i]
+			break
+		}
+	}
+	if cloneSnap == nil || !cloneSnap.Alive || cloneSnap.HP <= 0 {
+		k.cloneDead = true
+		k.cloneExploded = true
+		k.cloneID = 0
+		return k.cloneExplodeResult(k.clonePosX, k.clonePosY)
+	}
+
+	k.clonePosX = cloneSnap.X
+	k.clonePosY = cloneSnap.Y
+
+	if nowMS < k.cloneNextAtk {
+		return ActionResult{}
+	}
+	k.cloneNextAtk = nowMS + 1000
+
+	isBeam := k.cloneBeamUntil > nowMS
+	atkRange := 432.0
+	if isBeam {
+		atkRange = 600.0
+	}
+	bestID, ex, ey, found := ctx.NearestEnemy(k.clonePosX, k.clonePosY, atkRange)
+	if !found || bestID == 0 {
+		return ActionResult{}
+	}
+
+	if isBeam {
+		tx, ty := Aimed(k.clonePosX, k.clonePosY, ex, ey, 600, true)
+		return ActionResult{
+			Skills: []SkillEvent{{Template: krSkillRBeam, StartX: k.clonePosX, StartY: k.clonePosY, DestX: tx, DestY: ty}},
+			AreaHits: []AreaHitEvent{{
+				Shape:            "rect",
+				Template:         krSkillRBeam,
+				StartX:           k.clonePosX,
+				StartY:           k.clonePosY,
+				DestX:            tx,
+				DestY:            ty,
+				Radius:           600,
+				HalfWidth:        48,
+				ExactCenter:      true,
+				School:           "physical",
+				DamageMult:       1.125, // 50% clone attack * 2.25
+				StructureDmgMult: 0.5,
+				OnAreaHit: func(hitCount int) ActionResult {
+					if hitCount <= 0 {
+						return ActionResult{}
+					}
+					return ActionResult{
+						CooldownPcts: []CooldownPctEvent{{SlotNo: 1, SkillID: krSkillE, ReduceMS: uint32(500 * hitCount)}},
+					}
+				},
+			}},
+		}
+	}
+
+	tx, ty := Aimed(k.clonePosX, k.clonePosY, ex, ey, 550, false)
+	return ActionResult{
+		Fires: []FireEvent{{
+			Template:   krBasicNormal,
+			StartX:     k.clonePosX,
+			StartY:     k.clonePosY,
+			DestX:      tx,
+			DestY:      ty,
+			Speed:      1179,
+			DamageMult: 0.75, // 50% clone attack * 1.5
+			School:     "physical",
+			Basic:      true,
+		}},
+	}
+}
+
+func (k *KurumiBehavior) cloneExplodeResult(cx, cy int16) ActionResult {
+	return ActionResult{
+		Skills: []SkillEvent{{Template: krSkillRExpl, StartX: cx, StartY: cy, DestX: cx, DestY: cy}},
+		AreaHits: []AreaHitEvent{{
+			Shape:      "circle",
+			Template:   krSkillRExpl,
+			StartX:     cx,
+			StartY:     cy,
+			DestX:      cx,
+			DestY:      cy,
+			Radius:     144,
+			School:     "physical",
+			DamageMult: 1.035, // 50% clone attack * 2.07
+		}},
+	}
 }
 
 func (k *KurumiBehavior) currentBasicLocked(now int64) uint32 {
@@ -93,7 +236,7 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					StartY:     ctx.PosY,
 					DestX:      tx,
 					DestY:      ty,
-					Speed:      1050,
+					Speed:      1179,
 					DamageMult: 1.5,
 					School:     "physical",
 					Basic:      true,
@@ -104,11 +247,10 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		isEnh := tpl == krBasicEnh
 		k.beamUntil = 0
 		k.enhUntil = 0
+		k.slotSwapped = false
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, true)
-		mult := 2.25
 		var onHits []uint32
 		if isEnh {
-			mult = 4.5
 			onHits = []uint32{krBuffESlow}
 		}
 
@@ -120,21 +262,23 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				{Remove: true, TargetID: ctx.ActorID, TemplateID: krBuffECrit},
 				{Remove: true, TargetID: ctx.ActorID, TemplateID: krBuffEVis},
 			},
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: krBasicNormal, CooldownMS: 0}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: krBasicNormal, PreserveCooldown: true}},
 			AreaHits: []AreaHitEvent{{
-				Shape:      "rect",
-				Template:   tpl,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      tx,
-				DestY:      ty,
-				Radius:     600,
-				HalfWidth:  48,
-				School:     "physical",
-				DamageMult: mult,
-				Basic:      true,
-				ForceCrit:  isEnh,
-				OnHitBuffs: onHits,
+				Shape:            "rect",
+				Template:         tpl,
+				StartX:           ctx.PosX,
+				StartY:           ctx.PosY,
+				DestX:            tx,
+				DestY:            ty,
+				Radius:           600,
+				HalfWidth:        48,
+				ExactCenter:      true,
+				School:           "physical",
+				DamageMult:       2.25,
+				StructureDmgMult: 0.5,
+				Basic:            true,
+				ForceCrit:        isEnh,
+				OnHitBuffs:       onHits,
 				OnAreaHit: func(hitCount int) ActionResult {
 					if hitCount <= 0 {
 						return ActionResult{}
@@ -142,10 +286,14 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					k.mu.Lock()
 					defer k.mu.Unlock()
 					var res ActionResult
-					res.CooldownPcts = []CooldownPctEvent{{SlotNo: 1, SkillID: krSkillE, Factor: 0.9}}
+					res.CooldownPcts = []CooldownPctEvent{{SlotNo: 1, SkillID: krSkillE, ReduceMS: uint32(500 * hitCount)}}
 					if isEnh {
-						if ctx.Config != nil && ctx.Config.HP > 0 {
-							res.HealSelfMaxPct = (float64(ctx.Config.Combat.Attack) * 2.09) / float64(ctx.Config.HP)
+						atk := ctx.PhysAttack
+						if atk <= 0 && ctx.Config != nil {
+							atk = float64(ctx.Config.Combat.Attack)
+						}
+						if atk > 0 {
+							res.HealSelfFlat = int32(math.Round(atk * 2.09))
 						}
 					} else {
 						nowHit := time.Now().UnixMilli()
@@ -179,6 +327,11 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			{TargetID: ctx.ActorID, TemplateID: krBuffESpeed, Stacks: 1, DurationMS: 2000},
 			{TargetID: ctx.ActorID, TemplateID: krBuffEVis, Stacks: 1, DurationMS: 7000},
 		}
+		if k.cloneID > 0 && !k.cloneDead && !k.cloneExploded {
+			k.cloneBeamUntil = now + 3000
+			buffs = append(buffs, BuffEvent{TargetID: k.cloneID, TemplateID: krBuffEClone, Stacks: 1, DurationMS: 3000})
+		}
+
 		var nextBasic uint32
 		if third {
 			k.comboCount = 0
@@ -198,22 +351,24 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			nextBasic = krBasicBeam
 			buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: krBuffEBeam, Stacks: 1, DurationMS: 3000})
 		}
+		k.slotSwapped = true
 
 		return ActionResult{
 			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: krSkillE, CooldownMS: 6000}},
 			Moves:     []MoveEvent{{TargetID: 0, DestX: lx, DestY: ly, Speed: 960, MoveType: 4}},
 			Buffs:     buffs,
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nextBasic, CooldownMS: 0}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nextBasic, PreserveCooldown: true}},
 			Delayed: []DelayedAction{{
 				DelayMS: 3000,
 				Run: func() ActionResult {
 					k.mu.Lock()
 					defer k.mu.Unlock()
-					if k.epoch != epoch || k.currentBasicLocked(time.Now().UnixMilli()) != krBasicNormal {
+					if k.epoch != epoch || !k.slotSwapped || k.currentBasicLocked(time.Now().UnixMilli()) != krBasicNormal {
 						return ActionResult{}
 					}
+					k.slotSwapped = false
 					return ActionResult{
-						SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: krBasicNormal, CooldownMS: 0}},
+						SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: krBasicNormal, PreserveCooldown: true}},
 					}
 				},
 			}},
@@ -222,23 +377,42 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	case 2:
 		px, py := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
 		dist := math.Hypot(float64(px-ctx.PosX), float64(py-ctx.PosY))
-		flightMS := int(math.Round(dist / 700.0 * 1000.0))
+		flightMS := int(math.Round(dist / 857.0 * 1000.0))
+		k.windupUntil = now + 50
+		k.spaceEpoch++
+		spEpoch := k.spaceEpoch
 
 		delayed := []DelayedAction{
 			{
 				DelayMS: 50,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
+					k.mu.Lock()
+					if k.epoch != epoch || k.spaceEpoch != spEpoch {
+						k.mu.Unlock()
+						return ActionResult{}
+					}
+					k.windupUntil = 0
+					k.mu.Unlock()
+					if live != nil && live.Controlled {
+						return ActionResult{
+							SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: krSkillSpace}},
+						}
+					}
+					sx, sy := ctx.PosX, ctx.PosY
+					if live != nil {
+						sx, sy = live.PosX, live.PosY
+					}
 					return ActionResult{
 						Fires: []FireEvent{{
-							Template:     krSkillSpace,
-							StartX:       ctx.PosX,
-							StartY:       ctx.PosY,
-							DestX:        px,
-							DestY:        py,
-							Speed:        700,
-							DamageMult:   0,
-							School:       "physical",
-							ThroughWalls: true,
+							Template:         krSkillSpace,
+							StartX:           sx,
+							StartY:           sy,
+							DestX:            px,
+							DestY:            py,
+							Speed:            857,
+							SkipDirectDamage: true,
+							School:           "physical",
+							ThroughWalls:     true,
 						}},
 					}
 				},
@@ -246,6 +420,11 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			{
 				DelayMS: 50 + flightMS,
 				Run: func() ActionResult {
+					k.mu.Lock()
+					defer k.mu.Unlock()
+					if k.epoch != epoch || k.spaceEpoch != spEpoch {
+						return ActionResult{}
+					}
 					return ActionResult{
 						Objects: []ObjectEvent{
 							{Template: krSkillSpace, PosX: px, PosY: py, Camp: ctx.Camp, OwnerID: ctx.ActorID, DestroyOnExpire: true, LifeMS: 3000},
@@ -259,7 +438,7 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 							DestX:      px,
 							DestY:      py,
 							Radius:     192,
-							DamageMult: 0,
+							NoDamage:   true,
 							OnHitBuffs: []uint32{krBuffSpSil},
 						}},
 					}
@@ -272,7 +451,7 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				Run: func() ActionResult {
 					k.mu.Lock()
 					defer k.mu.Unlock()
-					if k.epoch != epoch {
+					if k.epoch != epoch || k.spaceEpoch != spEpoch {
 						return ActionResult{}
 					}
 					return ActionResult{
@@ -284,7 +463,7 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 							DestX:      px,
 							DestY:      py,
 							Radius:     192,
-							DamageMult: 0,
+							NoDamage:   true,
 							OnHitBuffs: krFieldDebuffs,
 						}},
 					}
@@ -311,6 +490,19 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		px, py := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 		lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, px, py, ctx.Bounds)
 
+		cloneHP := ctx.MaxHP
+		if cloneHP <= 0 && ctx.Config != nil {
+			cloneHP = ctx.Config.HP
+		}
+		if cloneHP <= 0 {
+			cloneHP = 3000
+		}
+		var cloneArmor, cloneEA int32
+		if ctx.Config != nil {
+			cloneArmor = int32(math.Round(ctx.Config.Combat.Armor))
+			cloneEA = int32(math.Round(ctx.Config.Combat.EnergyDef))
+		}
+
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: krSkillR, StartX: ctx.PosX, StartY: ctx.PosY, DestX: lx, DestY: ly, Ready: 1}},
 			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: krSkillR, CooldownMS: 8000}},
@@ -322,15 +514,40 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				{
 					DelayMS: 500,
 					Run: func() ActionResult {
+						k.mu.Lock()
+						if k.epoch != epoch {
+							k.mu.Unlock()
+							return ActionResult{}
+						}
+						k.cloneDead = false
+						k.cloneExploded = false
+						k.clonePosX = lx
+						k.clonePosY = ly
+						k.cloneNextAtk = time.Now().UnixMilli() + 1000
+						k.mu.Unlock()
 						return ActionResult{
 							Objects: []ObjectEvent{{
-								Template:        krObjRClone,
-								PosX:            lx,
-								PosY:            ly,
-								Camp:            ctx.Camp,
-								OwnerID:         ctx.ActorID,
-								DestroyOnExpire: true,
-								LifeMS:          8000,
+								Template:         krObjRClone,
+								ObjectKind:       5,
+								PosX:             lx,
+								PosY:             ly,
+								Camp:             ctx.Camp,
+								OwnerID:          ctx.ActorID,
+								DestroyOnExpire:  true,
+								LifeMS:           8000,
+								RegisterNPC:      true,
+								SpawnHP:          cloneHP,
+								SpawnMaxHP:       cloneHP,
+								SpawnArmor:       cloneArmor,
+								SpawnEnergyArmor: cloneEA,
+								IncomingDmgMult:  2.0,
+								OnSpawned: func(id uint32) {
+									k.mu.Lock()
+									defer k.mu.Unlock()
+									if k.epoch == epoch {
+										k.cloneID = id
+									}
+								},
 							}},
 						}
 					},
@@ -340,23 +557,13 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					Run: func() ActionResult {
 						k.mu.Lock()
 						defer k.mu.Unlock()
-						if k.epoch != epoch {
+						if k.epoch != epoch || k.cloneExploded {
 							return ActionResult{}
 						}
-						return ActionResult{
-							Skills: []SkillEvent{{Template: krSkillRExpl, StartX: lx, StartY: ly, DestX: lx, DestY: ly}},
-							AreaHits: []AreaHitEvent{{
-								Shape:      "circle",
-								Template:   krSkillRExpl,
-								StartX:     lx,
-								StartY:     ly,
-								DestX:      lx,
-								DestY:      ly,
-								Radius:     144,
-								School:     "physical",
-								DamageMult: 1.035,
-							}},
-						}
+						k.cloneExploded = true
+						k.cloneDead = true
+						k.cloneID = 0
+						return k.cloneExplodeResult(k.clonePosX, k.clonePosY)
 					},
 				},
 			},
@@ -372,9 +579,9 @@ func (k *KurumiBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 	}
 	return ActionResult{
 		CooldownPcts: []CooldownPctEvent{{
-			SlotNo:  1,
-			SkillID: krSkillE,
-			Factor:  0.9,
+			SlotNo:   1,
+			SkillID:  krSkillE,
+			ReduceMS: 500,
 		}},
 	}
 }

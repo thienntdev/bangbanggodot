@@ -1,14 +1,34 @@
-# Hoa Mộc Lan (`10000099`) — Triển khai Go (`MulanBehavior`)
+# Hoa Mộc Lan (`10000099`) — Báo cáo Parity Go vs Python/XML (`MulanBehavior`)
 
-## 1. Cấu trúc & Đăng ký
-- File triển khai: [mulan.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go)
-- Unit test: [mulan_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan_test.go)
-- Đăng ký `RegisterTankBehavior(10000099, ...)` trong `init()`.
+## 1. Thông tin chung & Chỉ số cấu hình
+- **TankID**: `10000099` (Hoa Mộc Lan — *Chiến Sĩ Bạo Phát Khống Chế*, cls `1`, type `1`)
+- **Python**: `MulanActions` ([mulan_actions.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/mulan_actions.py))
+- **Go**: `MulanBehavior` ([mulan.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go))
+- **Tests**: [mulan_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan_test.go), [mulan_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/mulan_dispatch_test.go)
+- **Chỉ số gốc (`tank_stats.go:97`)**: `HP: 3176`, `Armor: 218`, `Attack: 235`, `Pierce: 31`, `EnergyDef: 191`, `EnergyAtk: 107`, `EnergyPen: 18`, `FireRateMS: 800`, `MoveSpeed: 165`, `MP: 100`, `Range: 336`.
 
-## 2. Đối chiếu cơ chế Python → Go
-| Cơ chế | Python (`MulanActions`) | Go (`MulanBehavior`) |
-|---|---|---|
-| Bị động 4 ấn (`374111..114`) | Đủ 4 ấn nổ `8% MaxHP` + `374122/123/124` + self `374125/126` | `OnHitBuffs` tích ấn trên E/Space/R & `OnBulletHit(374100)` đếm ấn, đủ 4 nổ `8% MaxHP` (`TargetMissingPct`/proc) |
-| E (`374201`) | Lướt `360px` (`240px/s`) + 3 nhịp (`1.27x`, `1.59x`, `1.98x` + `3% MaxHP` true) | `MoveEvent{MoveType: 3, Speed: 240}` + `AreaHitEvent` nhát 1 & 2 `Delayed` `650ms`/`1300ms` |
-| Space (`374301` → `374321`) | Tụ lực `<=3000ms` → chém `120..480px` (`2.23..4.46x`) + đẩy lùi | `chargeBeginMS` + `SlotSwap` `2 → 374321`; thả/hết `3000ms` tính `fraction` → `AreaHitEvent{Shape: "rect", PushTargets: true}` |
-| R1/R2 (`374401` → `374411`) | R1 vùng `144px` (`1.34x` + 4 tick `0.67x`) → R2 lướt `720px/s` (`1.62x` + đẩy) | `Delayed` `500ms` nổ `1.34x` + 4 `Delayed` `1000ms` (`0.67x`) + `SlotSwap(10→374411)`; R2 `MoveType: 3` + `1.62x` |
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
+
+| Chiêu / Cơ chế | Mô tả chiêu (`garage.json` FULL TEXT) | Python (`mulan_actions.py`) & XML | Go (`server_game/`) | Trạng thái |
+|---|---|---|---|---|
+| **Bị động (`374101`, `374111..114`, `374122..126`)** | `garage.json[374101]`: *"Khi Hoa Mộc Lan gây sát thương liên tiếp 5 lần lên một mục tiêu sẽ kích hoạt hiệu ứng thêm: gây thêm Sát Thương Vật Lý bằng 8% máu tối đa của mục tiêu, câm lặng mục tiêu 1 giây và giảm 75% tốc độ di chuyển và tốc độ đánh của mục tiêu (giảm dần theo thời gian), kéo dài 2 giây"* (`374401`: 3 giây) | `on_spawn`: buff `374101/374102`, swap Space/R. Mọi đòn `_hit` (`lost > 0`) cộng ấn `374111..114` (hạn `4000ms`), đòn thứ 5 nổ `8% MaxHP` physical + `374122` (1s) + `374123/124` (XML `3000ms`) + self `374125/126` (`1250ms`). | `OnSpawnResult` ([mulan.go:88-103](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go#L88-L103)), `markTargetLocked` `TargetMaxHPPct: 0.08` + hạn `4000ms` ([mulan.go:144-182](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go#L144-L182)), `RequireHPLossForCallback` trên mọi đòn E/Space/R & `OnBulletHit` | **100%** |
+| **Đánh thường (`374100`)** | `SkillTemplate[374100]`: `iRange=336`, `iFlyRange=336`, `iLifeTime=600` (`560 px/s`, `1.0x` physical, `basic`). | `shoot(374100, ..., 560px/s, basic=True)`, trúng không bị khiên chặn cộng ấn `_mark`. | `OnUseSkill(slot=0)`: `Speed: 560` ([mulan.go:473-490](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go#L473-L490)); `OnBulletHit` check `!ShieldBlocked && !NonTankTarget` ([mulan.go:834-846](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go#L834-L846)) | **100%** |
+| **E — Lạc Anh Tam Thức (`374201`)** | `garage.json[374201]`: *"Hoa Mộc Lan dùng trọng kiếm quét ngang ba lần về hướng chỉ định, cuốn theo kẻ địch xung quanh; mục tiêu bị quét chịu #PH_127%_IC# Sát Thương Vật Lý, mỗi lần quét gây sát thương cao hơn lần trước 25%, thức cuối cùng còn gây thêm Sát Thương Chuẩn bằng 3% máu tối đa của mục tiêu. Trong thời gian này Hoa Mộc Lan kích hoạt hiệu ứng Cân Quắc Anh Hùng và không thể dùng bất kỳ kỹ năng nào khác kể cả đánh thường."* | Lướt `360px` (`240px/s`, `1500ms`), `20ms` sweep `mulan_dash` (`1.27x` + kéo `240px/s` về đích), `650ms` & `1300ms` quét `144px` quanh vị trí sống (`1.59x` & `1.98x` + `3% MaxHP` true + `374233` + kéo `240px/s`). | `buildDashStepLocked` `20ms` + `650ms`/`1300ms` dùng `dctx.PosX/Y` + `TargetMaxHPPct: 0.03` (`school: "true"`) + `PushTargets` về `(lx, ly)` ([mulan.go:250-380, 492-620](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go#L492-L620)) | **100%** |
+| **Space — Liên Thành Trảm (`374301` → `374321`)** | `garage.json[374301]`: *"Sau khi thi triển, Hoa Mộc Lan vào trạng thái tụ lực; khi tụ lực xong tung Liên Thành Trảm vào vùng chữ nhật phía trước, gây #PH_446%_IC# Sát Thương Vật Lý lên mọi kẻ địch và đẩy lùi mục tiêu. Tụ lực kéo dài tối đa 3 giây; sát thương và phạm vi của Liên Thành Trảm tăng dần theo thời gian tụ lực. Trong lúc tụ lực không thể di chuyển và tấn công; có thể dùng lại kỹ năng để tung chiêu ngay. ... Không gây sát thương lên công trình."* | Tụ lực `<=3000ms` (`374311..315`, swap `374321`), thả/hết `3000ms` chém `rect` `120..480px` x `300px` (`2.23..4.46x`), đẩy lùi `120px` (`360px/s`), không trúng công trình, trả slot `374301` giữ CD `20s`. | `releaseChargeLocked`: `SkipStructures: true`, `PushDist: 120`, `PushSpeed: 360`, `PreserveCooldown: true`, `RunEx` dùng vị trí sống, `OnTakeDamage` hủy tụ lực nếu chết ([mulan.go:105-142, 198-248, 622-654](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go#L198-L248)) | **100%** |
+| **R — Liệt Không Trảm & Phá Khung Trảm (`374401` → `374411`)** | `garage.json[374401]`: *"Liệt Không Trảm: Sau một nhịp ngắn, gọi cự kiếm rơi xuống vị trí chỉ định, gây #PH_134%_IC# Sát Thương Vật Lý lên kẻ địch trong phạm vi, gắn Ấn Liệt Không Trảm và giảm 50% tốc độ di chuyển của mục tiêu trong 2 giây; sau khi chạm đất cự kiếm vẫn tỏa kiếm khí, mỗi giây gây #PH_67%_IC# Sát Thương Vật Lý lên kẻ địch xung quanh và liên tục làm chậm kẻ địch trong phạm vi. Kích hoạt 【Phá Khung Trảm】. Phá Khung Trảm: Kỹ năng chỉ tồn tại 2 giây. Hoa Mộc Lan lao về phía một kẻ địch gần đó mang Ấn Liệt Không (nếu có nhiều thì ưu tiên mục tiêu ít máu nhất)..., gây #PH_162%_IC# Sát Thương Vật Lý lên mục tiêu và kẻ địch trên đường lao, đẩy lùi mục tiêu và giảm 50% tốc độ di chuyển của nó trong 1 giây. Không gây sát thương lên công trình."* | R1: trong arena & `<=480px`, `500ms` rơi `144px` (`1.34x` + `374404`/`374405`), kiếm khí `4000ms` tick `250ms` (`374422` 1..5 tầng) & nổ `1000ms` (`0.67x`), trúng địch mở R2 `2000ms`. R2: chọn địch ít máu nhất `<=600px` có `374405`, lướt `720px/s` + thọc thêm `168px`, `20ms` `mulan_dash` gây `1.62x` + đẩy `360px`/`180px` (`600px/s`), không trúng công trình. | R1 guard `<=480px`, `buildRFieldStepLocked` `250ms` + `1000ms` (`SkipStructures: true`); R2 chọn lowest-HP `374405` `<=600px` + `buildDashStepLocked` 2 chặng (`+168px` thrust) + `PreserveCooldown: true` ([mulan.go:382-461, 656-832](file:///e:/Thien_Personal/bangbanggodot/server_game/game/mulan.go#L656-L832)) | **100%** |
+
+## 3. Kiểm kê Assets, Skin & Âm thanh
+- **Effects (`a/e/`)**: `bullet_huamulan` (`374100`), `buff_huamulan_*` (`374203/204/222/232`, `374412/414/431/435`), `slow`/`slow01` (`374404/422/434`), `skill_huamulan_e/k/r`.
+- **Âm thanh**: `bullet/huamulan_r02.mp3` (`374431`).
+
+## 4. Checklist 8 đầu mục & Parity Score
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`374100`, `560px/s`): **100%**
+3. Nội tại 5 hit (`374101`, `8% MaxHP`, hạn `4000ms`, `OnSpawnResult`, `OnTakeDamage`): **100%**
+4. Chiêu E (`374201`, `20ms` dash + 3 nhịp vị trí sống + `3% MaxHP` true): **100%**
+5. Chiêu Space (`374301`/`374321`, `SkipStructures`, `PushDist=120`, `PreserveCooldown`): **100%**
+6. Chiêu R1/R2 (`374401`/`374411`, `250ms` field, lowest-HP `374405`, `720px/s` + `168px` thrust): **100%**
+7. Phi chức năng & Bot AI: **100%**
+8. Dual-layer Test (`mulan_test.go` + `mulan_dispatch_test.go`, `go test -count=1 ./...` PASS): **100%**
+
+**Tổng Parity Score: 100%**

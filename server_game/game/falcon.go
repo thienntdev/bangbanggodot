@@ -67,6 +67,9 @@ type FalconBehavior struct {
 	reloading   bool
 	reloadEndAt int64
 
+	dashActive     bool
+	dashForceUntil int64
+
 	marks  map[uint32]*flMarkState
 	radars []flRadarState
 }
@@ -84,8 +87,47 @@ func (f *FalconBehavior) OnSpawn(ctx *ActorContext) {
 	f.precisionExpAt = 0
 	f.reloading = false
 	f.reloadEndAt = 0
+	f.dashActive = false
+	f.dashForceUntil = 0
 	f.marks = make(map[uint32]*flMarkState)
 	f.radars = nil
+}
+
+func (f *FalconBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	var buffs []BuffEvent
+	for tid := uint32(379101); tid <= 379106; tid++ {
+		buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: tid, Stacks: 1})
+	}
+	return ActionResult{
+		Buffs:     buffs,
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: flBasicAttack, PreserveCooldown: true}},
+	}
+}
+
+func (f *FalconBehavior) IsMoveLocked(ctx *ActorContext, nowMs int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dashActive && nowMs < f.dashForceUntil
+}
+
+func (f *FalconBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !ctx.Controlled && !ctx.AttackerDead {
+		return ActionResult{}
+	}
+	if !f.dashActive {
+		return ActionResult{}
+	}
+	f.dashActive = false
+	f.dashForceUntil = 0
+	return ActionResult{
+		Moves: []MoveEvent{{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}},
+		Buffs: []BuffEvent{
+			{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEDash},
+			{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEDash2},
+		},
+	}
 }
 
 func (f *FalconBehavior) startReloadLocked(ctx *ActorContext, now int64) ActionResult {
@@ -129,18 +171,20 @@ func (f *FalconBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		remaining := f.radars[:0]
 		for i := range f.radars {
 			r := &f.radars[i]
-			if nowMs >= r.nextPulse {
+			if nowMs >= r.nextPulse && nowMs < r.expireAt {
 				res.AreaHits = append(res.AreaHits, AreaHitEvent{
-					Shape:      "circle",
-					Template:   flSkillR,
-					StartX:     r.posX,
-					StartY:     r.posY,
-					DestX:      r.posX,
-					DestY:      r.posY,
-					Radius:     192,
-					School:     "energy",
-					DamageMult: 0,
-					OnHitBuffs: []uint32{flBuffRadarRev, flBuffRadarVul},
+					Shape:       "circle",
+					Template:    flSkillR,
+					StartX:      r.posX,
+					StartY:      r.posY,
+					DestX:       r.posX,
+					DestY:       r.posY,
+					Radius:      192,
+					ExactCenter: true,
+					SkipNPCs:    true,
+					School:      "energy",
+					NoDamage:    true,
+					OnHitBuffs:  []uint32{flBuffRadarRev, flBuffRadarVul},
 				})
 				r.nextPulse = nowMs + 250
 			}
@@ -228,15 +272,17 @@ func (f *FalconBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 			Run: func() ActionResult {
 				return ActionResult{
 					AreaHits: []AreaHitEvent{{
-						Shape:      "circle",
-						Template:   flSkillSpace,
-						StartX:     tx,
-						StartY:     ty,
-						DestX:      tx,
-						DestY:      ty,
-						Radius:     192,
-						School:     "energy",
-						DamageMult: mult,
+						Shape:       "circle",
+						Template:    flSkillSpace,
+						StartX:      tx,
+						StartY:      ty,
+						DestX:       tx,
+						DestY:       ty,
+						Radius:      192,
+						ExactCenter: true,
+						School:      "energy",
+						DamageMult:  mult,
+						EdgeFalloff: 0.5,
 					}},
 				}
 			},
@@ -277,11 +323,13 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		enh := f.enhanced > 0
 		tpl := flBasicAttack
 		lifesteal := 0.0
+		shotRange := int16(550)
 		if enh {
 			tpl = flBasicEnh
 			lifesteal = 0.5
+			shotRange = 600
 		}
-		tx, ty := Aimed(startX, startY, destX, destY, 552, false)
+		tx, ty := Aimed(startX, startY, destX, destY, shotRange, false)
 		res := ActionResult{
 			MPGain: -10,
 			Fires: []FireEvent{{
@@ -290,7 +338,7 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				StartY:     startY,
 				DestX:      tx,
 				DestY:      ty,
-				Speed:      900,
+				Speed:      1050,
 				DamageMult: 1.0,
 				School:     "energy",
 				Basic:      true,
@@ -304,7 +352,7 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEEnh1},
 					BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEEnh2},
 				)
-				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: flBasicAttack})
+				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: flBasicAttack, PreserveCooldown: true})
 			}
 		}
 		if f.mp < 10 {
@@ -316,6 +364,9 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	case 1:
 		tx, ty := Aimed(startX, startY, destX, destY, 336, true)
 		lx, ly := ClearTankLanding(ctx.Walls, startX, startY, tx, ty, ctx.Bounds)
+		dashDur := int64(math.Round(math.Hypot(float64(lx-startX), float64(ly-startY)) * 1000.0 / 720.0))
+		f.dashActive = true
+		f.dashForceUntil = now + dashDur
 
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: flSkillE, StartX: startX, StartY: startY, DestX: lx, DestY: ly}},
@@ -330,9 +381,11 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				Run: func() ActionResult {
 					f.mu.Lock()
 					defer f.mu.Unlock()
-					if f.epoch != epoch {
+					if f.epoch != epoch || !f.dashActive {
 						return ActionResult{}
 					}
+					f.dashActive = false
+					f.dashForceUntil = 0
 					maxMP := int32(100)
 					if ctx.Config != nil && ctx.Config.MP > 0 {
 						maxMP = ctx.Config.MP
@@ -349,7 +402,7 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 							{TargetID: ctx.ActorID, TemplateID: flBuffEEnh2, Stacks: 1},
 							{TargetID: ctx.ActorID, TemplateID: flBuffEEnh3, Stacks: 1, DurationMS: 100},
 						},
-						SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: flBasicEnh}},
+						SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: flBasicEnh, PreserveCooldown: true}},
 					}
 				},
 			}},
@@ -365,7 +418,7 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				StartY:       startY,
 				DestX:        tx,
 				DestY:        ty,
-				Speed:        720,
+				Speed:        700,
 				DamageMult:   1.57,
 				School:       "energy",
 				ThroughWalls: true,
@@ -397,16 +450,18 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				DestroyOnExpire: true,
 			}},
 			AreaHits: []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   flSkillR,
-				StartX:     rx,
-				StartY:     ry,
-				DestX:      rx,
-				DestY:      ry,
-				Radius:     192,
-				School:     "energy",
-				DamageMult: 0,
-				OnHitBuffs: []uint32{flBuffRadarRev, flBuffRadarVul},
+				Shape:       "circle",
+				Template:    flSkillR,
+				StartX:      rx,
+				StartY:      ry,
+				DestX:       rx,
+				DestY:       ry,
+				Radius:      192,
+				ExactCenter: true,
+				SkipNPCs:    true,
+				School:      "energy",
+				NoDamage:    true,
+				OnHitBuffs:  []uint32{flBuffRadarRev, flBuffRadarVul},
 			}},
 		}
 	}

@@ -11,6 +11,8 @@ const (
 	glTankID uint32 = 10000088
 
 	glBasicAttack uint32 = 362100
+	glBuffPass1   uint32 = 362101
+	glBuffPass2   uint32 = 362102
 	glBuffMark    uint32 = 362103
 	glBuffRoot    uint32 = 362107
 
@@ -40,27 +42,95 @@ type GilgameshBehavior struct {
 	DefaultBehavior
 	mu sync.Mutex
 
-	epoch uint64
-	marks map[uint32][]int64
+	epoch        uint64
+	sweepEpoch   uint64
+	sweepActive  bool
+	sweepBeginMS int64
+	marks        map[uint32][]int64
 }
 
 func (g *GilgameshBehavior) OnSpawn(ctx *ActorContext) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.epoch++
+	g.sweepEpoch++
+	g.sweepActive = false
+	g.sweepBeginMS = 0
 	g.marks = make(map[uint32][]int64)
 }
 
-func (g *GilgameshBehavior) recordMarkLocked(ctx *ActorContext, targetID uint32, now int64) ActionResult {
+func (g *GilgameshBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	g.OnSpawn(ctx)
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffPass1, Stacks: 1},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffPass2, Stacks: 1},
+		},
+	}
+}
+
+func (g *GilgameshBehavior) endSweepBuffs(actorID uint32) []BuffEvent {
+	return []BuffEvent{
+		{Remove: true, TargetID: actorID, TemplateID: glBuffSpSpeed},
+		{Remove: true, TargetID: actorID, TemplateID: glBuffSp3},
+		{Remove: true, TargetID: actorID, TemplateID: glBuffSp4},
+		{Remove: true, TargetID: actorID, TemplateID: glBuffSpCCImm},
+	}
+}
+
+func (g *GilgameshBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.sweepActive && nowMs >= g.sweepBeginMS && ctx != nil && ctx.Controlled {
+		g.sweepActive = false
+		g.sweepEpoch++
+		return ActionResult{Buffs: g.endSweepBuffs(ctx.ActorID)}
+	}
+	return ActionResult{}
+}
+
+func (g *GilgameshBehavior) OnCCInterrupt(ctx *ActorContext) ActionResult {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.sweepActive || time.Now().UnixMilli() < g.sweepBeginMS {
+		return ActionResult{}
+	}
+	g.sweepActive = false
+	g.sweepEpoch++
+	return ActionResult{
+		Buffs: g.endSweepBuffs(ctx.ActorID),
+	}
+}
+
+func (g *GilgameshBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	if !ctx.Killed {
+		return ActionResult{}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.epoch++
+	if !g.sweepActive {
+		return ActionResult{}
+	}
+	g.sweepActive = false
+	g.sweepEpoch++
+	return ActionResult{
+		Buffs: g.endSweepBuffs(ctx.ActorID),
+	}
+}
+
+func (g *GilgameshBehavior) recordMarkLocked(ctx *ActorContext, targetID uint32, tx, ty int16, hasBuffFrom func(uint32, uint32, uint32) bool, now int64) ActionResult {
 	if g.marks == nil {
 		g.marks = make(map[uint32][]int64)
 	}
 	cutoff := now - 2000
 	prev := g.marks[targetID]
 	hits := make([]int64, 0, len(prev)+1)
-	for _, ts := range prev {
-		if ts >= cutoff {
-			hits = append(hits, ts)
+	if hasBuffFrom == nil || hasBuffFrom(targetID, glBuffMark, ctx.ActorID) {
+		for _, ts := range prev {
+			if ts >= cutoff {
+				hits = append(hits, ts)
+			}
 		}
 	}
 	hits = append(hits, now)
@@ -69,12 +139,12 @@ func (g *GilgameshBehavior) recordMarkLocked(ctx *ActorContext, targetID uint32,
 		return ActionResult{
 			Buffs: []BuffEvent{
 				{Remove: true, TargetID: targetID, TemplateID: glBuffMark},
-				{TargetID: targetID, TemplateID: glBuffRoot, Stacks: 1, DurationMS: 1500},
+				{TargetID: targetID, CasterID: ctx.ActorID, TemplateID: glBuffRoot, Stacks: 1, DurationMS: 2000},
 			},
 			Objects: []ObjectEvent{{
 				Template:        glBuffRSpeed,
-				PosX:            ctx.PosX,
-				PosY:            ctx.PosY,
+				PosX:            tx,
+				PosY:            ty,
 				Camp:            ctx.Camp,
 				OwnerID:         ctx.ActorID,
 				DestroyOnExpire: true,
@@ -86,6 +156,7 @@ func (g *GilgameshBehavior) recordMarkLocked(ctx *ActorContext, targetID uint32,
 	return ActionResult{
 		Buffs: []BuffEvent{{
 			TargetID:   targetID,
+			CasterID:   ctx.ActorID,
 			TemplateID: glBuffMark,
 			Stacks:     1,
 			DurationMS: 2000,
@@ -97,6 +168,7 @@ func (g *GilgameshBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	now := time.Now().UnixMilli()
 	epoch := g.epoch
 
 	switch slotNo {
@@ -109,7 +181,7 @@ func (g *GilgameshBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 				StartY:     ctx.PosY,
 				DestX:      tx,
 				DestY:      ty,
-				Speed:      700,
+				Speed:      686,
 				DamageMult: 1.0,
 				School:     "energy",
 				Basic:      true,
@@ -122,24 +194,63 @@ func (g *GilgameshBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 		for tick := 1; tick <= 10; tick++ {
 			delayed = append(delayed, DelayedAction{
 				DelayMS: 300 * tick,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
 					g.mu.Lock()
-					defer g.mu.Unlock()
-					if g.epoch != epoch {
+					stale := g.epoch != epoch
+					g.mu.Unlock()
+					if stale {
 						return ActionResult{}
+					}
+					var hbf func(uint32, uint32, uint32) bool
+					var actors []ActorPosSnapshot
+					if live != nil {
+						hbf = live.HasBuffFrom
+						actors = live.Actors
 					}
 					return ActionResult{
 						AreaHits: []AreaHitEvent{{
-							Shape:      "circle",
-							Template:   glSkillE,
-							StartX:     px,
-							StartY:     py,
-							DestX:      px,
-							DestY:      py,
-							Radius:     144,
-							School:     "energy",
-							DamageMult: 0.6,
-							OnHitBuffs: []uint32{glBuffESlow},
+							Shape:                    "circle",
+							Template:                 glSkillE,
+							StartX:                   px,
+							StartY:                   py,
+							DestX:                    px,
+							DestY:                    py,
+							Radius:           144,
+							ExactCenter:      true,
+							Periodic:         true,
+							School:           "energy",
+							DamageMult:       0.6,
+							StructureDmgMult: 0.5,
+							ConditionalBuffs: []BuffEvent{{
+								TemplateID: glBuffESlow,
+								Stacks:     0,
+								DurationMS: 500,
+							}},
+							OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+								if len(hitTargets) == 0 {
+									return ActionResult{}
+								}
+								g.mu.Lock()
+								defer g.mu.Unlock()
+								curNow := time.Now().UnixMilli()
+								var cb ActionResult
+								for _, tid := range hitTargets {
+									if live != nil && live.IsTargetAlive != nil && !live.IsTargetAlive(tid) {
+										continue
+									}
+									tx, ty := px, py
+									for _, ac := range actors {
+										if ac.ID == tid {
+											tx, ty = ac.X, ac.Y
+											break
+										}
+									}
+									r := g.recordMarkLocked(ctx, tid, tx, ty, hbf, curNow)
+									cb.Buffs = append(cb.Buffs, r.Buffs...)
+									cb.Objects = append(cb.Objects, r.Objects...)
+								}
+								return cb
+							},
 						}},
 					}
 				},
@@ -175,34 +286,59 @@ func (g *GilgameshBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 		}
 		ux, uy := dx/dist, dy/dist
 
+		g.sweepEpoch++
+		swEpoch := g.sweepEpoch
+		g.sweepActive = true
+		g.sweepBeginMS = now + 300
+
 		delayed := make([]DelayedAction, 0, 40)
 		for i := 0; i < 40; i++ {
+			isLast := i == 39
 			delayed = append(delayed, DelayedAction{
 				DelayMS: 400 + 100*i,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
 					g.mu.Lock()
-					defer g.mu.Unlock()
-					if g.epoch != epoch {
+					if g.epoch != epoch || g.sweepEpoch != swEpoch || !g.sweepActive {
+						g.mu.Unlock()
 						return ActionResult{}
 					}
+					if live != nil && live.Controlled {
+						g.sweepActive = false
+						g.sweepEpoch++
+						g.mu.Unlock()
+						return ActionResult{Buffs: g.endSweepBuffs(ctx.ActorID)}
+					}
+					if isLast {
+						g.sweepActive = false
+					}
+					g.mu.Unlock()
+
+					curX, curY := ctx.PosX, ctx.PosY
+					if live != nil {
+						curX, curY = live.PosX, live.PosY
+					}
 					offset := rand.Float64()*96 - 48
-					sx := ctx.PosX + int16(math.Round(-uy*offset))
-					sy := ctx.PosY + int16(math.Round(ux*offset))
+					sx := curX + int16(math.Round(-uy*offset))
+					sy := curY + int16(math.Round(ux*offset))
 					ex := sx + int16(math.Round(ux*840))
 					ey := sy + int16(math.Round(uy*840))
-					return ActionResult{
+					out := ActionResult{
 						Fires: []FireEvent{{
 							Template:     glBulletWeap,
 							StartX:       sx,
 							StartY:       sy,
 							DestX:        ex,
 							DestY:        ey,
-							Speed:        700,
+							Speed:        1200,
 							DamageMult:   0.72,
 							School:       "energy",
 							ThroughWalls: true,
 						}},
 					}
+					if isLast {
+						out.Buffs = g.endSweepBuffs(ctx.ActorID)
+					}
+					return out
 				},
 			})
 		}
@@ -218,10 +354,10 @@ func (g *GilgameshBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 			}},
 			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: glSkillSpace, CooldownMS: 25000}},
 			Buffs: []BuffEvent{
-				{TargetID: ctx.ActorID, TemplateID: glBuffSpSpeed, Stacks: 1, DurationMS: 4300},
-				{TargetID: ctx.ActorID, TemplateID: glBuffSp3, Stacks: 1, DurationMS: 4300},
-				{TargetID: ctx.ActorID, TemplateID: glBuffSp4, Stacks: 1, DurationMS: 4300},
-				{TargetID: ctx.ActorID, TemplateID: glBuffSpCCImm, Stacks: 1, DurationMS: 300},
+				{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffSpSpeed, Stacks: 1, DurationMS: 4300},
+				{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffSp3, Stacks: 1, DurationMS: 4300},
+				{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffSp4, Stacks: 1, DurationMS: 4300},
+				{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffSpCCImm, Stacks: 1, DurationMS: 300},
 			},
 			Delayed: delayed,
 		}
@@ -236,11 +372,11 @@ func (g *GilgameshBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 				DestY:    ctx.PosY,
 			}},
 			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: glSkillR, CooldownMS: 8000}},
-			Shields:   []ShieldEvent{{TargetID: ctx.ActorID, MaxHPPct: 0.20}},
+			Shields:   []ShieldEvent{{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffRShield, DurationMS: 4000, MaxHPPct: 0.20}},
 			Buffs: []BuffEvent{
-				{TargetID: ctx.ActorID, TemplateID: glSkillR, Stacks: 1, DurationMS: 4000},
-				{TargetID: ctx.ActorID, TemplateID: glBuffRShield, Stacks: 1, DurationMS: 4000},
-				{TargetID: ctx.ActorID, TemplateID: glBuffRSpeed, Stacks: 1, DurationMS: 4000},
+				{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glSkillR, Stacks: 1, DurationMS: 4000},
+				{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffRShield, Stacks: 1, DurationMS: 4000},
+				{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: glBuffRSpeed, Stacks: 1, DurationMS: 4000},
 			},
 		}
 	}
@@ -249,10 +385,17 @@ func (g *GilgameshBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 }
 
 func (g *GilgameshBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
-	if template != glBulletWeap {
+	if template != glBulletWeap || ctx.ShieldBlocked || ctx.AttackerDead || targetID == 0 {
+		return ActionResult{}
+	}
+	if ctx.IsTargetAlive != nil && !ctx.IsTargetAlive(targetID) {
 		return ActionResult{}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.recordMarkLocked(ctx, targetID, time.Now().UnixMilli())
+	tx, ty := ctx.HitX, ctx.HitY
+	if tx == 0 && ty == 0 {
+		tx, ty = ctx.TargetX, ctx.TargetY
+	}
+	return g.recordMarkLocked(ctx, targetID, tx, ty, ctx.HasBuffFrom, time.Now().UnixMilli())
 }

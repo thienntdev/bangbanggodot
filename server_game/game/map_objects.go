@@ -12,17 +12,18 @@ import (
 
 // MapNPC represents a destructible map object or dynamic PvP/PvE NPC.
 type MapNPC struct {
-	ID       uint32 // (14<<24) | instanceID for static chunk-2 NPCs; (5<<26) | seq for dynamic AINpcs
-	Template uint32 // NpcTemplate / AINpcTemplate ID
-	X        int16  // center X
-	Y        int16  // center Y
-	HP       int32  // current HP (-1 = invincible sentinel, matching Python fHpCoef=-1)
-	MaxHP    int32  // max HP (-1 = invincible sentinel)
-	Camp     uint8  // 0=neutral, 1=camp1, 2=camp2
-	Width    int16  // collision width
-	Height   int16  // collision height
-	Type     int    // iType: 1=obstacle, 3=base, 4=turret, 6=repair box
-	Alive    bool
+	ID              uint32 // (14<<24) | instanceID for static chunk-2 NPCs; (5<<26) | seq for dynamic AINpcs
+	Template        uint32 // NpcTemplate / AINpcTemplate ID
+	X               int16  // center X
+	Y               int16  // center Y
+	HP              int32  // current HP (-1 = invincible sentinel, matching Python fHpCoef=-1)
+	MaxHP           int32  // max HP (-1 = invincible sentinel)
+	Camp            uint8  // 0=neutral, 1=camp1, 2=camp2
+	Width           int16  // collision width
+	Height          int16  // collision height
+	Type            int    // iType: 1=obstacle, 3=base, 4=turret, 6=repair box
+	Alive           bool
+	IncomingDmgMult float64 // optional incoming damage multiplier (e.g. 2.0 for Kurumi clone 370404)
 
 	// Active repair state for iType=6 HP boxes
 	RepairTarget    uint32
@@ -367,12 +368,12 @@ func LoadMapPortals(staticDir string, mapID uint32) []MapPortal {
 			st = 1
 		}
 		out = append(out, MapPortal{
-			Index:      int32(p.Index),
-			DestIndex:  int32(destIdx),
-			HasDest:    hasDest,
-			State:      st,
-			X1:         p.X, Y1: p.Y,
-			X2:         dstX, Y2: dstY,
+			Index:     int32(p.Index),
+			DestIndex: int32(destIdx),
+			HasDest:   hasDest,
+			State:     st,
+			X1:        p.X, Y1: p.Y,
+			X2: dstX, Y2: dstY,
 			Radius:     55,
 			CooldownMS: cdMS,
 		})

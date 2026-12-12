@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -38,53 +39,107 @@ const (
 var snShots = [3]uint32{snShot1, snShot2, snShot3}
 var snSpaceBuffs = []uint32{376301, 376302, 376303, 376304, 376305, 376306}
 
+type snTrap struct {
+	id        uint64
+	objID     uint32
+	x, y      int16
+	endMS     int64
+	triggered bool
+}
+
 func init() {
 	RegisterTankBehavior(snTankID, func() ActorBehavior {
 		return &SniperBehavior{}
 	})
 }
 
-// SniperBehavior implements Sniper (10000101) matching sniper_actions.py.
+// SniperBehavior implements Sniper (10000101) matching sniper_actions.py + XML.
 type SniperBehavior struct {
 	DefaultBehavior
 	mu sync.Mutex
 
-	epoch       uint64
-	lastX       int16
-	lastY       int16
-	posInit     bool
-	aimBeginMS  int64
-	aimStackMS  int64
-	aimStacks   uint8
-	aimedActive bool
+	epoch             uint64
+	dead              bool
+	lastX             int16
+	lastY             int16
+	posInit           bool
+	aimBeginMS        int64
+	aimStackMS        int64
+	aimStacks         uint8
+	aimedActive       bool
+	readySkill        uint32
+	readyEpoch        uint64
+	combatEndMS       int64
+	concealed         bool
+	specialActive     bool
+	specialIdx        int
+	nextSpecialShotMS int64
+	eCastAimed        bool
+	eStartX           int16
+	eStartY           int16
 
-	combatEndMS int64
-	concealed   bool
-
-	specialActive bool
-	specialIdx    int
+	nextTrapID uint64
+	traps      []*snTrap
+	rMarks     map[uint32]int64
 }
 
-func (s *SniperBehavior) OnSpawn(ctx *ActorContext) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now().UnixMilli()
+func (s *SniperBehavior) resetStateLocked(posX, posY int16, now int64) {
 	s.epoch++
-	s.lastX, s.lastY = ctx.PosX, ctx.PosY
+	s.dead = false
+	s.lastX, s.lastY = posX, posY
 	s.posInit = true
 	s.aimBeginMS = now
 	s.aimStackMS = now + 2000
 	s.aimStacks = 0
 	s.aimedActive = false
+	s.readySkill = 0
 	s.combatEndMS = 0
 	s.concealed = true
 	s.specialActive = false
 	s.specialIdx = 0
+	s.nextSpecialShotMS = 0
+	if s.rMarks == nil {
+		s.rMarks = make(map[uint32]int64)
+	}
+}
+
+func (s *SniperBehavior) OnSpawn(ctx *ActorContext) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetStateLocked(ctx.PosX, ctx.PosY, time.Now().UnixMilli())
+}
+
+func (s *SniperBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetStateLocked(ctx.PosX, ctx.PosY, time.Now().UnixMilli())
+	buffs := make([]BuffEvent, 0, 9)
+	for tpl := uint32(376101); tpl <= 376107; tpl++ {
+		buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: tpl, Stacks: 1})
+	}
+	buffs = append(buffs,
+		BuffEvent{TargetID: ctx.ActorID, TemplateID: snBuffCamo, Stacks: 1},
+		BuffEvent{TargetID: ctx.ActorID, TemplateID: snBuffCamoSpd, Stacks: 1},
+	)
+	return ActionResult{
+		Buffs:     buffs,
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0, KeepServerCooldown: true}},
+	}
+}
+
+func (s *SniperBehavior) IsMoveLocked(nowMS int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.dead && s.readySkill != 0
 }
 
 func (s *SniperBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.dead {
+		return ActionResult{}
+	}
 
 	var res ActionResult
 	if !s.posInit {
@@ -95,27 +150,28 @@ func (s *SniperBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	}
 
 	if ctx.PosX != s.lastX || ctx.PosY != s.lastY {
+		hadStacks := s.aimStacks > 0
 		s.lastX, s.lastY = ctx.PosX, ctx.PosY
 		s.aimBeginMS = nowMs
 		s.aimStackMS = nowMs + 2000
 		s.aimStacks = 0
-		if s.aimedActive {
-			s.aimedActive = false
-			res.Buffs = append(res.Buffs,
-				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: snBuffAimed},
-				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: snBuffAimStk},
-			)
-			if !s.specialActive {
-				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0})
+		if s.aimedActive || hadStacks {
+			if s.aimedActive {
+				res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: snBuffAimed})
+				if !s.specialActive {
+					res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0, PreserveCooldown: true})
+				}
 			}
+			s.aimedActive = false
+			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: snBuffAimStk})
 		}
 	} else {
 		if !s.specialActive && !s.aimedActive && nowMs >= s.aimBeginMS+1500 {
 			s.aimedActive = true
 			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: snBuffAimed, Stacks: 1})
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: snBasicAimed, CooldownMS: 0})
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: snBasicAimed, CooldownMS: 0, PreserveCooldown: true})
 		}
-		if nowMs >= s.aimStackMS && s.aimStacks < 10 {
+		if nowMs >= s.aimStackMS {
 			add := uint8(1 + (nowMs-s.aimStackMS)/500)
 			s.aimStackMS += 500 * int64(add)
 			if s.aimStacks+add > 10 {
@@ -143,6 +199,82 @@ func (s *SniperBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		)
 	}
 
+	// Poll active R mines every tick (20ms)
+	if len(s.traps) > 0 {
+		kept := s.traps[:0]
+		for _, tr := range s.traps {
+			if tr.triggered {
+				continue
+			}
+			if nowMs >= tr.endMS {
+				if tr.objID != 0 {
+					res.Objects = append(res.Objects, ObjectEvent{Remove: true, ObjectID: tr.objID})
+				}
+				continue
+			}
+			hit := false
+			for _, a := range ctx.Actors {
+				if !a.Alive || a.Camp == ctx.Camp || a.Untargetable {
+					continue
+				}
+				if math.Hypot(float64(a.X-tr.x), float64(a.Y-tr.y)) <= 96 {
+					hit = true
+					break
+				}
+			}
+			if hit {
+				tr.triggered = true
+				if tr.objID != 0 {
+					res.Objects = append(res.Objects, ObjectEvent{Remove: true, ObjectID: tr.objID})
+				}
+				res.Objects = append(res.Objects, ObjectEvent{
+					Template:        snObjRBlast,
+					PosX:            tr.x,
+					PosY:            tr.y,
+					Camp:            ctx.Camp,
+					OwnerID:         ctx.ActorID,
+					DestroyOnExpire: true,
+					LifeMS:          1000,
+				})
+				for _, a := range ctx.Actors {
+					if !a.Alive || a.Camp == ctx.Camp {
+						continue
+					}
+					if math.Hypot(float64(a.X-tr.x), float64(a.Y-tr.y)) <= 120 {
+						res.Buffs = append(res.Buffs, BuffEvent{TargetID: a.ID, TemplateID: snBuffRSlow, Stacks: 1, DurationMS: 2000})
+					}
+				}
+				tx, ty := tr.x, tr.y
+				res.Delayed = append(res.Delayed, DelayedAction{
+					DelayMS:     1000,
+					RunEvenDead: true,
+					Run: func() ActionResult {
+						return ActionResult{
+							AreaHits: []AreaHitEvent{{
+								Shape:                    "circle",
+								Template:                 snSkillR,
+								StartX:                   tx,
+								StartY:                   ty,
+								DestX:                    tx,
+								DestY:                    ty,
+								Radius:                   120,
+								ExactCenter:              true,
+								SkipStructures:           true,
+								School:                   "physical",
+								DamageMult:               2.05,
+								RequireHPLossForCallback: true,
+								OnAreaHitTargets:         s.makeMarkCallback(ctx.ActorID),
+							}},
+						}
+					},
+				})
+				continue
+			}
+			kept = append(kept, tr)
+		}
+		s.traps = kept
+	}
+
 	return res
 }
 
@@ -165,8 +297,59 @@ func (s *SniperBehavior) endSpecialLocked(actorID uint32) ActionResult {
 	}
 	return ActionResult{
 		Buffs:     buffs,
-		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0}},
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0, PreserveCooldown: true}},
 		Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: snSkillSpace, CooldownMS: 15000}},
+	}
+}
+
+func (s *SniperBehavior) markTargetLocked(targetID uint32, now int64) ActionResult {
+	if s.rMarks == nil {
+		s.rMarks = make(map[uint32]int64)
+	}
+	var out ActionResult
+	if exp, ok := s.rMarks[targetID]; ok && exp > now {
+		out.Buffs = append(out.Buffs,
+			BuffEvent{Remove: true, TargetID: targetID, TemplateID: snBuffRMark},
+			BuffEvent{TargetID: targetID, TemplateID: snBuffRProc, Stacks: 1, DurationMS: 400},
+		)
+		out.AreaHits = append(out.AreaHits, AreaHitEvent{
+			Shape:          "circle",
+			Template:       376410,
+			TargetID:       targetID,
+			Radius:         10,
+			ExactCenter:    true,
+			SkipStructures: true,
+			School:         "true",
+			DamageMult:     1.0,
+		})
+	}
+	s.rMarks[targetID] = now + 3000
+	out.Buffs = append(out.Buffs, BuffEvent{TargetID: targetID, TemplateID: snBuffRMark, Stacks: 1, DurationMS: 3000})
+	return out
+}
+
+func (s *SniperBehavior) makeMarkCallback(casterID uint32, extraBuffs ...uint32) func(hitTargets []uint32) ActionResult {
+	return func(hitTargets []uint32) ActionResult {
+		if len(hitTargets) == 0 {
+			return ActionResult{}
+		}
+		now := time.Now().UnixMilli()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var out ActionResult
+		for _, tid := range hitTargets {
+			r := s.markTargetLocked(tid, now)
+			out.Buffs = append(out.Buffs, r.Buffs...)
+			out.AreaHits = append(out.AreaHits, r.AreaHits...)
+			for _, bid := range extraBuffs {
+				dur := uint32(2000)
+				if bid == 376312 || bid == 376321 {
+					dur = 400
+				}
+				out.Buffs = append(out.Buffs, BuffEvent{TargetID: tid, TemplateID: bid, Stacks: 1, DurationMS: dur})
+			}
+		}
+		return out
 	}
 }
 
@@ -174,13 +357,22 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.dead || s.readySkill != 0 {
+		return ActionResult{}
+	}
 	now := time.Now().UnixMilli()
 	epoch := s.epoch
-	buffs := s.activityBuffsLocked(ctx.ActorID, now)
 
 	switch slotNo {
 	case 0:
+		if ctx.PosX == destX && ctx.PosY == destY {
+			return ActionResult{}
+		}
 		if s.specialActive {
+			if now < s.nextSpecialShotMS {
+				return ActionResult{}
+			}
+			buffs := s.activityBuffsLocked(ctx.ActorID, now)
 			idx := s.specialIdx
 			skill := snShots[idx]
 			windup := 50
@@ -188,6 +380,11 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				windup = 100
 			}
 			sx, sy := ctx.PosX, ctx.PosY
+			s.readySkill = skill
+			s.readyEpoch++
+			rEpoch := s.readyEpoch
+			s.nextSpecialShotMS = now + 1250
+
 			var res ActionResult
 			res.BypassCooldown = true
 			res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: skill, CooldownMS: 1250}}
@@ -205,14 +402,14 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			} else {
 				s.specialIdx++
 				buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: 376302 + uint32(idx), Stacks: 1})
-				res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: snShots[s.specialIdx], CooldownMS: 0}}
+				res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: snShots[s.specialIdx], CooldownMS: 0, PreserveCooldown: true}}
 				if idx == 1 {
 					res.Delayed = append(res.Delayed, DelayedAction{
 						DelayMS: 3000,
 						Run: func() ActionResult {
 							s.mu.Lock()
 							defer s.mu.Unlock()
-							if s.epoch != epoch || !s.specialActive || s.specialIdx != 2 {
+							if s.dead || s.epoch != epoch || !s.specialActive || s.specialIdx != 2 {
 								return ActionResult{}
 							}
 							return s.endSpecialLocked(ctx.ActorID)
@@ -223,42 +420,64 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			res.Buffs = buffs
 			res.Delayed = append(res.Delayed, DelayedAction{
 				DelayMS: windup,
-				Run: func() ActionResult {
+				RunEx: func(dctx *DelayedContext) ActionResult {
+					s.mu.Lock()
+					if s.dead || s.epoch != epoch || s.readyEpoch != rEpoch || s.readySkill != skill {
+						s.mu.Unlock()
+						return ActionResult{}
+					}
+					s.readySkill = 0
+					s.mu.Unlock()
+					if dctx != nil && dctx.Controlled {
+						return ActionResult{}
+					}
+					curX, curY := sx, sy
+					if dctx != nil && (dctx.PosX != 0 || dctx.PosY != 0) {
+						curX, curY = dctx.PosX, dctx.PosY
+					}
 					if skill == snShot3 {
-						tx, ty := Aimed(sx, sy, destX, destY, 960, true)
+						tx, ty := Aimed(curX, curY, destX, destY, 960, true)
 						return ActionResult{
-							Skills: []SkillEvent{{Template: snShot3, StartX: sx, StartY: sy, DestX: tx, DestY: ty}},
+							Skills: []SkillEvent{{Template: snShot3, StartX: curX, StartY: curY, DestX: tx, DestY: ty}},
 							AreaHits: []AreaHitEvent{{
-								Shape:      "rect",
-								Template:   snShot3,
-								StartX:     sx,
-								StartY:     sy,
-								DestX:      tx,
-								DestY:      ty,
-								Radius:     960,
-								HalfWidth:  48,
-								School:     "physical",
-								DamageMult: 3.5,
-								OnHitBuffs: []uint32{376312, 376421, snBuffRMark},
+								Shape:                    "rect",
+								Template:                 snShot3,
+								StartX:                   curX,
+								StartY:                   curY,
+								DestX:                    tx,
+								DestY:                    ty,
+								Radius:                   960,
+								HalfWidth:                48,
+								ExactCenter:              true,
+								SkipStructures:           true,
+								BlockedByDynamicWater:    true,
+								School:                   "physical",
+								DamageMult:               3.5,
+								RequireHPLossForCallback: true,
+								OnAreaHitTargets:         s.makeMarkCallback(ctx.ActorID, 376312, 376421),
 							}},
 						}
 					}
-					tx, ty := Aimed(sx, sy, destX, destY, 960, false)
+					tx, ty := Aimed(curX, curY, destX, destY, 960, false)
 					mult := 2.5
+					skipDmg := false
 					if skill == snShot2 {
-						mult = 3.0
+						mult = 0
+						skipDmg = true
 					}
 					return ActionResult{
 						Fires: []FireEvent{{
-							Template:     skill,
-							StartX:       sx,
-							StartY:       sy,
-							DestX:        tx,
-							DestY:        ty,
-							Speed:        400,
-							DamageMult:   mult,
-							School:       "physical",
-							ThroughWalls: true,
+							Template:         skill,
+							StartX:           curX,
+							StartY:           curY,
+							DestX:            tx,
+							DestY:            ty,
+							Speed:            2400,
+							DamageMult:       mult,
+							SkipDirectDamage: skipDmg,
+							SkipStructures:   true,
+							School:           "physical",
+							ThroughWalls:     true,
 						}},
 					}
 				},
@@ -266,13 +485,16 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			return res
 		}
 
+		buffs := s.activityBuffsLocked(ctx.ActorID, now)
 		isAimed := s.aimedActive
 		tpl := snBasicNormal
 		rng := int16(480)
+		spd := int16(800)
 		mult := 1.0
 		if isAimed {
 			tpl = snBasicAimed
 			rng = 960
+			spd = 1600
 			mult = 2.0
 			s.aimedActive = false
 			s.aimBeginMS = now
@@ -290,22 +512,25 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				StartY:     ctx.PosY,
 				DestX:      tx,
 				DestY:      ty,
-				Speed:      600,
+				Speed:      spd,
 				DamageMult: mult,
 				School:     "physical",
 				Basic:      true,
 			}},
 		}
 		if isAimed {
-			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0}}
+			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0, PreserveCooldown: true}}
 		}
 		return res
 
 	case 1:
-		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
-		if !s.aimedActive && !s.specialActive {
-			buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: snBuffESpd, Stacks: 1, DurationMS: 2000})
+		if ctx.PosX == destX && ctx.PosY == destY {
+			return ActionResult{}
 		}
+		buffs := s.activityBuffsLocked(ctx.ActorID, now)
+		s.eCastAimed = s.aimedActive || s.specialActive
+		s.eStartX, s.eStartY = ctx.PosX, ctx.PosY
+		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		return ActionResult{
 			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: snSkillE, CooldownMS: 6000}},
 			Buffs:     buffs,
@@ -315,7 +540,7 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				StartY:       ctx.PosY,
 				DestX:        tx,
 				DestY:        ty,
-				Speed:        400,
+				Speed:        1200,
 				DamageMult:   1.75,
 				School:       "physical",
 				ThroughWalls: true,
@@ -326,8 +551,10 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		if s.specialActive {
 			return ActionResult{}
 		}
+		buffs := s.activityBuffsLocked(ctx.ActorID, now)
 		s.specialActive = true
 		s.specialIdx = 0
+		s.nextSpecialShotMS = 0
 		s.aimedActive = false
 		buffs = append(buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: snBuffAimed})
 		for _, bid := range []uint32{376301, 376304, 376305, 376306} {
@@ -335,60 +562,58 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 		return ActionResult{
 			Buffs:     buffs,
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: snShot1, CooldownMS: 0}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: snShot1, CooldownMS: 0, KeepServerCooldown: true}},
 		}
 
 	case 10:
+		buffs := s.activityBuffsLocked(ctx.ActorID, now)
 		px, py := ctx.PosX, ctx.PosY
+		s.readySkill = snSkillR
+		s.readyEpoch++
+		rEpoch := s.readyEpoch
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: snSkillR, StartX: px, StartY: py, DestX: px, DestY: py, Ready: 1}},
 			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: snSkillR, CooldownMS: 8000}},
 			Buffs:     buffs,
-			Delayed: []DelayedAction{
-				{
-					DelayMS: 100,
-					Run: func() ActionResult {
-						return ActionResult{
-							Objects: []ObjectEvent{{
-								Template: snSkillR,
-								PosX:     px,
-								PosY:     py,
-								Camp:     ctx.Camp,
-								OwnerID:  ctx.ActorID,
-								LifeMS:   15000,
-							}},
-						}
-					},
+			Delayed: []DelayedAction{{
+				DelayMS: 100,
+				RunEx: func(dctx *DelayedContext) ActionResult {
+					s.mu.Lock()
+					if s.dead || s.epoch != epoch || s.readyEpoch != rEpoch || s.readySkill != snSkillR {
+						s.mu.Unlock()
+						return ActionResult{}
+					}
+					s.readySkill = 0
+					if dctx != nil && dctx.Controlled {
+						s.mu.Unlock()
+						return ActionResult{}
+					}
+					s.nextTrapID++
+					tr := &snTrap{
+						id:    s.nextTrapID,
+						x:     px,
+						y:     py,
+						endMS: time.Now().UnixMilli() + 15000,
+					}
+					s.traps = append(s.traps, tr)
+					s.mu.Unlock()
+					return ActionResult{
+						Objects: []ObjectEvent{{
+							Template: snSkillR,
+							PosX:     px,
+							PosY:     py,
+							Camp:     ctx.Camp,
+							OwnerID:  ctx.ActorID,
+							LifeMS:   15000,
+							OnSpawned: func(oid uint32) {
+								s.mu.Lock()
+								tr.objID = oid
+								s.mu.Unlock()
+							},
+						}},
+					}
 				},
-				{
-					DelayMS: 1100,
-					Run: func() ActionResult {
-						return ActionResult{
-							Objects: []ObjectEvent{{
-								Template:        snObjRBlast,
-								PosX:            px,
-								PosY:            py,
-								Camp:            ctx.Camp,
-								OwnerID:         ctx.ActorID,
-								DestroyOnExpire: true,
-								LifeMS:          1000,
-							}},
-							AreaHits: []AreaHitEvent{{
-								Shape:      "circle",
-								Template:   snSkillR,
-								StartX:     px,
-								StartY:     py,
-								DestX:      px,
-								DestY:      py,
-								Radius:     120,
-								School:     "physical",
-								DamageMult: 2.05,
-								OnHitBuffs: []uint32{snBuffRSlow, snBuffRMark},
-							}},
-						}
-					},
-				},
-			},
+			}},
 		}
 	}
 
@@ -396,58 +621,90 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 }
 
 func (s *SniperBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
+	if ctx.ShieldBlocked {
+		return ActionResult{}
+	}
+	now := time.Now().UnixMilli()
+
 	switch template {
 	case snBasicAimed:
-		return ActionResult{
-			Buffs:        []BuffEvent{{TargetID: targetID, TemplateID: snShot2, Stacks: 1, DurationMS: 400}},
-			CooldownPcts: []CooldownPctEvent{{SlotNo: 2, SkillID: snSkillSpace, Factor: 0.85}},
+		res := ActionResult{
+			Buffs: []BuffEvent{{TargetID: targetID, TemplateID: 376321, Stacks: 1, DurationMS: 400}},
 		}
+		if !ctx.AttackerDead {
+			res.CooldownPcts = []CooldownPctEvent{{SlotNo: 2, SkillID: snSkillSpace, Factor: 0.85}}
+		}
+		return res
+
 	case snSkillE:
-		px, py := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 240, true)
-		return ActionResult{
-			AreaHits: []AreaHitEvent{{
-				Shape:              "circle",
-				Template:           snSkillE,
-				TargetID:           targetID,
-				StartX:             ctx.PosX,
-				StartY:             ctx.PosY,
-				DestX:              ctx.PosX,
-				DestY:              ctx.PosY,
-				Radius:             1200,
-				School:             "physical",
-				DamageMult:         0,
-				OnHitBuffs:         []uint32{snBuffEPush, snBuffRMark},
-				PushTargets:        true,
-				PushDestX:          px,
-				PushDestY:          py,
-				PushSpeed:          720,
-				PushMoveType:       1,
-				WallSlamMissingPct: 0.01,
-				WallSlamBuff:       snBuffEStun,
-			}},
+		s.mu.Lock()
+		aimedCast := s.eCastAimed
+		sx, sy := s.eStartX, s.eStartY
+		markRes := s.markTargetLocked(targetID, now)
+		sameLife := !s.dead
+		s.mu.Unlock()
+
+		var buffs []BuffEvent
+		buffs = append(buffs, markRes.Buffs...)
+		if !aimedCast && sameLife && !ctx.AttackerDead {
+			buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: snBuffESpd, Stacks: 1, DurationMS: 2000})
 		}
+		return ActionResult{
+			Buffs: buffs,
+			AreaHits: append(markRes.AreaHits, AreaHitEvent{
+				Shape:        "circle",
+				Template:     snSkillE,
+				TargetID:     targetID,
+				StartX:       sx,
+				StartY:       sy,
+				DestX:        ctx.TargetX,
+				DestY:        ctx.TargetY,
+				Radius:       10,
+				ExactCenter:  true,
+				NoDamage:     true,
+				OnHitBuffs:   []uint32{snBuffEPush},
+				PushTargets:  true,
+				PushDist:     240,
+				PushSpeed:    720,
+				PushMoveType: 1,
+				WallSlamBuff: snBuffEStun,
+			}),
+		}
+
 	case snShot1:
+		s.mu.Lock()
+		markRes := s.markTargetLocked(targetID, now)
+		s.mu.Unlock()
+		buffs := append(markRes.Buffs,
+			BuffEvent{TargetID: targetID, TemplateID: 376311, Stacks: 1, DurationMS: 2000},
+			BuffEvent{TargetID: targetID, TemplateID: 376312, Stacks: 1, DurationMS: 400},
+			BuffEvent{TargetID: targetID, TemplateID: 376421, Stacks: 1, DurationMS: 2000},
+		)
 		return ActionResult{
-			Buffs: []BuffEvent{
-				{TargetID: targetID, TemplateID: 376311, Stacks: 1, DurationMS: 2000},
-				{TargetID: targetID, TemplateID: 376312, Stacks: 1, DurationMS: 400},
-				{TargetID: targetID, TemplateID: 376421, Stacks: 1, DurationMS: 2000},
-				{TargetID: targetID, TemplateID: snBuffRMark, Stacks: 1, DurationMS: 3000},
-			},
+			Buffs:    buffs,
+			AreaHits: markRes.AreaHits,
 		}
+
 	case snShot2:
+		bx, by := ctx.HitX, ctx.HitY
+		if bx == 0 && by == 0 {
+			bx, by = ctx.TargetX, ctx.TargetY
+		}
 		return ActionResult{
 			AreaHits: []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   snShot2,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      ctx.PosX,
-				DestY:      ctx.PosY,
-				Radius:     120,
-				School:     "physical",
-				DamageMult: 3.0,
-				OnHitBuffs: []uint32{376321, 376421, snBuffRMark},
+				Shape:                    "circle",
+				Template:                 snShot2,
+				StartX:                   bx,
+				StartY:                   by,
+				DestX:                    bx,
+				DestY:                    by,
+				Radius:                   120,
+				ExactCenter:              true,
+				SkipStructures:           true,
+				School:                   "physical",
+				DamageMult:               3.0,
+				RequireHPLossForCallback: true,
+				OnAreaHitTargets:         s.makeMarkCallback(ctx.ActorID, 376321, 376421),
 			}},
 		}
 	}
@@ -455,10 +712,44 @@ func (s *SniperBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 }
 
 func (s *SniperBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
-	if damage <= 0 {
-		return ActionResult{}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ActionResult{Buffs: s.activityBuffsLocked(ctx.ActorID, time.Now().UnixMilli())}
+
+	if ctx.Killed && !ctx.Rescued {
+		wasReady := s.readySkill
+		wasSpecial := s.specialActive
+		s.dead = true
+		s.epoch++
+		s.readySkill = 0
+		s.readyEpoch++
+		s.aimedActive = false
+		s.specialActive = false
+		s.specialIdx = 0
+
+		var out ActionResult
+		if wasReady != 0 {
+			out.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: wasReady}}
+		}
+		if wasSpecial {
+			endRes := s.endSpecialLocked(ctx.ActorID)
+			out.Buffs = append(out.Buffs, endRes.Buffs...)
+			out.SlotSwaps = endRes.SlotSwaps
+			out.Cooldowns = endRes.Cooldowns
+		}
+		return out
+	}
+
+	var out ActionResult
+	if ctx.Controlled && s.readySkill != 0 {
+		wasReady := s.readySkill
+		s.readySkill = 0
+		s.readyEpoch++
+		out.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: wasReady}}
+	}
+
+	if damage <= 0 || s.dead {
+		return out
+	}
+	out.Buffs = append(out.Buffs, s.activityBuffsLocked(ctx.ActorID, time.Now().UnixMilli())...)
+	return out
 }

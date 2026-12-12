@@ -10,6 +10,8 @@ const (
 	hkTankID uint32 = 10000107
 
 	hkBasicAttack uint32 = 382100
+	hkPassive1    uint32 = 382101
+	hkPassive2    uint32 = 382102
 	hkBuffMark1   uint32 = 382111
 	hkBuffMark2   uint32 = 382112
 	hkBuffMark3   uint32 = 382113
@@ -30,10 +32,11 @@ const (
 	hkBuffSpSelf  uint32 = 382322
 	hkBuffSpEnd   uint32 = 382331
 
-	hkSkillR    uint32 = 382401
-	hkObjRStart uint32 = 382401
-	hkObjRExp   uint32 = 382402
-	hkBuffRDot  uint32 = 382412
+	hkSkillR     uint32 = 382401
+	hkObjRStart  uint32 = 382401
+	hkObjRExp    uint32 = 382402
+	hkBuffRDot   uint32 = 382412
+	hkBuffRSlow  uint32 = 382422
 )
 
 func init() {
@@ -50,6 +53,10 @@ type HikariBehavior struct {
 	epoch         uint64
 	eCharges      int
 	eNextChargeAt int64
+
+	readyActive  bool
+	readyUntil   int64
+	templeActive bool
 }
 
 func (h *HikariBehavior) OnSpawn(ctx *ActorContext) {
@@ -58,6 +65,53 @@ func (h *HikariBehavior) OnSpawn(ctx *ActorContext) {
 	h.epoch++
 	h.eCharges = 2
 	h.eNextChargeAt = 0
+	h.readyActive = false
+	h.readyUntil = 0
+	h.templeActive = false
+}
+
+func (h *HikariBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: ctx.ActorID, TemplateID: hkPassive1, Stacks: 1},
+			{TargetID: ctx.ActorID, TemplateID: hkPassive2, Stacks: 1},
+		},
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: hkSkillSpace, PreserveCooldown: true}},
+	}
+}
+
+func (h *HikariBehavior) IsMoveLocked(ctx *ActorContext, nowMs int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.readyActive && nowMs < h.readyUntil
+}
+
+func (h *HikariBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !ctx.Controlled && !ctx.Killed {
+		return ActionResult{}
+	}
+	var res ActionResult
+	if h.readyActive {
+		h.readyActive = false
+		h.readyUntil = 0
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: hkSkillSpace})
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: hkSkillSpace, CooldownMS: 8000})
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSpSelf})
+	}
+	if ctx.Killed && h.templeActive {
+		h.templeActive = false
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: hkSkillSpace, CooldownMS: 30000})
+		res.Buffs = append(res.Buffs,
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSp1},
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSp2},
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSp3},
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSp4},
+			BuffEvent{TargetID: ctx.ActorID, TemplateID: hkBuffSpEnd, Stacks: 1, DurationMS: 550},
+		)
+	}
+	return res
 }
 
 func (h *HikariBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
@@ -73,6 +127,21 @@ func (h *HikariBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		}
 	}
 	return ActionResult{}
+}
+
+func hkMarkTargets(hitTargets []uint32) ActionResult {
+	if len(hitTargets) == 0 {
+		return ActionResult{}
+	}
+	var buffs []BuffEvent
+	for _, tid := range hitTargets {
+		buffs = append(buffs,
+			BuffEvent{TargetID: tid, TemplateID: hkBuffMark1, Stacks: 1, DurationMS: 2000},
+			BuffEvent{TargetID: tid, TemplateID: hkBuffMark2, Stacks: 1, DurationMS: 2000},
+			BuffEvent{TargetID: tid, TemplateID: hkBuffMark3, Stacks: 1, DurationMS: 2000},
+		)
+	}
+	return ActionResult{Buffs: buffs}
 }
 
 func (h *HikariBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
@@ -93,85 +162,99 @@ func (h *HikariBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 			LifeMS:          380,
 			DestroyOnExpire: true,
 		}},
-		AreaHits: []AreaHitEvent{
-			{
-				Shape:      "circle",
-				Template:   hkSkillE,
-				StartX:     tx,
-				StartY:     ty,
-				DestX:      tx,
-				DestY:      ty,
-				Radius:     168,
-				School:     "energy",
-				DamageMult: 1.0,
-				OnHitBuffs: []uint32{hkBuffMark1, hkBuffMark2, hkBuffMark3, hkBuffESlow1, hkBuffESlow2},
-			},
-			{
-				Shape:            "circle",
-				Template:         hkSkillE,
-				StartX:           tx,
-				StartY:           ty,
-				DestX:            tx,
-				DestY:            ty,
-				Radius:           168,
-				School:           "true",
-				TargetMissingPct: 0.05,
-			},
-		},
+		AreaHits: []AreaHitEvent{{
+			Shape:                    "circle",
+			Template:                 hkSkillE,
+			StartX:                   tx,
+			StartY:                   ty,
+			DestX:                    tx,
+			DestY:                    ty,
+			Radius:                   168,
+			ExactCenter:              true,
+			SkipNPCs:                 true,
+			School:                   "energy",
+			DamageMult:               1.0,
+			ExtraTrueMissingPct:      0.05,
+			OnHitBuffs:               []uint32{hkBuffESlow1, hkBuffESlow2},
+			RequireHPLossForCallback: true,
+			OnAreaHitTargets:         hkMarkTargets,
+		}},
 	}
 }
 
 func (h *HikariBehavior) inspireBuffs(ctx *ActorContext) []BuffEvent {
 	return []BuffEvent{
-		{TargetID: ctx.ActorID, TemplateID: hkBuffInsp1, Stacks: 1, DurationMS: 500},
 		{TargetID: ctx.ActorID, TemplateID: hkBuffInsp2, Stacks: 1, DurationMS: 830},
 		{TargetID: ctx.ActorID, TemplateID: hkBuffInsp3, Stacks: 1, DurationMS: 2000},
 	}
 }
 
-func (h *HikariBehavior) spacePulseAction(ctx *ActorContext, index int) ActionResult {
-	cx, cy := ctx.PosX, ctx.PosY
+func (h *HikariBehavior) inspireAllyArea(ctx *ActorContext) AreaHitEvent {
+	return AreaHitEvent{
+		Shape:       "circle",
+		Template:    hkBuffInsp1,
+		StartX:      ctx.PosX,
+		StartY:      ctx.PosY,
+		DestX:       ctx.PosX,
+		DestY:       ctx.PosY,
+		Radius:      432,
+		ExactCenter: true,
+		SkipNPCs:    true,
+		School:      "energy",
+		NoDamage:    true,
+		AllyBuffs:   []uint32{hkBuffInsp1},
+	}
+}
+
+func (h *HikariBehavior) spacePulseAction(actorID uint32, cx, cy int16, index int) ActionResult {
 	ratio := 0.05
 	if index == 1 {
 		ratio = 0.10
 	}
 	res := ActionResult{
-		CleanseCC:      true,
-		HealSelfMaxPct: ratio,
 		AreaHits: []AreaHitEvent{{
-			Shape:            "circle",
-			Template:         hkSkillSpace,
-			StartX:           cx,
-			StartY:           cy,
-			DestX:            cx,
-			DestY:            cy,
-			Radius:           432,
-			School:           "true",
-			TargetMissingPct: ratio,
-			OnHitBuffs:       []uint32{hkBuffMark1, hkBuffMark2, hkBuffMark3, 382605, 382606, 382607, 382608},
-			PushTargets:      true,
-			PushDestX:        cx,
-			PushDestY:        cy,
-			PushSpeed:        360,
-			PushMoveType:     1,
+			Shape:                    "circle",
+			Template:                 hkSkillSpace,
+			StartX:                   cx,
+			StartY:                   cy,
+			DestX:                    cx,
+			DestY:                    cy,
+			Radius:                   432,
+			ExactCenter:              true,
+			SkipNPCs:                 true,
+			School:                   "true",
+			IgnoreArmor:              true,
+			TargetMissingPct:         ratio,
+			AllyCleanse:              true,
+			AllyHealCasterMaxPct:     ratio,
+			AllyBuffs:                []uint32{hkBuffInsp1},
+			OnHitBuffs:               []uint32{382605, 382606, 382607, 382608},
+			PushTargets:              true,
+			PushDestX:                cx,
+			PushDestY:                cy,
+			PushMaxDist:              120,
+			PushSpeed:                360,
+			PushMoveType:             1,
+			RequireHPLossForCallback: true,
+			OnAreaHitTargets:         hkMarkTargets,
 		}},
 	}
 	if index == 1 {
 		res.Skills = []SkillEvent{{Template: hkSkillSpace, StartX: cx, StartY: cy, DestX: cx, DestY: cy}}
 		res.Buffs = []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: hkBuffSp1, Stacks: 1, DurationMS: 2750},
-			{TargetID: ctx.ActorID, TemplateID: hkBuffSp2, Stacks: 1, DurationMS: 3500},
-			{TargetID: ctx.ActorID, TemplateID: hkBuffSp3, Stacks: 1, DurationMS: 3000},
-			{TargetID: ctx.ActorID, TemplateID: hkBuffSp4, Stacks: 1, DurationMS: 3000},
+			{TargetID: actorID, TemplateID: hkBuffSp1, Stacks: 1, DurationMS: 2750},
+			{TargetID: actorID, TemplateID: hkBuffSp2, Stacks: 1, DurationMS: 3500},
+			{TargetID: actorID, TemplateID: hkBuffSp3, Stacks: 1, DurationMS: 3000},
+			{TargetID: actorID, TemplateID: hkBuffSp4, Stacks: 1, DurationMS: 3000},
 		}
 	}
 	if index == 3 {
 		res.Buffs = append(res.Buffs,
-			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSp1},
-			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSp2},
-			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSp3},
-			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSp4},
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: hkBuffSpEnd, Stacks: 1, DurationMS: 550},
+			BuffEvent{Remove: true, TargetID: actorID, TemplateID: hkBuffSp1},
+			BuffEvent{Remove: true, TargetID: actorID, TemplateID: hkBuffSp2},
+			BuffEvent{Remove: true, TargetID: actorID, TemplateID: hkBuffSp3},
+			BuffEvent{Remove: true, TargetID: actorID, TemplateID: hkBuffSp4},
+			BuffEvent{TargetID: actorID, TemplateID: hkBuffSpEnd, Stacks: 1, DurationMS: 550},
 		)
 	}
 	return res
@@ -180,6 +263,10 @@ func (h *HikariBehavior) spacePulseAction(ctx *ActorContext, index int) ActionRe
 func (h *HikariBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	if h.readyActive {
+		return ActionResult{}
+	}
 
 	now := time.Now().UnixMilli()
 	epoch := h.epoch
@@ -214,72 +301,100 @@ func (h *HikariBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		return ActionResult{
 			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: hkSkillE, CooldownMS: 3000}},
 			Buffs:     h.inspireBuffs(ctx),
+			AreaHits:  []AreaHitEvent{h.inspireAllyArea(ctx)},
 			Fires: []FireEvent{{
-				Template:     hkSkillE,
-				StartX:       startX,
-				StartY:       startY,
-				DestX:        tx,
-				DestY:        ty,
-				Speed:        750,
-				DamageMult:   0,
-				School:       "energy",
-				ThroughWalls: true,
+				Template:         hkSkillE,
+				StartX:           startX,
+				StartY:           startY,
+				DestX:            tx,
+				DestY:            ty,
+				Speed:            750,
+				DamageMult:       0,
+				SkipDirectDamage: true,
+				School:           "energy",
+				ThroughWalls:     true,
 			}},
 		}
 
 	case 2:
+		if h.templeActive {
+			return ActionResult{}
+		}
+		h.readyActive = true
+		h.readyUntil = now + 1000
 		buffs := append(h.inspireBuffs(ctx), BuffEvent{TargetID: ctx.ActorID, TemplateID: hkBuffSpSelf, Stacks: 1, DurationMS: 1000})
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: hkSkillSpace, StartX: startX, StartY: startY, DestX: startX, DestY: startY, Ready: 1}},
-			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: hkSkillSpace, CooldownMS: 30000}},
+			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: hkSkillSpace, CooldownMS: 34000}},
 			Buffs:     buffs,
-			AreaHits: []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   hkSkillSpace,
-				StartX:     startX,
-				StartY:     startY,
-				DestX:      startX,
-				DestY:      startY,
-				Radius:     432,
-				School:     "energy",
-				DamageMult: 0,
-				OnHitBuffs: []uint32{hkBuffSpEnemy},
-			}},
+			AreaHits: []AreaHitEvent{
+				h.inspireAllyArea(ctx),
+				{
+					Shape:       "circle",
+					Template:    hkSkillSpace,
+					StartX:      startX,
+					StartY:      startY,
+					DestX:       startX,
+					DestY:       startY,
+					Radius:      432,
+					ExactCenter: true,
+					SkipNPCs:    true,
+					School:      "energy",
+					NoDamage:    true,
+					OnHitBuffs:  []uint32{hkBuffSpEnemy},
+				},
+			},
 			Delayed: []DelayedAction{
 				{
 					DelayMS: 1000,
-					Run: func() ActionResult {
+					RunEx: func(cctx *DelayedContext) ActionResult {
 						h.mu.Lock()
-						valid := h.epoch == epoch
-						h.mu.Unlock()
-						if !valid {
+						if h.epoch != epoch || !h.readyActive {
+							h.mu.Unlock()
 							return ActionResult{}
 						}
-						return h.spacePulseAction(ctx, 1)
+						h.readyActive = false
+						h.readyUntil = 0
+						h.templeActive = true
+						h.mu.Unlock()
+						cx, cy := startX, startY
+						if cctx != nil {
+							cx, cy = cctx.PosX, cctx.PosY
+						}
+						return h.spacePulseAction(ctx.ActorID, cx, cy, 1)
 					},
 				},
 				{
 					DelayMS: 2500,
-					Run: func() ActionResult {
+					RunEx: func(cctx *DelayedContext) ActionResult {
 						h.mu.Lock()
-						valid := h.epoch == epoch
+						valid := h.epoch == epoch && h.templeActive
 						h.mu.Unlock()
 						if !valid {
 							return ActionResult{}
 						}
-						return h.spacePulseAction(ctx, 2)
+						cx, cy := startX, startY
+						if cctx != nil {
+							cx, cy = cctx.PosX, cctx.PosY
+						}
+						return h.spacePulseAction(ctx.ActorID, cx, cy, 2)
 					},
 				},
 				{
 					DelayMS: 4000,
-					Run: func() ActionResult {
+					RunEx: func(cctx *DelayedContext) ActionResult {
 						h.mu.Lock()
-						valid := h.epoch == epoch
-						h.mu.Unlock()
-						if !valid {
+						if h.epoch != epoch || !h.templeActive {
+							h.mu.Unlock()
 							return ActionResult{}
 						}
-						return h.spacePulseAction(ctx, 3)
+						h.templeActive = false
+						h.mu.Unlock()
+						cx, cy := startX, startY
+						if cctx != nil {
+							cx, cy = cctx.PosX, cctx.PosY
+						}
+						return h.spacePulseAction(ctx.ActorID, cx, cy, 3)
 					},
 				},
 			},
@@ -293,6 +408,7 @@ func (h *HikariBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		return ActionResult{
 			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: hkSkillR, CooldownMS: 8000}},
 			Buffs:     h.inspireBuffs(ctx),
+			AreaHits:  []AreaHitEvent{h.inspireAllyArea(ctx)},
 			Objects: []ObjectEvent{{
 				Template:        hkObjRStart,
 				PosX:            rx,
@@ -322,16 +438,51 @@ func (h *HikariBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 							DestroyOnExpire: true,
 						}},
 						AreaHits: []AreaHitEvent{{
-							Shape:      "circle",
-							Template:   hkSkillR,
-							StartX:     rx,
-							StartY:     ry,
-							DestX:      rx,
-							DestY:      ry,
-							Radius:     168,
-							School:     "energy",
-							DamageMult: 1.0,
-							OnHitBuffs: []uint32{hkBuffMark1, hkBuffMark2, hkBuffMark3, hkBuffRDot},
+							Shape:                    "circle",
+							Template:                 hkSkillR,
+							StartX:                   rx,
+							StartY:                   ry,
+							DestX:                    rx,
+							DestY:                    ry,
+							Radius:                   168,
+							ExactCenter:              true,
+							SkipNPCs:                 true,
+							School:                   "energy",
+							DamageMult:               1.0,
+							OnHitBuffs:               []uint32{hkBuffRDot},
+							RequireHPLossForCallback: true,
+							OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+								out := hkMarkTargets(hitTargets)
+								for _, tid := range hitTargets {
+									targetIDCopy := tid
+									for step := 1; step <= 3; step++ {
+										out.Delayed = append(out.Delayed, DelayedAction{
+											DelayMS: 1500 * step,
+											Run: func() ActionResult {
+												return ActionResult{
+													AreaHits: []AreaHitEvent{{
+														Shape:                    "circle",
+														Template:                 hkSkillR,
+														TargetID:                 targetIDCopy,
+														RequireTargetBuff:        hkBuffRDot,
+														RequireTargetBuffCaster:  ctx.ActorID,
+														ExactCenter:              true,
+														SkipNPCs:                 true,
+														School:                   "true",
+														Periodic:                 true,
+														IgnoreArmor:              true,
+														TargetMissingPct:         0.05,
+														OnHitBuffs:               []uint32{hkBuffRSlow},
+														RequireHPLossForCallback: true,
+														OnAreaHitTargets:         hkMarkTargets,
+													}},
+												}
+											},
+										})
+									}
+								}
+								return out
+							},
 						}},
 					}
 				},

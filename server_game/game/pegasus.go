@@ -53,7 +53,20 @@ type PegasusBehavior struct {
 	rCount        int
 	rNextChargeMS int64
 
+	spaceReadyUntil  int64
 	spaceAssistEndMS int64
+	spaceAssists     map[uint32]int64
+}
+
+func pegScaledCD(base uint32, cdrPct float64) uint32 {
+	if cdrPct <= 0 {
+		return base
+	}
+	v := uint32(math.Round(float64(base) * (1.0 - cdrPct)))
+	if v < 500 {
+		v = 500
+	}
+	return v
 }
 
 func (p *PegasusBehavior) OnSpawn(ctx *ActorContext) {
@@ -68,7 +81,29 @@ func (p *PegasusBehavior) OnSpawn(ctx *ActorContext) {
 	p.vanishStartMS = 0
 	p.rCount = 2
 	p.rNextChargeMS = 0
+	p.spaceReadyUntil = 0
 	p.spaceAssistEndMS = 0
+	p.spaceAssists = make(map[uint32]int64)
+}
+
+func (p *PegasusBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+	var buffs []BuffEvent
+	for tid := uint32(309101); tid <= 309105; tid++ {
+		buffs = append(buffs, BuffEvent{
+			TargetID: ctx.ActorID, TemplateID: tid, InstID: tid, Stacks: 1,
+		})
+	}
+	buffs = append(buffs, p.grantWardsLocked(ctx.ActorID, false, now)...)
+	return ActionResult{
+		Buffs: buffs,
+		Cooldowns: []CooldownEvent{{
+			SlotNo: 10, SkillID: pegSkillR, CooldownMS: 0, HasCount: true, Count: int8(p.rCount), NextChargeMS: uint64(p.rNextChargeMS),
+		}},
+	}
 }
 
 func (p *PegasusBehavior) grantWardsLocked(actorID uint32, skill bool, now int64) []BuffEvent {
@@ -124,6 +159,9 @@ func (p *PegasusBehavior) useBasic(ctx *ActorContext) ActionResult {
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 408, true)
 	return ActionResult{
 		BypassMPCost: true,
+		Cooldowns: []CooldownEvent{{
+			SlotNo: 0, SkillID: pegBasicNormal, CooldownMS: ctx.FireIntervalMS, ExactCooldown: true,
+		}},
 		Fires: []FireEvent{{
 			Template:   pegBasicNormal,
 			StartX:     ctx.PosX,
@@ -141,6 +179,7 @@ func (p *PegasusBehavior) useBasic(ctx *ActorContext) ActionResult {
 func (p *PegasusBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult {
 	p.vanishActive = true
 	p.vanishStartMS = now
+	p.combatEndMS = now + 5000
 
 	var res ActionResult
 	res.BypassMPCost = true
@@ -169,6 +208,7 @@ func (p *PegasusBehavior) appearLocked(ctx *ActorContext, now int64) ActionResul
 	p.vanishStartMS = 0
 
 	var res ActionResult
+	res.ClearImmune = true
 	for _, bid := range pegVanishBuffs {
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
@@ -222,6 +262,8 @@ func (p *PegasusBehavior) appearLocked(ctx *ActorContext, now int64) ActionResul
 
 func (p *PegasusBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResult {
 	epoch := p.castEpoch
+	p.combatEndMS = now + 5000
+	p.spaceReadyUntil = now + 150
 	startX, startY := ctx.PosX, ctx.PosY
 	destX, destY := ctx.TargetX, ctx.TargetY
 	theta := math.Atan2(float64(destY-startY), float64(destX-startX))
@@ -247,9 +289,14 @@ func (p *PegasusBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 				p.mu.Unlock()
 				return ActionResult{}
 			}
+			p.spaceReadyUntil = 0
 			p.spaceAssistEndMS = time.Now().UnixMilli() + 5000
 			p.mu.Unlock()
 
+			budget := &VolleyBudget{
+				PerTargetDecay: 0.95,
+				HitCounts:      make(map[uint32]int),
+			}
 			var volley ActionResult
 			volley.Skills = []SkillEvent{{
 				Template: pegSkillSpace,
@@ -263,15 +310,17 @@ func (p *PegasusBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 				px := startX + int16(math.Round(480.0*math.Cos(angle)))
 				py := startY + int16(math.Round(480.0*math.Sin(angle)))
 				volley.Fires = append(volley.Fires, FireEvent{
-					Template:   pegSkillSpace,
-					StartX:     startX,
-					StartY:     startY,
-					DestX:      px,
-					DestY:      py,
-					Speed:      600,
-					DamageMult: 2.1,
-					School:     "energy",
-					Piercing:   true,
+					Template:     pegSkillSpace,
+					StartX:       startX,
+					StartY:       startY,
+					DestX:        px,
+					DestY:        py,
+					Speed:        600,
+					DamageMult:   2.1,
+					School:       "energy",
+					Piercing:     true,
+					ThroughWalls: true,
+					Budget:       budget,
 				})
 			}
 			return volley
@@ -284,9 +333,10 @@ func (p *PegasusBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 	if p.rCount <= 0 {
 		return ActionResult{}
 	}
+	p.combatEndMS = now + 5000
 	p.rCount--
 	if p.rNextChargeMS == 0 {
-		p.rNextChargeMS = now + 6000
+		p.rNextChargeMS = now + int64(pegScaledCD(6000, ctx.CDRPct))
 	}
 
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 600, true)
@@ -297,23 +347,39 @@ func (p *PegasusBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult {
 
 	return ActionResult{
 		BypassMPCost: true,
-		Cooldowns:    []CooldownEvent{{SlotNo: 10, SkillID: pegSkillR, CooldownMS: cdMS}},
-		Buffs:        p.grantWardsLocked(ctx.ActorID, true, now),
+		Cooldowns: []CooldownEvent{{
+			SlotNo: 10, SkillID: pegSkillR, CooldownMS: cdMS,
+			HasCount: true, Count: int8(p.rCount), NextChargeMS: uint64(p.rNextChargeMS),
+		}},
+		Buffs: p.grantWardsLocked(ctx.ActorID, true, now),
 		Fires: []FireEvent{{
-			Template:   pegSkillR,
-			StartX:     ctx.PosX,
-			StartY:     ctx.PosY,
-			DestX:      destX,
-			DestY:      destY,
-			Speed:      800,
-			DamageMult: 2.26,
-			School:     "energy",
-			Piercing:   true,
+			Template:     pegSkillR,
+			StartX:       ctx.PosX,
+			StartY:       ctx.PosY,
+			DestX:        destX,
+			DestY:        destY,
+			Speed:        800,
+			DamageMult:   2.26,
+			School:       "energy",
+			Piercing:     true,
+			ThroughWalls: true,
 		}},
 	}
 }
 
 func (p *PegasusBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
+	p.mu.Lock()
+	now := time.Now().UnixMilli()
+	p.combatEndMS = now + 5000
+	if template == pegSkillSpace {
+		if p.spaceAssists == nil {
+			p.spaceAssists = make(map[uint32]int64)
+		}
+		p.spaceAssists[targetID] = now + 5000
+		p.spaceAssistEndMS = now + 5000
+	}
+	p.mu.Unlock()
+
 	if template == pegSkillR {
 		return ActionResult{
 			Buffs: []BuffEvent{{
@@ -331,7 +397,9 @@ func (p *PegasusBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResul
 	now := time.Now().UnixMilli()
 	var res ActionResult
 	res.Buffs = p.grantWardsLocked(ctx.ActorID, false, now)
-	if p.spaceAssistEndMS > now {
+	assistMatch := p.spaceAssists[victimID] > now || (len(p.spaceAssists) == 0 && p.spaceAssistEndMS > now)
+	if assistMatch {
+		delete(p.spaceAssists, victimID)
 		p.spaceAssistEndMS = 0
 		res.Cooldowns = []CooldownEvent{{SlotNo: 1, SkillID: pegSkillE, CooldownMS: 0}}
 	}
@@ -345,6 +413,7 @@ func (p *PegasusBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	now := time.Now().UnixMilli()
 	if ctx.Killed {
 		p.castEpoch++
+		p.spaceReadyUntil = 0
 		p.vanishActive = false
 		p.wardCount = 0
 		return ActionResult{
@@ -375,9 +444,19 @@ func (p *PegasusBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 
 	var res ActionResult
 
+	// 0. CC interrupt during Space 150ms windup
+	if ctx.Controlled && p.spaceReadyUntil > 0 && nowMS < p.spaceReadyUntil {
+		p.castEpoch++
+		p.spaceReadyUntil = 0
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: pegSkillSpace})
+	}
+
 	// 1. Auto-appear E after 3000ms vanish
 	if p.vanishActive && nowMS-p.vanishStartMS >= 3000 {
 		app := p.appearLocked(ctx, nowMS)
+		if app.ClearImmune {
+			res.ClearImmune = true
+		}
 		res.Buffs = append(res.Buffs, app.Buffs...)
 		res.SlotSwaps = append(res.SlotSwaps, app.SlotSwaps...)
 		res.Cooldowns = append(res.Cooldowns, app.Cooldowns...)
@@ -391,14 +470,23 @@ func (p *PegasusBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 		res.Buffs = append(res.Buffs, p.grantWardsLocked(ctx.ActorID, false, nowMS)...)
 	}
 
-	// 3. R charge recharge (max 2, every 6000ms)
+	// 3. R charge recharge (max 2, every 6000ms scaled by CDR)
 	if p.rNextChargeMS > 0 && nowMS >= p.rNextChargeMS {
+		stepMS := int64(pegScaledCD(6000, ctx.CDRPct))
+		recharged := false
 		for p.rCount < 2 && nowMS >= p.rNextChargeMS {
 			p.rCount++
-			p.rNextChargeMS += 6000
+			p.rNextChargeMS += stepMS
+			recharged = true
 		}
 		if p.rCount >= 2 {
 			p.rNextChargeMS = 0
+		}
+		if recharged {
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+				SlotNo: 10, SkillID: pegSkillR, CooldownMS: 0,
+				HasCount: true, Count: int8(p.rCount), NextChargeMS: uint64(p.rNextChargeMS),
+			})
 		}
 	}
 

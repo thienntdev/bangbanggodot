@@ -125,14 +125,18 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			sweepX, sweepY := ProjectDest(startX, startY, destX, destY, 192)
 			buffs, swaps := w.consumeEmpowerLocked(ctx.ActorID)
 			buffs = append(preBuffs, buffs...)
-			fireCD := uint32(500)
-			if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
+			fireCD := ctx.FireIntervalMS
+			if fireCD == 0 && ctx.Config != nil && ctx.Config.FireRateMS > 0 {
 				fireCD = uint32(ctx.Config.FireRateMS)
+			}
+			if fireCD == 0 {
+				fireCD = 500
 			}
 			w.lockedUntil = now + 10
 			w.readySkill = 310121
 			w.readyUntil = now + 10
 			return ActionResult{
+				BypassMPCost: true,
 				Moves: []MoveEvent{
 					{DestX: startX, DestY: startY, Speed: 0, MoveType: 5},
 				},
@@ -149,7 +153,7 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				Buffs:     buffs,
 				SlotSwaps: swaps,
 				Cooldowns: []CooldownEvent{
-					{SlotNo: 0, SkillID: 310121, CooldownMS: fireCD},
+					{SlotNo: 0, SkillID: 310121, CooldownMS: fireCD, ExactCooldown: true},
 				},
 				Delayed: []DelayedAction{
 					{
@@ -202,9 +206,25 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				},
 			}
 		}
-		res := w.DefaultBehavior.OnUseSkill(ctx, 0, targetID, destX, destY)
-		res.Buffs = append(preBuffs, res.Buffs...)
-		return res
+		bDestX, bDestY := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, true)
+		return ActionResult{
+			BypassMPCost: true,
+			Buffs:        preBuffs,
+			Cooldowns: []CooldownEvent{
+				{SlotNo: 0, SkillID: 310100, CooldownMS: ctx.FireIntervalMS, ExactCooldown: true},
+			},
+			Fires: []FireEvent{{
+				Template:   310100,
+				StartX:     ctx.PosX,
+				StartY:     ctx.PosY,
+				DestX:      bDestX,
+				DestY:      bDestY,
+				Speed:      600,
+				DamageMult: 1.0,
+				School:     "physical",
+				Basic:      true,
+			}},
+		}
 
 	case 1:
 		// E (310201): Dash forward 384px at speed 960 + 50% dmg reduction (2s) + 1s counter-shield + empower
@@ -227,6 +247,7 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		)
 		w.counterUntil = now + 2000
 		return ActionResult{
+			BypassMPCost: true,
 			Skills: []SkillEvent{
 				{
 					Template: 310201,
@@ -259,7 +280,8 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		camp := ctx.Camp
 		w.lockedUntil = now + 700
 		return ActionResult{
-			ImmuneMS: 700,
+			BypassMPCost: true,
+			ImmuneMS:     700,
 			Moves: []MoveEvent{
 				{DestX: blinkX, DestY: blinkY, Speed: 0, MoveType: 5},
 			},
@@ -337,6 +359,7 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		w.readySkill = 310401
 		w.readyUntil = now + 100
 		return ActionResult{
+			BypassMPCost: true,
 			Moves: []MoveEvent{
 				{DestX: startX, DestY: startY, Speed: 0, MoveType: 5},
 			},
@@ -462,7 +485,7 @@ func (w *WukongBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 			{TargetID: ctx.ActorID, TemplateID: 310223, InstID: 310223, Stacks: 1, DurationMS: 2000},
 		},
 		Shields: []ShieldEvent{
-			{TargetID: ctx.ActorID, MaxHPPct: 0.25},
+			{TargetID: ctx.ActorID, TemplateID: 310223, MaxHPPct: 0.25, DurationMS: 2000},
 		},
 		CooldownPcts: []CooldownPctEvent{
 			{SlotNo: 1, SkillID: 310201, Factor: 0.75},

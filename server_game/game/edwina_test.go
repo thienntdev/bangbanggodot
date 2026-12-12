@@ -70,23 +70,35 @@ func TestEdwinaRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("expected E toggle off back to %d, got %+v", edSkillE, eOff.SlotSwaps)
 	}
 
-	// R dash + guard heals
+	// R dash + guard buffs (341403/341404 handle periodic +3% HP & +10 MP in BattleState)
 	rRes := b.OnUseSkill(ctx, 10, 0, 800, 500)
 	if len(rRes.Moves) != 1 || len(rRes.Buffs) != len(edGuardBuffs) {
 		t.Fatalf("unexpected R guard dash: %+v", rRes)
 	}
 	gh := b.OnTick(ctx, time.Now().UnixMilli()+550)
-	if gh.HealSelfMaxPct < 0.03 || gh.MPGain < 10 {
-		t.Fatalf("expected guard heal +3%% HP & +10 MP, got %+v", gh)
+	if gh.HealSelfMaxPct != 0 || gh.MPGain != 0 {
+		t.Fatalf("expected no duplicate OnTick heal/MP during R (341403/341404 tick in BattleState), got %+v", gh)
 	}
 
-	// Space sword -> 2.23x strip + 6s field
+	// Space sword -> 500ms DelayedAction -> 2.23x strip + 6s field
 	sp := b.OnUseSkill(ctx, 2, 0, 900, 500)
-	if sp.ImmuneMS != 500 {
-		t.Fatalf("expected 500ms immunity during Space windup, got %+v", sp)
+	if sp.ImmuneMS != 500 || len(sp.Delayed) != 1 || sp.Delayed[0].DelayMS != 500 {
+		t.Fatalf("expected 500ms immunity + DelayedAction during Space windup, got %+v", sp)
 	}
-	spLand := b.OnTick(ctx, time.Now().UnixMilli()+550)
-	if len(spLand.AreaHits) != 1 || spLand.AreaHits[0].DamageMult != 2.23 || len(spLand.Objects) != 1 {
-		t.Fatalf("expected 2.23x Space strip and field object at +500ms, got %+v", spLand)
+	spLand := sp.Delayed[0].Run()
+	if len(spLand.AreaHits) != 1 || spLand.AreaHits[0].DamageMult != 2.23 || len(spLand.Objects) != 1 || !spLand.Objects[0].DestroyOnExpire {
+		t.Fatalf("expected 2.23x Space strip and DestroyOnExpire field object at +500ms, got %+v", spLand)
+	}
+
+	// Standing inside field grants 30% DR; standing outside does NOT
+	ctxOut := newEdwinaTestCtx()
+	ctxOut.PosX, ctxOut.PosY = 1800, 1800
+	fOut := b.OnTick(ctxOut, time.Now().UnixMilli()+600)
+	if fOut.DamageReducePct != 0 {
+		t.Fatalf("expected no field DR when standing outside strip, got %v", fOut.DamageReducePct)
+	}
+	fIn := b.OnTick(ctx, time.Now().UnixMilli()+1200)
+	if fIn.DamageReducePct != 0.30 || fIn.HealSelfMaxPct < 0.03 || fIn.MPGain < 15 {
+		t.Fatalf("expected 30%% DR + 3%% HP + 15 MP when inside field on even tick, got %+v", fIn)
 	}
 }

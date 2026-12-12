@@ -6,6 +6,7 @@ import (
 
 // DynamicWall represents a temporary blocking wall (e.g. Thủy Tinh 4s water wall).
 type DynamicWall struct {
+	OwnerID   uint32
 	Rect      WallRect
 	ExpiresAt int64
 }
@@ -77,6 +78,11 @@ func (bs *BattleState) initMapFeaturesLocked(nowMS int64) {
 
 // AddDynamicWaterWall spawns a temporary 72x72 wall that blocks both bullets and movement.
 func (bs *BattleState) AddDynamicWaterWall(cx, cy int16, size float64, durationMS int64, nowMS int64) {
+	bs.AddDynamicWaterWallOwned(0, cx, cy, size, durationMS, nowMS)
+}
+
+// AddDynamicWaterWallOwned spawns a temporary 72x72 wall owned by ownerID.
+func (bs *BattleState) AddDynamicWaterWallOwned(ownerID uint32, cx, cy int16, size float64, durationMS int64, nowMS int64) {
 	if size <= 0 {
 		size = 72
 	}
@@ -93,9 +99,36 @@ func (bs *BattleState) AddDynamicWaterWall(cx, cy int16, size float64, durationM
 		Bottom: float64(cy) + half,
 	}
 	bs.MapFeat.DynamicWalls = append(bs.MapFeat.DynamicWalls, DynamicWall{
+		OwnerID:   ownerID,
 		Rect:      rect,
 		ExpiresAt: nowMS + durationMS,
 	})
+}
+
+// DynamicWaterWallsSnapshot returns a copy of active dynamic water wall rects at nowMS.
+func (bs *BattleState) DynamicWaterWallsSnapshot(nowMS int64) []WallRect {
+	if bs == nil {
+		return nil
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	return DynamicWaterWalls(bs.MapFeat.DynamicWalls, nowMS)
+}
+
+// ClearDynamicWaterWalls removes all active dynamic water walls owned by ownerID.
+func (bs *BattleState) ClearDynamicWaterWalls(ownerID uint32) {
+	if bs == nil || ownerID == 0 {
+		return
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	kept := bs.MapFeat.DynamicWalls[:0]
+	for _, dw := range bs.MapFeat.DynamicWalls {
+		if dw.OwnerID != ownerID {
+			kept = append(kept, dw)
+		}
+	}
+	bs.MapFeat.DynamicWalls = kept
 }
 
 // SkillWallsSnapshot returns current wall slices for projectile/hook latching and tank dash clipping:

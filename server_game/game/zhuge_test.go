@@ -27,11 +27,15 @@ func TestZhugeRegistrationAndWeathers(t *testing.T) {
 		t.Fatalf("unexpected Wind E: %+v", we)
 	}
 	weHit := zg.OnBulletHit(ctx, zgSkillWindE, 202)
-	if len(weHit.Delayed) != 1 || weHit.Delayed[0].Run().AreaHits[0].DamageMult != 1.73 {
+	if len(weHit.Delayed) != 1 || weHit.Delayed[0].RunEx == nil {
 		t.Fatalf("unexpected Wind E landing: %+v", weHit)
 	}
+	landRes := weHit.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
+	if len(landRes.AreaHits) != 1 || landRes.AreaHits[0].DamageMult != 1.73 {
+		t.Fatalf("unexpected Wind E landing result: %+v", landRes)
+	}
 	ws := zg.OnUseSkill(ctx, 2, 0, 800, 500)
-	if len(ws.Delayed) != 4 || !ws.Delayed[3].Run().AreaHits[0].PushTargets {
+	if len(ws.Delayed) != 4 || !ws.Delayed[3].Run().AreaHits[0].PushTargets || ws.Delayed[3].Run().AreaHits[0].StructureDmgMult != 0.5 {
 		t.Fatalf("unexpected Wind Space: %+v", ws)
 	}
 
@@ -41,11 +45,11 @@ func TestZhugeRegistrationAndWeathers(t *testing.T) {
 		t.Fatalf("expected weather 1 after R, got weather=%d swaps=%+v", zg.weather, r1.SlotSwaps)
 	}
 	te := zg.OnUseSkill(ctx, 1, 0, 800, 500)
-	if te.Delayed[0].Run().AreaHits[0].DamageMult != 1.81 {
+	if te.Delayed[0].RunEx == nil || te.Delayed[0].RunEx(&DelayedContext{}).AreaHits[0].DamageMult != 1.81 {
 		t.Fatalf("unexpected Thunder E: %+v", te)
 	}
 	ts := zg.OnUseSkill(ctx, 2, 0, 800, 500)
-	if len(ts.Objects) != 2 || ts.Delayed[0].Run().AreaHits[0].DamageMult != 4.62 {
+	if len(ts.Objects) != 2 || ts.Delayed[0].Run().AreaHits[0].DamageMult != 4.62 || ts.Delayed[0].Run().AreaHits[0].StructureDmgMult != 0.5 {
 		t.Fatalf("unexpected Thunder Space: %+v", ts)
 	}
 
@@ -59,19 +63,24 @@ func TestZhugeRegistrationAndWeathers(t *testing.T) {
 		t.Fatalf("unexpected Fog E: %+v", fe)
 	}
 	ctr := zg.OnTakeDamage(ctx, 202, 100, true)
-	if ctr.MPGain != 30 || len(ctr.Shields) != 1 || len(ctr.AreaHits) != 1 || ctr.AreaHits[0].DamageMult != 1.17 {
+	if ctr.MPGain != 30 || len(ctr.Shields) != 1 || len(ctr.AreaHits) != 1 || ctr.AreaHits[0].DamageMult != 1.17 || !ctr.AreaHits[0].StripUnstoppable {
 		t.Fatalf("unexpected Fog E counter: %+v", ctr)
 	}
 	fs := zg.OnUseSkill(ctx, 2, 0, 500, 500)
-	if len(fs.Delayed[0].Run().Buffs) != 2 {
+	if fs.Delayed[0].RunEx == nil || len(fs.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500}).Buffs) != 2 {
 		t.Fatalf("unexpected Fog Space: %+v", fs)
 	}
 
-	// 4. OnTick +5 MP & OnKill +30 MP
-	if tick := zg.OnTick(ctx, zg.lastEnergyMS+1000); tick.MPGain != 5 {
-		t.Fatalf("expected +5 MP on tick, got %+v", tick)
-	}
+	// 4. OnKill/OnAssist +30 MP (players only)
 	if kill := zg.OnKill(ctx, 202); kill.MPGain != 30 {
 		t.Fatalf("expected +30 MP on kill, got %+v", kill)
+	}
+	if assist := zg.OnAssist(ctx, 202); assist.MPGain != 30 {
+		t.Fatalf("expected +30 MP on assist, got %+v", assist)
+	}
+	npcCtx := *ctx
+	npcCtx.NonTankTarget = true
+	if npcKill := zg.OnKill(&npcCtx, 9001); npcKill.MPGain != 0 {
+		t.Fatalf("expected 0 MP on NPC kill, got %+v", npcKill)
 	}
 }

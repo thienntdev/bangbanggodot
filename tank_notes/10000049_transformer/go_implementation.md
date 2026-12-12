@@ -1,72 +1,57 @@
-# Transformer (`10000049`) — Triển khai Go & Kiểm kê Assets
+# Báo cáo Parity Audit — Transformer (`10000049`)
 
-## 1. So sánh Chỉ số cấu hình (XML/Python vs Go)
+## 1. Thông tin chung & Chỉ số cấu hình
 
-### Chỉ số Tank (`TankUpTemplate_table.xml` Lv.1 vs `tank_stats.go` / `tank_skills.go`)
+- **TankID:** `10000049` — **Transformer (Bumblebee)** (`TransformerBehavior` / `TransformerActions`)
+- **Phân loại:** Pháp Sư Tân Thủ Sát Thương Nhóm (`cls: 1`, `type: 2`, `hard: 1`)
+- **Hệ sát thương:** Năng Lượng (`energy`)
+- **Danh sách SkillID & BuffID chính:**
+  - `324100` (Đánh thường — Cơ Quan Pháo `480px`, `Speed=565`, `1.0x` energy)
+  - `324101` (Nội tại — Chuyên Gia Súng Pháo) -> `324111` (Bỏ qua `10%` EnergyDef/tầng, max 3 tầng `5s`) + `324112` (`+10%` tốc chạy/tầng, max 3 tầng `5s`)
+  - `324201` (Chiêu E — Đạn Xung Điện Từ: gồng `100ms`, xuyên tường, nổ `144px` `2.12x` energy, `-25%` lên công trình, `324202` chậm `50%`, `324203` dấu ấn `2s`)
+  - `324301` (Chiêu Space — Pháo Chùm Tia Tụ Năng: tầm `<=960px`, gồng `100ms` -> chờ `1000ms` nổ `192px` `2.5x + 15% MaxHP` energy, `-50%` công trình, nhân `1.5x` nếu có `324413`, choáng `324313` `0.5s`)
+  - `324401` (Chiêu R — Pháo Laser Hút Năng: 2 tích trữ `6000ms*CDR`, CD `3s`, gồng `100ms`, xuyên tường & xuyên địch `HitRadius=84`, `1.92x` energy, giảm `1.2s` CD E & `0.9s` charge CD R mỗi mục tiêu, gắn `324402/403/404`)
+  - `324411` (Choáng phản ứng E<->R `1s` + `15% MaxHP` năng lượng), `324413` (`+50%` sát thương Space `3s`)
 
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Kết quả |
-| :--- | :---: | :---: | :---: |
-| `HP` | `2600` | `2600` | Khớp |
-| `Armor` | `159` | `159` | Khớp |
-| `Attack` | `107` | `107` | Khớp |
-| `Pierce` | `18` | `18` | Khớp |
-| `EnergyDef` | `159` | `159` | Khớp |
-| `EnergyAtk` | `264` | `264` | Khớp |
-| `EnergyPen` | `29` | `29` | Khớp |
-| `FireRateMS` | `1000` | `1000` | Khớp |
-| `MoveSpeed` | `170` | `170` | Khớp |
-| `Range` | `480` | `480` | Khớp |
-| `MP` | `—` (không tốn MP) | `100` (`BypassMPCost: true`) | Khớp |
-| `Slots {E, Space, Passive, R}` | `{324201, 324301, 324101, 324401}` | `{324201, 324301, 324101, 324401}` | Khớp |
-
-### Cấu hình Skill & Buff (`SkillTemplate` / `BuffTemplate` vs `skill_effect_data.go` / `buff_data.go`)
-
-- `skill_effect_data.go`:
-  - `324100`: `MpCost=0`, `Range=480`, `LifeTime=850`, `1.0x energy`. Khớp.
-  - `324201` (E): `CoolTime=8000`, `Range=720`, `LifeTime=700`, `Ready=100`, `Radius=144`, `2.12x energy`. Khớp.
-  - `324301` (Space): `CoolTime=20000`, `Range=960`, `Ready=100`, `Radius=192`, `2.5x energy`. Khớp.
-  - `324401` (R): `CoolTime=6000`, `Range=720`, `LifeTime=700`, `Ready=100`, `1.92x energy`. Khớp.
-- `buff_data.go`: Đầy đủ `324101`, `324111`, `324112`, `324202`, `324203`, `324313`, `324402..324404`, `324411`, `324413`.
+| Chỉ số | XML / `garage.json` | Go (`tank_stats.go:47`) | Trạng thái |
+|---|---:|---:|---|
+| HP | 2600 | 2600 | Khớp |
+| EnergyAtk / EnergyPen | 264 / 29 | 264 / 29 | Khớp |
+| Armor / EnergyDef | 159 / 159 | 159 / 159 | Khớp |
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/transformer.go`)
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
 
-- **Struct `TransformerBehavior`:**
-  - `spawnBuffSent bool`, `castEpoch uint64`, `readySlot uint8`: gắn `324101` ở tick đầu tiên và quản lý gồng `100ms` cho E/Space/R.
-  - `rCount int`, `rNextChargeMS int64`: quản lý 2 tích trữ R (nạp `6000ms/charge`, CD `3000ms`).
-  - `eMarks map[uint32]int64`, `rMarks map[uint32]int64`: theo dõi dấu ấn `324203` (`2000ms`) và `324402` (`1000ms`) để kích hoạt phản ứng E↔R (`324411` choáng `1s` + `324413` tăng `50%` sát thương Space `3s`).
-- **Tích hợp `ActorBehavior`:**
-  - `OnSpawn`: reset toàn bộ state, đặt `rCount = 2`.
-  - `OnUseSkill`:
-    - `0` (`324100`): đạn `energy` `1.0x`, `Speed: 565`, `BypassMPCost: true`.
-    - `1` (`324201` E): gồng `100ms` → bắn đạn `324201` (`Speed: 1029`).
-    - `2` (`324301` Space): gồng `100ms` → đặt Object `324301` (`1000ms`) → `DelayedAction` `1000ms` nổ `AreaHitEvent` `192px` (`2.5x energy`, `MarkBuff: 324413`, `MarkBonusMult: 1.5`, `OnHitBuffs: 324313`), `OnAreaHit` cộng nội tại `324111`/`324112`.
-    - `10` (`324401` R): trừ 1 tích trữ, gồng `100ms` → bắn đạn xuyên `324401` (`Speed: 1029`, `Piercing: true`, `1.92x energy`).
-  - `OnBulletHit`:
-    - `324201` (E): nổ `AreaHitEvent` `144px` (`2.12x energy`, `OnHitBuffs: {324202, 324203}`), kiểm tra phản ứng với `rMarks[targetID]`, cộng `324111`/`324112`.
-    - `324401` (R): gắn `324402..324404`, kiểm tra phản ứng với `eMarks[targetID]`, giảm `1200ms` CD E (`CooldownPcts: 0.85`), giảm `900ms` nạp R, cộng `324111`/`324112`.
-  - `OnTick`: gắn `324101` ở tick đầu tiên và nạp tích trữ R (`6000ms/charge`, tối đa 2).
-
-### Bảng đối chiếu Python vs Go
-
-| Cơ chế | Trạng thái | Ghi chú chi tiết |
-| :--- | :---: | :--- |
-| Chỉ số gốc & hệ `energy`, `MpCost=0` | **Khớp** | Đầy đủ chỉ số Lv.1 và `BypassMPCost: true` |
-| Đánh thường `324100` | **Khớp** | Đạn `energy` `1.0x`, `Speed: 565`, tầm `480px` |
-| Nội tại `324101` (`324111`, `324112` khi trúng chiêu) | **Khớp** | Gắn `324111` + `324112` (`5000ms`) khi trúng E, Space hoặc R |
-| Chiêu E `324201` (gồng `100ms`, nổ `144px` `2.12x` + phản ứng `324411`/`324413`) | **Xấp xỉ** | Khớp gồng `100ms`, nổ `144px` `2.12x`, `324202`/`324203` và phản ứng choáng `324411` + `324413`; chưa cộng `15% MaxHP` mục tiêu ở phản ứng |
-| Chiêu Space `324301` (gồng `100ms` -> `1000ms` nổ `192px` `2.5x`, x1.5 với `324413`) | **Xấp xỉ** | Khớp gồng `100ms`, Object `324301` `1000ms`, nổ `192px` `2.5x`, `MarkBuff: 324413` x1.5 và choáng `324313`; chưa cộng thêm `15% MaxHP` mục tiêu |
-| Chiêu R `324401` (2 tích trữ, xuyên `1.92x`, phản ứng, giảm CD E/R) | **Khớp** | Đủ 2 tích trữ, gồng `100ms`, `Piercing: true`, `324402..324404`, phản ứng E↔R và giảm CD E/nạp R |
+| Hạng mục / Nhánh | Mô tả chiêu FULL TEXT (`garage.json` & `SkillTemplate`) | Python (`transformer_actions.py`) & XML | Go (`server_game/game/transformer.go`) | Trạng thái |
+|---|---|---|---|---|
+| **Đánh thường (`324100`) & Nội tại (`324101`)** | **garage.json `324401`:** `Bị động: Khi kỹ năng trúng mục tiêu, trong 5 giây tiếp theo Transformer nhìn thấu điểm yếu phòng thủ của kẻ địch, khiến mọi sát thương của mình bỏ qua 10% giáp Năng Lượng của mục tiêu và tốc độ di chuyển tăng 10%; hiệu ứng này cộng dồn được, tối đa 3 lớp.` | `shoot(324100, ..., 1.0x energy)`. `_passive`: gắn `324111` + `324112` (cộng dồn tối đa 3 tầng, `5s`). | `transformer.go:118-123` (`Stacks: 0` để cộng dồn +1/lần tối đa 3 tầng), `141-155` (`324100` `1.0x` energy). | **Khớp 100%** |
+| **Chiêu E (`324201`)** | **garage.json `324201`:** `Bắn đạn điện từ vào kẻ địch; khi trúng gây 212% Sát Thương Năng Lượng và làm chậm 50% trong 2 giây. Nếu kẻ địch bị trúng đang chịu làm chậm từ 【Pháo Laser Hút Năng】 thì sẽ bị choáng 1 giây và chịu thêm Sát Thương Năng Lượng bằng 15% máu tối đa của mục tiêu. Sát thương gây lên công trình giảm 25%.` | CD `8000ms`, gồng `100ms` (`IsMoveLocked`, CC-only interrupt), bắn `through_walls=True`. Trúng nổ `144px` (`ExactCenter`), `2.12x` energy + `324202/203`, phản ứng với `324402` -> `324411` + `15% MaxHP` energy + `324413`. | `transformer.go:195-242` (`ExactCenter: true`, `2.12x`, `StructureDmgMult: 0.75`, `TargetMaxHPPct: 0.15` cho phản ứng `324402`), `OnTick` (`ThroughWalls: true`, `SkipDirectDamage: true`). | **Khớp 100%** |
+| **Chiêu Space (`324301`)** | **garage.json `324301`:** `Phóng pháo chùm tia vào vị trí chỉ định; sau 1 giây gây 250% Sát Thương Năng Lượng lên mọi kẻ địch trong phạm vi, kèm Sát Thương Năng Lượng bằng 15% máu tối đa của mục tiêu, đồng thời làm choáng mục tiêu 0,5 giây. Sát thương gây lên công trình giảm 50%.` | Tầm `<=960px`, gồng `100ms` -> tạo `Object 324301` (`1s`) -> nổ `192px` (`ExactCenter`): `(2.5*EgAtk + 15%*MaxHP)` nhân `1.5x` nếu có `324413` + `324313` (0.5s) + passive. | `transformer.go:159-163` (`<=960px` guard), `379-406` (`192px` `ExactCenter: true`, `DamageMult: 2.5`, `AddTargetMaxHPPct: 0.15`, `MarkBuff: 324413`, `MarkBonusMult: 1.5`, `StructureDmgMult: 0.5`). | **Khớp 100%** |
+| **Chiêu R (`324401`)** | **garage.json `324401`:** `Bắn về hướng chỉ định một tia laser xuyên qua kẻ địch, gây 192% Sát Thương Năng Lượng lên mọi kẻ địch chạm phải trên đường đi và giảm 50% tốc độ di chuyển của chúng trong 2 giây. Mỗi mục tiêu trúng phải giảm 15% hồi chiêu của kỹ năng này và 【E Đạn Xung Điện Từ】. Nếu kẻ địch bị trúng đang chịu làm chậm từ 【Đạn Xung Điện Từ】 thì sẽ bị choáng 1 giây và chịu thêm Sát Thương Năng Lượng bằng 15% máu tối đa của mục tiêu, đồng thời trong 3 giây tiếp theo mục tiêu chịu thêm 50% sát thương từ 【Space Pháo Chùm Tia Tụ Năng】. Tích lũy 2 lần, cách nhau 3 giây.` | `2` charges (`6000ms*CDR`), CD `3s`, gồng `100ms`, `through_walls=True`, `Piercing=True`, `HitRadius=84`, `1.92x` energy. Trúng mỗi địch: giảm `1200ms` CD E + `900ms` charge R, gắn `324402/403/404`, phản ứng `324203` -> `324411` + `15% MaxHP` + `324413`. | `transformer.go:100-115` (`OnSpawnResult` 2 charges), `244-298` (`ReduceMS: 1200`, `-900ms` charge + emit `1572`, `TargetMaxHPPct: 0.15`), `365-374` (`ThroughWalls`, `Piercing`, `HitRadius: 84`). | **Khớp 100%** |
 
 ---
 
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
+## 3. Bảng kiểm kê Assets, Skin & Âm thanh
 
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
-| :--- | :--- | :--- | :---: | :--- |
-| Model / Skin | `c/6323.{json,webp}`, `c/6324.{json,webp}` | Skin External Transformer | Đã dùng | Khung & thân xe |
-| Đạn & Item FX | `bullet_qingtianzhu01@6`, `si_qingtianzhu021`, `si_qingtianzhu022` (+ `_pf`) | `324100`, `324301` | Đã dùng | FX đạn và tia Space |
-| Buff & Use FX | `buff_qingtian01..05`, `buff_qingtianzhu01..03`, `skill_qingtian01..04` | `324111`, `324201`, `324301`, `324401` | Đã dùng | FX buff và thi triển |
-| Âm thanh | `s/f/qingtian_b.mp3` | Combat audio | Đã dùng | Audio |
-| UI / Kho | `i/{b,s,s4}/*qingtian*`, `l/it/*qingtian*`, `l/pvh/g32401..03.webp`, `l/t/*qingtian*` | Icon skill/buff, thẻ tank, kho | Đã dùng | Assets UI client |
+| Asset / ID | Thời điểm phát | Hiển thị trên ai | Trạng thái trong Go |
+|---|---|---|---|
+| `324100` / `324101` / `324111..112` | Đánh thường & Nội tại | Đạn / Bản thân | Đã map đầy đủ |
+| `324201..203` | Chiêu E | Đạn / Địch | Đã map đầy đủ |
+| `324301` / `324313` | Chiêu Space | SceneItem / Địch | Đã map đầy đủ |
+| `324401..404` / `324411` / `324413` | Chiêu R & Phản ứng | Đạn / Địch | Đã map đầy đủ |
+
+---
+
+## 4. Checklist 8 đầu mục & Parity Score
+
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`324100`, `1.0x` energy): **100%**
+3. Nội tại (`OnSpawnResult` 2 charges + `324111/112` `Stacks: 0` max 3): **100%**
+4. Chiêu E (`ThroughWalls`, `144px` `ExactCenter` `2.12x`, `0.75x` công trình, phản ứng `324402` + `15% MaxHP`): **100%**
+5. Chiêu Space (`<=960px`, `1000ms` -> `192px` `2.5x + 15% MaxHP` * `1.5x` `324413`, `0.5x` công trình): **100%**
+6. Chiêu R (`ThroughWalls`, `HitRadius: 84`, `Piercing`, `ReduceMS: 1200`, `-900ms` charge, phản ứng `324203` + `15% MaxHP`): **100%**
+7. Phi chức năng & Bot AI: **100%**
+8. Dual-layer Test (`transformer_test.go` + `transformer_dispatch_test.go`): **100%**
+
+**Tổng Parity Score: 100%**

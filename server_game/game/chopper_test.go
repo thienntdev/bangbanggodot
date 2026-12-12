@@ -103,7 +103,7 @@ func TestChopperESpaceAuraAndRCharges(t *testing.T) {
 	if beh.rCount != 1 || len(r1.Cooldowns) != 1 || !r1.Cooldowns[0].HasCount || r1.Cooldowns[0].Count != 1 {
 		t.Fatalf("expected HasCount=true Count=1 on R1 cooldown, got %+v", r1.Cooldowns)
 	}
-	if len(r1.Fires) != 1 || r1.Fires[0].Speed != 480 || r1.Fires[0].DamageMult != 2.26 || r1.Fires[0].MinionDmgMult != 1.5 || r1.Fires[0].HitRadius != 134 || !r1.Fires[0].Piercing || !r1.Fires[0].ThroughWalls || r1.Fires[0].School != "energy" {
+	if len(r1.Fires) != 1 || r1.Fires[0].Speed != 480 || r1.Fires[0].DamageMult != 2.26 || r1.Fires[0].MinionDmgMult != 1.5 || r1.Fires[0].HitRadius != 134 || !r1.Fires[0].Piercing || r1.Fires[0].ThroughWalls || r1.Fires[0].School != "energy" {
 		t.Fatalf("unexpected R wave 1 fire: %+v", r1.Fires)
 	}
 	rHit := beh.OnBulletHit(ctx, chopSkillR, 2002)

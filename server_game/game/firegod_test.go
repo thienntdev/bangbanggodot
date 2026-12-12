@@ -75,8 +75,9 @@ func TestFireGodSkillEAndLavaTrail(t *testing.T) {
 	if len(e.Delayed) != 2 || e.Delayed[0].DelayMS != 300 || e.Delayed[1].DelayMS != 850 {
 		t.Fatalf("expected E delays 300ms and 850ms, got %+v", e.Delayed)
 	}
-	land := e.Delayed[1].Run()
-	if len(land.AreaHits) != 1 || math.Abs(land.AreaHits[0].DamageMult-2.29) > 1e-6 || land.AreaHits[0].Radius != 192 {
+	_ = e.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
+	land := e.Delayed[1].RunEx(&DelayedContext{PosX: 900, PosY: 500})
+	if len(land.AreaHits) != 1 || math.Abs(land.AreaHits[0].DamageMult-2.29) > 1e-6 || land.AreaHits[0].Radius != 192 || math.Abs(land.AreaHits[0].EdgeFalloff-0.5) > 1e-6 {
 		t.Fatalf("unexpected E landing hit: %+v", land.AreaHits)
 	}
 
@@ -99,8 +100,56 @@ func TestFireGodSkillSpace(t *testing.T) {
 	if len(sp.Delayed) != 1 || sp.Delayed[0].DelayMS != 2000 {
 		t.Fatalf("expected Space 2000ms delay, got %+v", sp.Delayed)
 	}
-	blast := sp.Delayed[0].Run()
-	if len(blast.AreaHits) != 1 || math.Abs(blast.AreaHits[0].DamageMult-7.25) > 1e-6 || blast.AreaHits[0].Radius != 192 {
+	blast := sp.Delayed[0].RunEx(&DelayedContext{PosX: 620, PosY: 500})
+	if len(blast.AreaHits) != 2 || math.Abs(blast.AreaHits[0].DamageMult-7.25) > 1e-6 || blast.AreaHits[0].Radius != 192 || blast.AreaHits[1].Radius != 96 || !blast.AreaHits[1].NoDamage {
 		t.Fatalf("unexpected Space blast: %+v", blast.AreaHits)
+	}
+}
+
+func TestFireGodSpawn_Burn5Stacks_OnKill_And_EInterrupt(t *testing.T) {
+	fg, ctx := newFireGodTestContext()
+	spawnRes := fg.OnSpawnResult(ctx)
+	if len(spawnRes.Buffs) != 2 || len(spawnRes.SlotSwaps) != 1 || !spawnRes.SlotSwaps[0].PreserveCooldown {
+		t.Fatalf("unexpected OnSpawnResult: %+v", spawnRes)
+	}
+
+	// Build 5 burn stacks -> triggers 380126 confuse, and OnKill spawns 380165 + 2.0x true blast
+	now := time.Now().UnixMilli()
+	var last ActionResult
+	for i := 0; i < 5; i++ {
+		last = fg.burnTargetLocked(ctx.ActorID, 2001, now+int64(i)*120)
+	}
+	foundConfuse := false
+	for _, b := range last.Buffs {
+		if b.TemplateID == fgBuffConfuse && !b.Remove {
+			foundConfuse = true
+		}
+	}
+	if !foundConfuse {
+		t.Fatalf("expected 5th burn stack to apply confuse %d, got %+v", fgBuffConfuse, last.Buffs)
+	}
+	killRes := fg.OnKill(ctx, 2001)
+	if len(killRes.Objects) != 1 || killRes.Objects[0].Template != fgObjDeathExp+4 || len(killRes.Delayed) != 1 {
+		t.Fatalf("expected 5-stack death blast object %d, got %+v", fgObjDeathExp+4, killRes)
+	}
+	if exp := killRes.Delayed[0].Run(); len(exp.AreaHits) != 1 || exp.AreaHits[0].School != "true" || math.Abs(exp.AreaHits[0].DamageMult-2.0) > 1e-6 {
+		t.Fatalf("expected 2.0x true death blast, got %+v", exp.AreaHits)
+	}
+	// Unmarked victim kill -> no explosion
+	if noMark := fg.OnKill(ctx, 9999); len(noMark.Objects) != 0 {
+		t.Fatalf("expected no death blast for unmarked victim, got %+v", noMark)
+	}
+
+	// E windup interrupted by CC emits SkillStopEvent & cancels takeoff
+	eRes := fg.OnUseSkill(ctx, 1, 0, 900, 500)
+	if !fg.IsMoveLocked(ctx, now+100) {
+		t.Fatalf("expected IsMoveLocked during E windup")
+	}
+	ccRes := fg.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, PosX: ctx.PosX, PosY: ctx.PosY, Controlled: true}, 2001, 10, true)
+	if len(ccRes.SkillStops) != 1 || ccRes.SkillStops[0].SkillID != fgSkillE {
+		t.Fatalf("expected SkillStopEvent for E on CC, got %+v", ccRes)
+	}
+	if takeoff := eRes.Delayed[0].RunEx(&DelayedContext{PosX: ctx.PosX, PosY: ctx.PosY}); len(takeoff.Moves) != 0 {
+		t.Fatalf("expected cancelled E takeoff after CC, got %+v", takeoff)
 	}
 }

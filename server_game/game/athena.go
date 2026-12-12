@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -26,7 +27,7 @@ const (
 
 func init() {
 	RegisterTankBehavior(athTankID, func() ActorBehavior {
-		return &AthenaBehavior{}
+		return &AthenaBehavior{rCount: 3, rChargeStepMS: 6000}
 	})
 }
 
@@ -38,7 +39,9 @@ type AthenaBehavior struct {
 	epoch         uint64
 	rCount        int
 	rNextChargeMS int64
+	rChargeStepMS int64
 	lastMPMS      int64
+	readyUntilMS  int64
 }
 
 func (a *AthenaBehavior) OnSpawn(ctx *ActorContext) {
@@ -47,75 +50,163 @@ func (a *AthenaBehavior) OnSpawn(ctx *ActorContext) {
 	a.epoch++
 	a.rCount = 3
 	a.rNextChargeMS = 0
+	a.rChargeStepMS = 6000
 	a.lastMPMS = time.Now().UnixMilli()
+	a.readyUntilMS = 0
+}
+
+func (a *AthenaBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.epoch++
+	a.rCount = 3
+	a.rNextChargeMS = 0
+	a.rChargeStepMS = 6000
+	a.lastMPMS = time.Now().UnixMilli()
+	a.readyUntilMS = 0
+	return ActionResult{
+		MPGain: 150,
+		Buffs: []BuffEvent{{
+			TargetID:   ctx.ActorID,
+			CasterID:   ctx.ActorID,
+			TemplateID: athPassiveID,
+			Stacks:     1,
+		}},
+		Cooldowns: []CooldownEvent{{
+			SlotNo:       10,
+			SkillID:      athSkillR,
+			CooldownMS:   0,
+			HasCount:     true,
+			Count:        3,
+			NextChargeMS: 0,
+		}},
+	}
+}
+
+func (a *AthenaBehavior) IsMoveLocked(nowMS int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.readyUntilMS > 0 && nowMS < a.readyUntilMS
+}
+
+func (a *AthenaBehavior) OnCCInterrupt(ctx *ActorContext) ActionResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.readyUntilMS == 0 {
+		return ActionResult{}
+	}
+	a.readyUntilMS = 0
+	a.epoch++
+	return ActionResult{
+		SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: athSkillE}},
+	}
 }
 
 func (a *AthenaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	var res ActionResult
+	step := a.rChargeStepMS
+	if step <= 0 {
+		step = 6000
+	}
+	changedCharge := false
 	for a.rNextChargeMS > 0 && a.rNextChargeMS <= nowMs {
 		if a.rCount < 3 {
 			a.rCount++
+			changedCharge = true
 		}
 		if a.rCount < 3 {
-			a.rNextChargeMS += 6000
+			a.rNextChargeMS += step
 		} else {
 			a.rNextChargeMS = 0
 		}
 	}
-
-	if a.lastMPMS == 0 {
-		a.lastMPMS = nowMs
-		return ActionResult{}
-	}
-	if nowMs-a.lastMPMS >= 3000 {
-		a.lastMPMS = nowMs
-		return ActionResult{MPGain: 10}
-	}
-	return ActionResult{}
-}
-
-func (a *AthenaBehavior) passiveResult(ctx *ActorContext, epoch uint64) ActionResult {
-	healFrac := 0.0
-	hotFrac := 0.0
-	if ctx.Config != nil && ctx.Config.HP > 0 {
-		eatk := float64(ctx.Config.Combat.EnergyAtk)
-		hp := float64(ctx.Config.HP)
-		healFrac = (eatk * 1.5) / hp
-		hotFrac = (eatk * 0.3) / hp
-	}
-
-	delayed := make([]DelayedAction, 0, 5)
-	for i := 1; i <= 5; i++ {
-		delayed = append(delayed, DelayedAction{
-			DelayMS: 400 * i,
-			Run: func() ActionResult {
-				a.mu.Lock()
-				defer a.mu.Unlock()
-				if a.epoch != epoch {
-					return ActionResult{}
-				}
-				return ActionResult{HealSelfMaxPct: hotFrac}
-			},
+	if changedCharge {
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+			SlotNo:       10,
+			SkillID:      athSkillR,
+			CooldownMS:   0,
+			HasCount:     true,
+			Count:        int8(a.rCount),
+			NextChargeMS: uint64(a.rNextChargeMS),
 		})
 	}
 
+	if a.lastMPMS == 0 {
+		a.lastMPMS = nowMs
+		return res
+	}
+	if nowMs-a.lastMPMS >= 3000 {
+		a.lastMPMS = nowMs
+		res.MPGain = 10
+	}
+	return res
+}
+
+func athEnergyAtk(ctx *ActorContext) float64 {
+	if ctx != nil && ctx.EnergyAttack > 0 {
+		return ctx.EnergyAttack
+	}
+	if ctx != nil && ctx.Config != nil && ctx.Config.Combat.EnergyAtk > 0 {
+		return ctx.Config.Combat.EnergyAtk
+	}
+	return 0
+}
+
+func athMaxHP(ctx *ActorContext) float64 {
+	if ctx != nil && ctx.MaxHP > 0 {
+		return float64(ctx.MaxHP)
+	}
+	if ctx != nil && ctx.Config != nil && ctx.Config.HP > 0 {
+		return float64(ctx.Config.HP)
+	}
+	return 0
+}
+
+func (a *AthenaBehavior) passiveResult(ctx *ActorContext) ActionResult {
+	power := athEnergyAtk(ctx)
+	healAmt := int32(math.Round(power * 1.5))
+
+	bestID := ctx.ActorID
+	bestX, bestY := ctx.PosX, ctx.PosY
+	bestRatio := 2.0
+	for _, actor := range ctx.Actors {
+		if !actor.Alive || actor.Camp != ctx.Camp || actor.IsStructure {
+			continue
+		}
+		if math.Hypot(float64(actor.X-ctx.PosX), float64(actor.Y-ctx.PosY)) > 300 {
+			continue
+		}
+		ratio := 1.0
+		if actor.MaxHP > 0 {
+			ratio = float64(actor.HP) / float64(actor.MaxHP)
+		}
+		if ratio < bestRatio || (ratio == bestRatio && actor.ID < bestID) {
+			bestRatio = ratio
+			bestID = actor.ID
+			bestX, bestY = actor.X, actor.Y
+		}
+	}
+
 	return ActionResult{
-		HealSelfMaxPct: healFrac,
+		Heals: []HealEvent{{
+			TargetID: bestID,
+			Amount:   healAmt,
+		}},
 		Skills: []SkillEvent{{
 			Template: athSkillPass,
-			TargetID: ctx.ActorID,
+			TargetID: bestID,
 			StartX:   ctx.PosX,
 			StartY:   ctx.PosY,
-			DestX:    ctx.PosX,
-			DestY:    ctx.PosY,
+			DestX:    bestX,
+			DestY:    bestY,
 		}},
 		Buffs: []BuffEvent{
-			{TargetID: ctx.ActorID, TemplateID: athBuffPass1, Stacks: 1, DurationMS: 1000},
-			{TargetID: ctx.ActorID, TemplateID: athBuffPassHoT, Stacks: 1, DurationMS: 2000},
+			{TargetID: bestID, CasterID: ctx.ActorID, TemplateID: athBuffPass1, Stacks: 1, DurationMS: 1000},
+			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: athBuffPassHoT, Stacks: 1, DurationMS: 2000},
 		},
-		Delayed: delayed,
 	}
 }
 
@@ -123,7 +214,33 @@ func athMergeResult(dst *ActionResult, src ActionResult) {
 	dst.Skills = append(dst.Skills, src.Skills...)
 	dst.Buffs = append(dst.Buffs, src.Buffs...)
 	dst.Delayed = append(dst.Delayed, src.Delayed...)
+	dst.Heals = append(dst.Heals, src.Heals...)
 	dst.HealSelfMaxPct += src.HealSelfMaxPct
+}
+
+func athValidateAlly(ctx *ActorContext, targetID uint32) (uint32, int16, int16, bool) {
+	allyID := targetID
+	if allyID == 0 {
+		allyID = ctx.ActorID
+	}
+	if len(ctx.Actors) == 0 {
+		return allyID, ctx.PosX, ctx.PosY, true
+	}
+	for _, actor := range ctx.Actors {
+		if actor.ID == allyID {
+			if !actor.Alive || actor.Camp != ctx.Camp {
+				return 0, 0, 0, false
+			}
+			if math.Hypot(float64(actor.X-ctx.PosX), float64(actor.Y-ctx.PosY)) > 480 {
+				return 0, 0, 0, false
+			}
+			return allyID, actor.X, actor.Y, true
+		}
+	}
+	if allyID == ctx.ActorID {
+		return allyID, ctx.PosX, ctx.PosY, true
+	}
+	return 0, 0, 0, false
 }
 
 func (a *AthenaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
@@ -143,7 +260,7 @@ func (a *AthenaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				StartY:     ctx.PosY,
 				DestX:      tx,
 				DestY:      ty,
-				Speed:      700,
+				Speed:      686,
 				DamageMult: 1.0,
 				School:     "energy",
 				Basic:      true,
@@ -151,18 +268,30 @@ func (a *AthenaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 
 	case 1:
-		allyID := targetID
-		if allyID == 0 {
-			allyID = ctx.ActorID
+		allyID, ax, ay, ok := athValidateAlly(ctx, targetID)
+		if !ok {
+			return ActionResult{}
+		}
+		a.readyUntilMS = now + 50
+		maxHP := athMaxHP(ctx)
+		shieldAmt := int32(math.Round(maxHP * 0.30))
+		stepHP := int32(math.Round(maxHP * 0.03))
+		if stepHP < 1 {
+			stepHP = 1
 		}
 		return ActionResult{
+			Moves: []MoveEvent{{
+				DestX:    ctx.PosX,
+				DestY:    ctx.PosY,
+				MoveType: 5,
+			}},
 			Skills: []SkillEvent{{
 				Template: athSkillE,
 				TargetID: allyID,
 				StartX:   ctx.PosX,
 				StartY:   ctx.PosY,
-				DestX:    destX,
-				DestY:    destY,
+				DestX:    ax,
+				DestY:    ay,
 				Ready:    1,
 			}},
 			Cooldowns: []CooldownEvent{{
@@ -172,52 +301,86 @@ func (a *AthenaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}},
 			Delayed: []DelayedAction{{
 				DelayMS: 50,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
 					a.mu.Lock()
-					defer a.mu.Unlock()
 					if a.epoch != epoch {
+						a.mu.Unlock()
 						return ActionResult{}
 					}
+					a.readyUntilMS = 0
+					a.mu.Unlock()
+
+					if live != nil && live.Controlled {
+						return ActionResult{
+							SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: athSkillE}},
+						}
+					}
+					if live != nil && live.IsTargetAlive != nil && !live.IsTargetAlive(allyID) {
+						return ActionResult{}
+					}
+					sx, sy := ctx.PosX, ctx.PosY
+					tx, ty := ax, ay
+					if live != nil {
+						sx, sy = live.PosX, live.PosY
+						for _, ac := range live.Actors {
+							if ac.ID == allyID {
+								tx, ty = ac.X, ac.Y
+								break
+							}
+						}
+					}
+					liveCtx := *ctx
+					liveCtx.PosX, liveCtx.PosY = sx, sy
+					if live != nil && len(live.Actors) > 0 {
+						liveCtx.Actors = live.Actors
+					}
 					res := ActionResult{
-						CleanseCC: allyID == ctx.ActorID,
+						CleanseTargetIDs: []uint32{allyID},
 						Skills: []SkillEvent{{
 							Template: athSkillE,
 							TargetID: allyID,
-							StartX:   ctx.PosX,
-							StartY:   ctx.PosY,
-							DestX:    destX,
-							DestY:    destY,
+							StartX:   sx,
+							StartY:   sy,
+							DestX:    tx,
+							DestY:    ty,
 						}},
 						Shields: []ShieldEvent{{
-							TargetID: allyID,
-							MaxHPPct: 0.30,
+							TargetID:   allyID,
+							CasterID:   ctx.ActorID,
+							TemplateID: athSkillE,
+							DurationMS: 2000,
+							Amount:     shieldAmt,
+							StepHP:     stepHP,
+							MaxRewards: 10,
 						}},
 						Buffs: []BuffEvent{{
 							TargetID:   allyID,
+							CasterID:   ctx.ActorID,
 							TemplateID: athSkillE,
 							Stacks:     1,
 							DurationMS: 2000,
 						}},
 					}
-					athMergeResult(&res, a.passiveResult(ctx, epoch))
+					athMergeResult(&res, a.passiveResult(&liveCtx))
 					return res
 				},
 			}},
 		}
 
 	case 2:
-		allyID := targetID
-		if allyID == 0 {
-			allyID = ctx.ActorID
+		allyID, ax, ay, ok := athValidateAlly(ctx, targetID)
+		if !ok {
+			return ActionResult{}
 		}
+		healAmt := int32(math.Round(athMaxHP(ctx) * 0.30))
 		res := ActionResult{
 			Skills: []SkillEvent{{
 				Template: athSkillSpace,
 				TargetID: allyID,
 				StartX:   ctx.PosX,
 				StartY:   ctx.PosY,
-				DestX:    destX,
-				DestY:    destY,
+				DestX:    ax,
+				DestY:    ay,
 			}},
 			Cooldowns: []CooldownEvent{{
 				SlotNo:     2,
@@ -225,102 +388,158 @@ func (a *AthenaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				CooldownMS: 25000,
 			}},
 			Buffs: []BuffEvent{
-				{TargetID: allyID, TemplateID: athBuffSpImm, Stacks: 1, DurationMS: 3000},
-				{TargetID: allyID, TemplateID: athBuffSpMark, Stacks: 1, DurationMS: 3000},
+				{TargetID: allyID, CasterID: ctx.ActorID, TemplateID: athBuffSpImm, Stacks: 1, DurationMS: 3050},
+				{TargetID: allyID, CasterID: ctx.ActorID, TemplateID: athBuffSpMark, Stacks: 1, DurationMS: 3000},
 			},
 			Delayed: []DelayedAction{{
 				DelayMS: 3000,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
 					a.mu.Lock()
-					defer a.mu.Unlock()
-					if a.epoch != epoch {
+					stale := a.epoch != epoch
+					a.mu.Unlock()
+					if stale {
 						return ActionResult{}
 					}
-					return ActionResult{HealSelfMaxPct: 0.30}
+					if live != nil && live.IsTargetAlive != nil && !live.IsTargetAlive(allyID) {
+						return ActionResult{}
+					}
+					if live != nil && live.HasBuffFrom != nil && !live.HasBuffFrom(allyID, athBuffSpMark, ctx.ActorID) {
+						return ActionResult{}
+					}
+					return ActionResult{
+						Heals: []HealEvent{{
+							TargetID: allyID,
+							Amount:   healAmt,
+						}},
+					}
 				},
 			}},
 		}
-		athMergeResult(&res, a.passiveResult(ctx, epoch))
+		athMergeResult(&res, a.passiveResult(ctx))
 		return res
 
 	case 10:
-		if a.rCount <= 0 {
+		if a.rCount <= 0 || (ctx.HasMP && ctx.MP < 50) {
 			return ActionResult{}
 		}
-		a.rCount--
-		if a.rNextChargeMS == 0 {
-			a.rNextChargeMS = now + 6000
-		}
+		acquiredID := targetID
 		px, py := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
+		if len(ctx.Actors) > 0 {
+			bestDist := 600.0001
+			bestNonTank := true
+			found := false
+			for _, actor := range ctx.Actors {
+				if !actor.Alive || actor.Camp == ctx.Camp || actor.Untargetable {
+					continue
+				}
+				d := math.Hypot(float64(actor.X-ctx.PosX), float64(actor.Y-ctx.PosY))
+				if d > 600 {
+					continue
+				}
+				nonTank := actor.IsStructure
+				if !found || (bestNonTank && !nonTank) || (nonTank == bestNonTank && (d < bestDist || (d == bestDist && actor.ID < acquiredID))) {
+					found = true
+					bestDist = d
+					bestNonTank = nonTank
+					acquiredID = actor.ID
+					px, py = actor.X, actor.Y
+				}
+			}
+			if !found {
+				return ActionResult{}
+			}
+		}
+
+		a.rCount--
+		chargeStep := int64(math.Round(6000.0 * (1.0 - ctx.CDRPct)))
+		if chargeStep < 200 {
+			chargeStep = 200
+		}
+		a.rChargeStepMS = chargeStep
+		if a.rNextChargeMS == 0 {
+			a.rNextChargeMS = now + chargeStep
+		}
+
 		res := ActionResult{
 			Skills: []SkillEvent{{
 				Template: athSkillR,
-				TargetID: targetID,
+				TargetID: acquiredID,
 				StartX:   ctx.PosX,
 				StartY:   ctx.PosY,
 				DestX:    px,
 				DestY:    py,
 			}},
 			Cooldowns: []CooldownEvent{{
-				SlotNo:     10,
-				SkillID:    athSkillR,
-				CooldownMS: 2000,
+				SlotNo:       10,
+				SkillID:      athSkillR,
+				CooldownMS:   2000,
+				HasCount:     true,
+				Count:        int8(a.rCount),
+				NextChargeMS: uint64(a.rNextChargeMS),
 			}},
 			Delayed: []DelayedAction{{
 				DelayMS: 1000,
-				Run: func() ActionResult {
+				RunEx: func(live *DelayedContext) ActionResult {
 					a.mu.Lock()
-					defer a.mu.Unlock()
-					if a.epoch != epoch {
+					stale := a.epoch != epoch
+					a.mu.Unlock()
+					if stale {
 						return ActionResult{}
+					}
+					if acquiredID != 0 {
+						if live != nil && live.IsTargetAlive != nil && !live.IsTargetAlive(acquiredID) {
+							return ActionResult{}
+						}
+						if live != nil && live.HasBuffFrom != nil && !live.HasBuffFrom(acquiredID, athBuffRMrk, ctx.ActorID) {
+							return ActionResult{}
+						}
+					}
+					tx, ty := px, py
+					if live != nil && acquiredID != 0 {
+						for _, actor := range live.Actors {
+							if actor.ID == acquiredID {
+								tx, ty = actor.X, actor.Y
+								break
+							}
+						}
 					}
 					return ActionResult{
 						Objects: []ObjectEvent{{
 							Template:        athObjRZone,
-							PosX:            px,
-							PosY:            py,
+							PosX:            tx,
+							PosY:            ty,
 							Camp:            ctx.Camp,
 							OwnerID:         ctx.ActorID,
 							DestroyOnExpire: true,
 							LifeMS:          500,
 						}},
-						AreaHits: []AreaHitEvent{
-							{
-								Shape:      "circle",
-								Template:   athSkillR,
-								StartX:     px,
-								StartY:     py,
-								DestX:      px,
-								DestY:      py,
-								Radius:     96,
-								School:     "energy",
-								DamageMult: 1.76,
-							},
-							{
-								Shape:            "circle",
-								Template:         athSkillR,
-								StartX:           px,
-								StartY:           py,
-								DestX:            px,
-								DestY:            py,
-								Radius:           96,
-								School:           "true",
-								TargetMissingPct: 0.15,
-							},
-						},
+						AreaHits: []AreaHitEvent{{
+							Shape:               "circle",
+							Template:            athSkillR,
+							StartX:              tx,
+							StartY:              ty,
+							DestX:               tx,
+							DestY:               ty,
+							Radius:              96,
+							ExactCenter:         true,
+							School:              "energy",
+							DamageMult:          1.76,
+							ExtraTrueMissingPct: 0.15,
+						}},
 					}
 				},
 			}},
 		}
-		if targetID != 0 {
+		if acquiredID != 0 {
 			res.Buffs = append(res.Buffs, BuffEvent{
-				TargetID:   targetID,
+				TargetID:   acquiredID,
+				CasterID:   ctx.ActorID,
 				TemplateID: athBuffRMrk,
 				Stacks:     1,
-				DurationMS: 1000,
+				DurationMS: 1050,
 			})
 		}
-		athMergeResult(&res, a.passiveResult(ctx, epoch))
+		athMergeResult(&res, a.passiveResult(ctx))
 		return res
 	}
 

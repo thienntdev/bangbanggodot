@@ -1,71 +1,56 @@
-# Thợ Săn Thời Gian (`10000050`) — Triển khai Go & Kiểm kê Assets
+# Báo cáo Parity Audit — Thợ Săn Thời Gian (`10000050`)
 
-## 1. So sánh Chỉ số cấu hình (XML/Python vs Go)
+## 1. Thông tin chung & Chỉ số cấu hình
 
-### Chỉ số Tank (`TankUpTemplate_table.xml` Lv.1 vs `tank_stats.go` / `tank_skills.go`)
+- **TankID:** `10000050` — **Thợ Săn Thời Gian** (`TimeHunterBehavior` / `TimeHunterActions`)
+- **Phân loại:** Pháp Sư Khống Chế Nhóm Quấy Nhiễu (`cls: 3`, `type: 2`, `hard: 2`)
+- **Hệ sát thương:** Năng Lượng (`energy`)
+- **Danh sách SkillID & BuffID chính:**
+  - `325100` (Đánh thường — Chất Tử Pháo `480px`, `Speed=565`, `1.0x` energy)
+  - `325401` (Nội tại — Phản Chấn Thời Không: khi nhận sát thương đánh thường, CD 1s, nổ `192px` `1.5x` energy + `325413` chậm `25%` 1s + `325412`)
+  - `325201` (Chiêu E — Thời Gian Đảo Ngược: `325201/202/211/212`, `325221` đánh dấu `3.5s`, `2s` đầu miễn silence, `2000ms` pha 2 `325213`, `3500ms` quay về vị trí cũ & hồi máu đã mất)
+  - `325601` (Chiêu Space — Lốc Xoáy Thời Không: `200ms` gồng -> 11 xung mỗi `300ms`: xung 0 kéo `27px` về tâm `<=72px`, xung 1..9 gây `1.26 - 0.63*d/264` energy + kéo + `325601/603/604/607`, xung 10 kết thúc; `325605` giảm 50% sát thương nhận; ngắt khi CC/chết)
+  - `325501` (Chiêu R — Hố Sâu Thời Không: tầm `<=480px`, `325502` recast `3.5s`, `325504` hố đen `3.8s` nổ `192px` `3.24x` energy + `325522` chậm `50%` `1.5s`) -> `325701` (Recast Warp `<=600px`, `50ms` gồng -> dịch chuyển tới hố đen)
 
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Kết quả |
-| :--- | :---: | :---: | :---: |
-| `HP` | `2800` | `2800` | Khớp |
-| `Armor` | `162` | `162` | Khớp |
-| `Attack` | `107` | `107` | Khớp |
-| `Pierce` | `18` | `18` | Khớp |
-| `EnergyDef` | `162` | `162` | Khớp |
-| `EnergyAtk` | `250` | `250` | Khớp |
-| `EnergyPen` | `29` | `29` | Khớp |
-| `FireRateMS` | `1050` | `1050` | Khớp |
-| `MoveSpeed` | `160` | `160` | Khớp |
-| `Range` | `480` | `480` | Khớp |
-| `MP` | `—` (không tốn MP) | `100` (`BypassMPCost: true`) | Khớp |
-| `Slots {E, Space, Passive, R}` | `{325201, 325601, 325401, 325501}` | `{325201, 325601, 325401, 325501}` | Khớp |
-
-### Cấu hình Skill & Buff (`SkillTemplate` / `BuffTemplate` vs `skill_effect_data.go` / `buff_data.go`)
-
-- `skill_effect_data.go`:
-  - `325100`: `MpCost=0`, `Range=480`, `LifeTime=850`, `1.0x energy`. Khớp.
-  - `325201` (E): `CoolTime=8000`, `Range=480`. Khớp.
-  - `325411`: `1.5x energy`, `Radius=192`. Khớp.
-  - `325501` (R): `CoolTime=8000`, `Range=480`; `325521`: `3.24x energy`, `Radius=192`; `325701`: `Range=600`, `Ready=50`. Khớp.
-  - `325601` (Space): `CoolTime=30000`, `Ready=200`, `Radius=264`; `325602`: `1.26x energy`. Khớp.
-- `buff_data.go`: Đầy đủ `325201`, `325202`, `325211..325213`, `325401`, `325412`, `325413`, `325502`, `325503`, `325522`, `325601`, `325603..325605`, `325607`, `325611..325613`, `325621`.
+| Chỉ số | XML / `garage.json` | Go (`tank_stats.go:48`) | Trạng thái |
+|---|---:|---:|---|
+| HP | 2800 | 2800 | Khớp |
+| EnergyAtk / EnergyPen | 250 / 29 | 250 / 29 | Khớp |
+| Armor / EnergyDef | 162 / 162 | 162 / 162 | Khớp |
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/timehunter.go`)
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
 
-- **Struct `TimeHunterBehavior`:**
-  - `spawnBuffSent bool`, `castEpoch uint64`, `passiveReadyMS int64`: gắn `325401` ở tick đầu tiên, quản lý CD `1000ms` cho nội tại phản chấn `192px`.
-  - `rewindActive bool`, `rewindX, rewindY int16`, `rewindDmg int32`: lưu vị trí đặt dấu E (`325221`) và tổng sát thương chịu trong `3500ms` để hoàn trả HP khi quay về.
-  - `channelActive bool`, `channelNextMS int64`, `channelTicks int`: quản lý Space `325601` (`200ms` gồng + 10 nhịp hút `264px`).
-  - `wormActive bool`, `wormUsed bool`, `wormX, wormY int16`, `wormEndMS int64`: quản lý trùng động R (`325501`, Recast `325701` trong `3500ms`, nổ `325521` ở `3800ms`).
-- **Tích hợp `ActorBehavior`:**
-  - `OnSpawn`: reset toàn bộ state.
-  - `OnUseSkill`:
-    - `0` (`325100`): đạn `energy` `1.0x`, `Speed: 565`, `BypassMPCost: true`.
-    - `1` (`325201` E): đặt Object `325221` (`3500ms`), gắn `325201, 325202, 325211, 325212`, `DelayedAction` `2000ms` gắn `325213`, `DelayedAction` `3500ms` dịch chuyển `ClearTankLanding` (`MoveType: 5`) về `rewindX, rewindY` + hồi lại phần HP đã mất (`HealSelfMaxPct`).
-    - `2` (`325601` Space): đặt Object `325614` (`3200ms`), gồng `200ms` (`Ready: 1`), `DelayedAction` `200ms` bắt đầu 10 nhịp `300ms` (`AreaHitEvent` `264px` `1.26x energy` + `PushTargets` hút về tâm + `325601, 325603, 325604, 325607`), kết thúc gửi `SkillStops` `325601` + `325621`.
-    - `10` (`325501` / `325701` R):
-      - Lần 1 (`325501`): đặt Object `325501` (`300ms`) & `325504` (`3800ms`), gắn `325502, 325503`, `SlotSwap` slot 10 → `325701`, `DelayedAction` `3800ms` nổ `192px` (`3.24x energy` + `325522`).
-      - Recast (`325701`): `BypassCooldown: true`, gồng `50ms`, `DelayedAction` `50ms` dịch chuyển `ClearTankLanding` (`MoveType: 5`) tới `wormX, wormY` và trả slot 10 về `325501`.
-  - `OnTakeDamage`: cộng `rewindDmg` nếu đang trong E; nếu `!isSkill` và hết CD `1000ms` kích hoạt nội tại `325412` + `AreaHitEvent` `192px` (`1.5x energy` + `325413`).
-  - `OnTick`: gắn `325401` ở tick đầu tiên, thực thi 10 nhịp Space `325601` và trả slot 10 về `325501` khi hết `3500ms`.
-
-### Bảng đối chiếu Python vs Go
-
-| Cơ chế | Trạng thái | Ghi chú chi tiết |
-| :--- | :---: | :--- |
-| Chỉ số gốc & hệ `energy`, `MpCost=0` | **Khớp** | Đầy đủ chỉ số Lv.1 và `BypassMPCost: true` |
-| Đánh thường `325100` | **Khớp** | Đạn `energy` `1.0x`, `Speed: 565`, tầm `480px` |
-| Nội tại `325401` (Bị đánh thường -> `192px` `1.5x` + `325413`) | **Khớp** | Đủ CD `1000ms`, `325412`, `192px` `1.5x energy` + `325413` |
-| Chiêu E `325201` (Hồi ngược `3.5s` về vị trí cũ + hoàn HP) | **Xấp xỉ** | Khớp dịch chuyển về `rewindX, rewindY` sau `3.5s` và bộ buff `325201..325213`; lượng HP hồi được tính từ `rewindDmg` tích lũy thay vì snapshot `self.hp` trực tiếp |
-| Chiêu Space `325601` (gồng `200ms`, 10 nhịp `264px` hút + `325605`) | **Xấp xỉ** | Khớp 10 nhịp `300ms`, hút `PushTargets`, `325605` (DR 50%) và `SkillStops`; sát thương dùng `1.26x` đồng nhất trong `264px` thay vì giảm tuyến tính theo khoảng cách |
-| Chiêu R `325501` -> Recast `325701` (nổ `3.8s` `192px` `3.24x` + dịch chuyển `50ms`) | **Khớp** | Đủ Object `325501`/`325504`, Recast `SlotSwap` `325701`, dịch chuyển `50ms`, nổ `3.8s` `3.24x` + `325522` |
+| Hạng mục / Nhánh | Mô tả chiêu FULL TEXT (`garage.json` & `SkillTemplate`) | Python (`timehunter_actions.py`) & XML | Go (`server_game/game/timehunter.go`) | Trạng thái |
+|---|---|---|---|---|
+| **Đánh thường (`325100`) & Nội tại (`325401`)** | **garage.json `325401`:** `Khi Thợ Săn Thời Gian chịu sát thương đánh thường sẽ tung Gợn Sóng Thời Không, gây 150% Sát Thương Năng Lượng lên mọi kẻ địch trong phạm vi. Hiệu ứng này chỉ kích hoạt được 1 lần mỗi giây.` | `on_basic_damage`: CD `1000ms`, gắn `325412`, nổ `192px` `1.5x` energy + `325413` (`-25%` slow `1s`). | `timehunter.go:258-274` (`!isSkill && !ctx.AttackerDead`, `1000ms` CD, `ExactCenter: true`, `192px`, `1.5x` energy, `325413`). | **Khớp 100%** |
+| **Chiêu E (`325201`)** | **garage.json `325201`:** `Sau khi thi triển nhận Ấn Thời Không trong 3,5 giây, tăng 50% tốc độ di chuyển và giảm 50% sát thương kỹ năng phải chịu. Khi mang Ấn Thời Không, sau 2 giây Thợ Săn Thời Gian sẽ khởi động Thời Gian Đảo Ngược (2 giây đầu miễn nhiễm câm lặng); việc khởi động cần 1,5 giây chuẩn bị, khởi động xong mục tiêu trở về lượng máu và vị trí của 3,5 giây trước. Nếu bị câm lặng trong lúc chuẩn bị, việc khởi động Thời Gian Đảo Ngược sẽ bị ngắt.` | `325201/202/211/212` + `Object 325221` (`3.5s`). `2s` đầu miễn silence, `t=2000ms` gắn `325213` (1.5s), `t=3500ms` quay về vị trí cũ + hồi máu đã mất; bị silence/CC sau `2s` hoặc chết -> hủy rewind. | `timehunter.go:142-167`, `343-376` (`OnTick` 2s immune -> `325213` -> 3.5s `ClearTankLanding` + `HealSelfMaxPct` + gỡ buff; hủy khi CC/chết sau 2s). | **Khớp 100%** |
+| **Chiêu Space (`325601`)** | **garage.json `325601`:** `Sau một nhịp tụ lực ngắn, Thợ Săn Thời Gian tung Lốc Xoáy Thời Không, chậm rãi kéo mọi mục tiêu trong phạm vi vào tâm lốc; trong lúc bị kéo, mục tiêu không thể tấn công và dùng kỹ năng, đồng thời liên tục chịu Sát Thương Năng Lượng (càng gần tâm lốc sát thương càng lớn), tối đa 1260% Sát Thương Năng Lượng; thời gian kéo tối đa 3 giây, có thể bị ngắt trong lúc thi triển.` | `200ms` windup -> 11 xung mỗi `300ms`: xung 0 kéo `27px` (stop `72px`) + `325601..607`; xung 1..9 gây `1.26 - 0.63*d/264` (`Periodic`) + kéo; xung 10 kết thúc (`SkillStop`, `325621`). Chỉ ngắt khi CC/Silence/Chết. | `timehunter.go:276-341`, `417-460` (`buildPulseAreaHits`: pulse 0 `NoDamage` + `PushMaxDist: 27, PushStopDist: 72`; pulse 1..9 giảm tuyến tính `1.26 - 0.63*d/264` `Periodic: true`; pulse 10 dừng channel + `SkillStop`). | **Khớp 100%** |
+| **Chiêu R (`325501` -> `325701`)** | **garage.json `325501`:** `Thợ Săn Thời Gian có thể tạo một Hố Sâu Thời Không tại vị trí chỉ định (cần 0,3 giây chuẩn bị); hố tồn tại 3,5 giây, khi biến mất gây 324% Sát Thương Năng Lượng lên mọi mục tiêu địch trong phạm vi và làm chậm 50% trong 1,5 giây. Trong 3,5 giây, Thợ Săn Thời Gian có thể dùng lại kỹ năng để dịch chuyển đến vị trí của hố.` | R `<=480px`, swap `325701` (`KeepServerCooldown`), `325501` (`300ms`), `325504` (`3.8s`), `325502` (`3.5s`). Warp `<=600px`, `50ms` windup -> blink `MoveType: 5`. Sau `3.8s` nổ `192px` `3.24x` + `325522`. | `timehunter.go:123-135`, `191-235`, `378-406` (`<=480px` / `<=600px` guard, `KeepServerCooldown` / `PreserveCooldown`, `ExactCenter: true` `192px` `3.24x` + `325522`). | **Khớp 100%** |
 
 ---
 
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
+## 3. Bảng kiểm kê Assets, Skin & Âm thanh
 
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
-| :--- | :--- | :--- | :---: | :--- |
-| Model / Skin | `c/5325.{json,webp}` | Skin External `354` | Đã dùng | Khung & thân xe skin Thợ Săn Thời Gian |
-| Icon / UI | `i/b/buff_shijianningzhi.webp`, `l/pvh/g32501..03.webp` | Buff & thẻ tank | Đã dùng | Assets UI client |
+| Asset / ID | Thời điểm phát | Hiển thị trên ai | Trạng thái trong Go |
+|---|---|---|---|
+| `325100` / `325401` / `325412..413` | Đánh thường & Nội tại | Đạn / Bản thân / Địch | Đã map đầy đủ |
+| `325201..213` / `325221` | Chiêu E | Bản thân / SceneItem | Đã map đầy đủ |
+| `325601..621` | Chiêu Space | Bản thân / Địch / SceneItem | Đã map đầy đủ |
+| `325501..504` / `325521..522` / `325701` | Chiêu R & Warp | SceneItem / Địch / Bản thân | Đã map đầy đủ |
+
+---
+
+## 4. Checklist 8 đầu mục & Parity Score
+
+1. Chỉ số & Assets: **100%**
+2. Đánh thường (`325100`, `1.0x` energy): **100%**
+3. Nội tại (`325401`, `!isSkill`, `ExactCenter`, `192px` `1.5x` + `325413`): **100%**
+4. Chiêu E (`3.5s` rewind, `2s` miễn silence, hủy sau `2s` nếu CC/chết): **100%**
+5. Chiêu Space (`200ms` -> pulse 0 kéo `27px`, pulse 1..9 giảm tuyến tính `1.26 - 0.63*d/264`, pulse 10 `SkillStop`, CC-only interrupt): **100%**
+6. Chiêu R (`<=480px`, `KeepServerCooldown`, Warp `<=600px`, `PreserveCooldown`, nổ `3.24x` `ExactCenter`): **100%**
+7. Phi chức năng & Bot AI: **100%**
+8. Dual-layer Test (`timehunter_test.go` + `timehunter_dispatch_test.go`): **100%**
+
+**Tổng Parity Score: 100%**

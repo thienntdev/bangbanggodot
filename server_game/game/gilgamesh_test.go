@@ -26,18 +26,18 @@ func TestGilgameshRegistrationAndSkills(t *testing.T) {
 	if len(eRes.Objects) != 1 || len(eRes.Delayed) != 10 {
 		t.Fatalf("unexpected E result: %+v", eRes)
 	}
-	eTick := eRes.Delayed[0].Run()
-	if len(eTick.AreaHits) != 1 || eTick.AreaHits[0].Radius != 144 || eTick.AreaHits[0].DamageMult != 0.6 {
+	eTick := eRes.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
+	if len(eTick.AreaHits) != 1 || eTick.AreaHits[0].Radius != 144 || eTick.AreaHits[0].DamageMult != 0.6 || eTick.AreaHits[0].StructureDmgMult != 0.5 {
 		t.Fatalf("unexpected E tick: %+v", eTick)
 	}
 
-	// 2. Space (362301): 4 buffs + 40 weapons (362501, 0.72x, ThroughWalls)
+	// 2. Space (362301): 4 buffs + 40 weapons (362501, 0.72x, Speed 1200, ThroughWalls)
 	spRes := gl.OnUseSkill(ctx, 2, 0, 900, 500)
 	if len(spRes.Buffs) != 4 || len(spRes.Delayed) != 40 {
 		t.Fatalf("unexpected Space result: %+v", spRes)
 	}
-	w0 := spRes.Delayed[0].Run()
-	if len(w0.Fires) != 1 || w0.Fires[0].Template != glBulletWeap || !w0.Fires[0].ThroughWalls || w0.Fires[0].DamageMult != 0.72 {
+	w0 := spRes.Delayed[0].RunEx(&DelayedContext{PosX: 550, PosY: 500})
+	if len(w0.Fires) != 1 || w0.Fires[0].Template != glBulletWeap || !w0.Fires[0].ThroughWalls || w0.Fires[0].DamageMult != 0.72 || w0.Fires[0].Speed != 1200 {
 		t.Fatalf("unexpected Space weapon: %+v", w0)
 	}
 

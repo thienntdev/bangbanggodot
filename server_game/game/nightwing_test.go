@@ -1,94 +1,189 @@
 package game
 
 import (
-	"math"
 	"testing"
 	"time"
 )
 
-func newNightWingTestContext() (*NightWingBehavior, *ActorContext) {
-	b := NewTankBehavior(nwTankID)
-	nw, ok := b.(*NightWingBehavior)
-	if !ok {
-		panic("expected *NightWingBehavior")
+func TestNightWingRegistrationAndSkills(t *testing.T) {
+	beh := NewTankBehavior(10000114)
+	if beh == nil {
+		t.Fatalf("expected tank 10000114 to be registered")
 	}
-	cfg := GetTankConfig(nwTankID)
+	nw, ok := beh.(*NightWingBehavior)
+	if !ok {
+		t.Fatalf("expected *NightWingBehavior, got %T", beh)
+	}
+
 	ctx := &ActorContext{
-		ActorID: 1014,
-		TankID:  nwTankID,
-		Camp:    1,
-		PosX:    500,
-		PosY:    500,
-		TargetX: 700,
-		TargetY: 500,
-		Config:  cfg,
-		Bounds:  ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000},
+		ActorID:    1001,
+		TankID:     10000114,
+		Camp:       1,
+		PosX:       300,
+		PosY:       300,
+		HP:         2000,
+		MaxHP:      2258,
+		MP:         100,
+		HasMP:      true,
+		PhysAttack: 200,
+		Actors: []ActorPosSnapshot{
+			{ID: 1001, TankID: 10000114, Camp: 1, X: 300, Y: 300, Alive: true},
+			{ID: 2001, TankID: 10000019, Camp: 2, X: 450, Y: 300, Alive: true},
+		},
 	}
 	nw.OnSpawn(ctx)
-	return nw, ctx
-}
 
-func TestNightWingRegistrationAndMarks(t *testing.T) {
-	nw, ctx := newNightWingTestContext()
-
-	// 5 basic hits trigger wound 390115
-	var hitRes ActionResult
-	for i := 0; i < 5; i++ {
-		hitRes = nw.OnBulletHit(ctx, nwBasicAttack, 2001)
+	spawnRes := nw.OnSpawnResult(ctx)
+	if spawnRes.MPGain != 100 || len(spawnRes.Buffs) != 4 {
+		t.Fatalf("unexpected OnSpawnResult: %+v", spawnRes)
 	}
-	foundWound := false
-	for _, b := range hitRes.Buffs {
-		if b.TemplateID == nwBuffWound1 && !b.Remove {
-			foundWound = true
+
+	// Basic attack 390100
+	res0 := nw.OnUseSkill(ctx, 0, 0, 450, 300)
+	if len(res0.Fires) != 1 || res0.Fires[0].Template != nwBasicAttack || res0.Fires[0].Speed != 583 || res0.Fires[0].ProximityScaleRef != 408 {
+		t.Fatalf("unexpected basic fire: %+v", res0.Fires)
+	}
+	if len(res0.Cooldowns) != 1 || res0.Cooldowns[0].SlotNo != 0 {
+		t.Fatalf("expected Slot 0 cooldown, got %+v", res0.Cooldowns)
+	}
+
+	// SlotOnCD guard
+	ctxCD := *ctx
+	ctxCD.SlotOnCD = true
+	if nw.OnUseSkill(&ctxCD, 0, 0, 450, 300).HasEffects() {
+		t.Fatalf("expected empty result when SlotOnCD is true")
+	}
+
+	// 5 basic hits trigger wound 390115 + 390117
+	for i := 1; i <= 5; i++ {
+		hit := nw.OnBulletHit(ctx, nwBasicAttack, 2001)
+		if i < 5 {
+			if len(hit.Buffs) == 0 || hit.Buffs[len(hit.Buffs)-1].TemplateID != nwBuffMark0+uint32(i) {
+				t.Fatalf("hit %d: expected mark %d, got %+v", i, nwBuffMark0+uint32(i), hit.Buffs)
+			}
+		} else {
+			foundWound := false
+			for _, b := range hit.Buffs {
+				if b.TemplateID == nwBuffWound1 {
+					foundWound = true
+				}
+			}
+			if !foundWound {
+				t.Fatalf("hit 5: expected wound 390115, got %+v", hit.Buffs)
+			}
 		}
 	}
-	if !foundWound {
-		t.Fatalf("expected 5th hit to trigger wound %d, got %+v", nwBuffWound1, hitRes.Buffs)
+
+	// E skill 390201 -> enhanced basic 390221 (1166 speed)
+	resE := nw.OnUseSkill(ctx, 1, 0, 300, 300)
+	if len(resE.SlotSwaps) != 1 || resE.SlotSwaps[0].SkillID != nwBasicEnh {
+		t.Fatalf("unexpected E result: %+v", resE)
+	}
+	resEnh := nw.OnUseSkill(ctx, 0, 0, 450, 300)
+	if len(resEnh.Fires) != 1 || resEnh.Fires[0].Template != nwBasicEnh || resEnh.Fires[0].Speed != 1166 || resEnh.Fires[0].DamageMult != 0.75 {
+		t.Fatalf("unexpected enhanced basic fire: %+v", resEnh.Fires)
+	}
+	ctxLowMP := *ctx
+	ctxLowMP.MP = 50
+	hitEnh := nw.OnBulletHit(&ctxLowMP, nwBasicEnh, 2001)
+	if hitEnh.MPGain != 30 {
+		t.Fatalf("expected +30 MP (+5 mark +25 enh), got %d", hitEnh.MPGain)
+	}
+
+	// Space 390301: windup move lock + CC interrupt + ghost dart heal 0.25*Attack
+	resSp := nw.OnUseSkill(ctx, 2, 2001, 450, 300)
+	if len(resSp.Delayed) != 1 || resSp.Delayed[0].RunEx == nil {
+		t.Fatalf("unexpected Space result: %+v", resSp)
+	}
+	if !nw.IsMoveLocked(time.Now().UnixMilli() + 20) {
+		t.Fatalf("expected IsMoveLocked during Space 100ms windup")
+	}
+	ccCtx := *ctx
+	ccCtx.Controlled = true
+	ccRes := nw.OnTakeDamage(&ccCtx, 2001, 50, false)
+	if len(ccRes.SkillStops) != 1 || ccRes.SkillStops[0].SkillID != nwSkillSpace {
+		t.Fatalf("expected SkillStop on Space windup CC, got %+v", ccRes.SkillStops)
+	}
+	ghostHit := nw.OnBulletHit(ctx, nwBulletGhost, 2001)
+	if ghostHit.HealSelfFlat != 50 {
+		t.Fatalf("expected 0.25*200 = 50 flat heal on 390311 hit, got %d", ghostHit.HealSelfFlat)
+	}
+
+	// R 390401: windup -> 3 piercing darts 907px/s with OnEnd return dart 390411 1303px/s
+	resR := nw.OnUseSkill(ctx, 10, 0, 500, 300)
+	if len(resR.Delayed) != 1 || resR.Delayed[0].RunEx == nil {
+		t.Fatalf("unexpected R result: %+v", resR)
+	}
+	rFires := resR.Delayed[0].RunEx(&DelayedContext{PosX: 300, PosY: 300})
+	if len(rFires.Fires) != 3 || rFires.Fires[0].Speed != 907 || !rFires.Fires[0].Piercing || rFires.Fires[0].OnEnd == nil {
+		t.Fatalf("unexpected R delayed fires: %+v", rFires.Fires)
+	}
+	retRes := rFires.Fires[0].OnEnd(708, 300)
+	if len(retRes.Fires) != 1 || retRes.Fires[0].Template != nwBulletReturn || !retRes.Fires[0].ReturnToCaster || !retRes.Fires[0].HomingInterceptable || !retRes.Fires[0].BlockEndsBullet || retRes.Fires[0].Speed != 1303 {
+		t.Fatalf("unexpected R return dart: %+v", retRes.Fires)
+	}
+	if len(resR.Cooldowns) != 1 || !resR.Cooldowns[0].HasCount || resR.Cooldowns[0].Count != 1 {
+		t.Fatalf("expected R HasCount=true Count=1, got %+v", resR.Cooldowns)
+	}
+	// R recharge in OnTick emits CooldownEvent
+	tickR := nw.OnTick(ctx, time.Now().UnixMilli()+9000)
+	if len(tickR.Cooldowns) != 1 || !tickR.Cooldowns[0].HasCount || tickR.Cooldowns[0].Count != 2 {
+		t.Fatalf("expected R recharge CooldownEvent Count=2 in OnTick, got %+v", tickR.Cooldowns)
+	}
+	// live.Controlled during R windup emits SkillStopEvent
+	resR2 := nw.OnUseSkill(ctx, 10, 0, 500, 300)
+	if stopRes := resR2.Delayed[0].RunEx(&DelayedContext{Controlled: true}); len(stopRes.SkillStops) != 1 || stopRes.SkillStops[0].SkillID != nwSkillR {
+		t.Fatalf("expected SkillStop on R live.Controlled, got %+v", stopRes.SkillStops)
+	}
+	rHit := nw.OnBulletHit(ctx, nwBulletReturn, 2001)
+	if len(rHit.CooldownPcts) != 1 || rHit.CooldownPcts[0].Factor != 0.9 {
+		t.Fatalf("expected E CD *0.9 on R return hit, got %+v", rHit.CooldownPcts)
 	}
 }
 
-func TestNightWingSkillEAndEnhancedBasic(t *testing.T) {
-	nw, ctx := newNightWingTestContext()
-
-	e := nw.OnUseSkill(ctx, 1, 0, 500, 500)
-	if e.MPGain != -15 || len(e.SlotSwaps) != 1 || e.SlotSwaps[0].SkillID != nwBasicEnh {
-		t.Fatalf("unexpected E cast: %+v", e)
-	}
-
-	enh := nw.OnUseSkill(ctx, 0, 0, 800, 500)
-	if len(enh.Fires) != 1 || enh.Fires[0].Template != nwBasicEnh || math.Abs(enh.Fires[0].DamageMult-0.75) > 1e-6 {
-		t.Fatalf("unexpected enhanced basic: %+v", enh.Fires)
-	}
-	hit := nw.OnBulletHit(ctx, nwBasicEnh, 2001)
-	if hit.MPGain != 15 { // 85 MP + 30 capped at 100 -> +15
-		t.Fatalf("expected +15 MP capped at 100, got %d", hit.MPGain)
-	}
-}
-
-func TestNightWingSpaceAndR(t *testing.T) {
-	nw, ctx := newNightWingTestContext()
-
-	sp := nw.OnUseSkill(ctx, 2, 2001, 700, 500)
-	if sp.MPGain != -60 || len(sp.Delayed) != 1 || sp.Delayed[0].DelayMS != 100 {
-		t.Fatalf("unexpected Space cast: %+v", sp)
-	}
-	sp.Delayed[0].Run()
+func TestNightWingWoundMovementTrueDamageAndDodge(t *testing.T) {
+	bs := NewBattleState(180000)
+	bs.AddMember(1001, 2258, 1, 10000114, 300, 300)
+	bs.AddMember(2001, 3000, 2, 10000019, 400, 300)
 	now := time.Now().UnixMilli()
-	ghost := nw.OnTick(ctx, now+300)
-	if len(ghost.Fires) != 1 || ghost.Fires[0].Template != nwBulletGhost {
-		t.Fatalf("expected Space ghost dart, got %+v", ghost.Fires)
-	}
 
-	r := nw.OnUseSkill(ctx, 10, 0, 800, 500)
-	if r.MPGain != -25 || len(r.Delayed) != 1 || r.Delayed[0].DelayMS != 100 {
-		t.Fatalf("unexpected R cast: %+v", r)
+	// Apply 390115 wound from Night Wing (1001) onto enemy (2001)
+	bs.ApplyBuff(BuffEvent{TargetID: 2001, TemplateID: nwBuffWound1, Stacks: 1, DurationMS: 3000}, 1001, now)
+	positions := map[uint32]*MemberPos{
+		1001: {X: 300, Y: 300},
+		2001: {X: 400, Y: 300},
 	}
-	darts := r.Delayed[0].Run()
-	if len(darts.Fires) != 3 || math.Abs(darts.Fires[0].DamageMult-0.15) > 1e-6 {
-		t.Fatalf("expected 3 R darts at 0.15x, got %+v", darts.Fires)
+	// First tick initializes LastX/LastY
+	bs.Tick(positions)
+	hpBefore := bs.States[2001].HP
+	// Enemy moves 105px in active movement step -> triggers 0.5*Attack true damage
+	positions[2001].X = 505
+	tr := bs.Tick(positions)
+	if bs.States[2001].HP >= hpBefore {
+		t.Fatalf("expected 390115 wound movement true damage on enemy 2001, before=%d after=%d", hpBefore, bs.States[2001].HP)
 	}
-	hitR := nw.OnBulletHit(ctx, nwSkillR, 2001)
-	if len(hitR.CooldownPcts) != 1 || math.Abs(hitR.CooldownPcts[0].Factor-0.9) > 1e-6 {
-		t.Fatalf("expected R hit to reduce E CD by 10%%, got %+v", hitR.CooldownPcts)
+	if len(tr.TakeDamages) == 0 || tr.TakeDamages[0].School != "true" {
+		t.Fatalf("expected true damage TakeDamageEvent from wound, got %+v", tr.TakeDamages)
+	}
+	// 25% dodge passive (390103 -> 390131) in BattleState
+	bs.ApplyBuff(BuffEvent{TargetID: 1001, TemplateID: 390103, Stacks: 1, DurationMS: 0}, 1001, now)
+	dodged := false
+	for i := 0; i < 60; i++ {
+		hitNow := now + int64(i)*600
+		tRes, _ := bs.ApplyAreaHit(2001, 2, AreaHitEvent{
+			Shape: "circle", StartX: 300, StartY: 300, DestX: 300, DestY: 300, Radius: 100, School: "physical", DamageMult: 1.0,
+		}, positions, hitNow)
+		for _, bf := range tRes.Buffs {
+			if bf.TargetID == 1001 && bf.TemplateID == nwBuffDodgeFX {
+				dodged = true
+				break
+			}
+		}
+		if dodged {
+			break
+		}
+	}
+	if !dodged {
+		t.Fatalf("expected Night Wing 390103 25%% dodge to trigger 390131 within 60 hits")
 	}
 }

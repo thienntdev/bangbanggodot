@@ -49,9 +49,8 @@ const (
 	saiBuffRSlow      = 377403
 
 	// Space charge tuning:
-	// Python gốc dùng 1.58 * (1 + fraction) để max tụ lực đạt 3.16 (316%).
-	// Đặt 1.58 * 2 = 3.16 làm mốc base khi nhả luôn (0ms), và vận max 3000ms nhân thêm saiSpaceXDame (x2 -> 6.32).
-	saiSpaceBaseMult    = 1.58 * 2.0
+	// Python (1.58 * (1 + fraction)) & XML/garage.json (#PH_316%_IC# max): 1.58x at 0ms -> 3.16x at 3000ms.
+	saiSpaceBaseMult    = 1.58
 	saiSpaceXDame       = 2.0
 	saiSpaceLockoutMS   = 0
 	saiSpaceMaxChargeMS = 3000
@@ -82,6 +81,7 @@ type SaitamaBehavior struct {
 
 	mu sync.Mutex
 
+	dead          bool
 	stacks        int
 	stackExpireMS int64
 	receivedHP    float64
@@ -108,6 +108,7 @@ func (s *SaitamaBehavior) OnSpawn(ctx *ActorContext) {
 	defer s.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	s.dead = false
 	s.stacks = 0
 	s.stackExpireMS = 0
 	s.receivedHP = 0
@@ -126,13 +127,23 @@ func (s *SaitamaBehavior) OnSpawn(ctx *ActorContext) {
 }
 
 func (s *SaitamaBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	s.OnSpawn(ctx)
 	return ActionResult{
 		Buffs: []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: saiBuffPassive1, InstID: saiBuffPassive1, Stacks: 1},
 			{TargetID: ctx.ActorID, TemplateID: saiBuffPassive2, InstID: saiBuffPassive2, Stacks: 1},
 			{TargetID: ctx.ActorID, TemplateID: saiBuffPassive3, InstID: saiBuffPassive3, Stacks: 1},
 		},
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: 0, KeepServerCooldown: true},
+		},
 	}
+}
+
+func (s *SaitamaBehavior) IsMoveLocked(nowMS int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.dead && (s.charging || (s.windupSlot != 0 && nowMS < s.busyUntilMS))
 }
 
 func (s *SaitamaBehavior) addStacksLocked(ctx *ActorContext, count int, now int64) ActionResult {
@@ -223,7 +234,7 @@ func (s *SaitamaBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 			StartY:     ctx.PosY,
 			DestX:      destX,
 			DestY:      destY,
-			Speed:      600,
+			Speed:      560,
 			DamageMult: 1.0,
 			School:     "physical",
 			Basic:      true,
@@ -249,46 +260,35 @@ func (s *SaitamaBehavior) useSkillE(ctx *ActorContext, now int64, aimX, aimY int
 	s.busyUntilMS = now + 100
 	gen := s.castCancelGen
 	actorID := ctx.ActorID
-	startX, startY := ctx.PosX, ctx.PosY
-	intendedX, intendedY := Aimed(startX, startY, aimX, aimY, 480, true)
-	landX, landY := ClearTankLanding(ctx.Walls, startX, startY, intendedX, intendedY, ctx.Bounds)
-	impactX, impactY := landX, landY
-
-	// Stop at first enemy actor along dash segment (Python: actor_contact)
-	bestFrac := 2.0
-	for _, a := range ctx.Actors {
-		if !a.Alive || a.ID == actorID || a.Camp == ctx.Camp {
-			continue
-		}
-		if hit, frac := SegmentCircleContact(float64(startX), float64(startY), float64(landX), float64(landY), float64(a.X), float64(a.Y), 72); hit && frac < bestFrac {
-			bestFrac = frac
-		}
-	}
-	if bestFrac <= 1.0 {
-		impactX = startX + int16(math.Round(float64(landX-startX)*bestFrac))
-		impactY = startY + int16(math.Round(float64(landY-startY)*bestFrac))
-		landX, landY = ClearTankLanding(ctx.Walls, startX, startY, impactX, impactY, ctx.Bounds)
-	}
-
-	dist := math.Hypot(float64(landX-startX), float64(landY-startY))
-	dashDur := int(math.Round(dist * 1000.0 / 960.0))
-	if dashDur < 100 {
-		dashDur = 100
-	}
 
 	res.Delayed = []DelayedAction{{
 		DelayMS: 100,
-		Run: func() ActionResult {
+		RunEx: func(dctx *DelayedContext) ActionResult {
 			s.mu.Lock()
-			cancelled := s.castCancelGen != gen
-			if !cancelled {
-				s.windupSlot = 0
-				s.busyUntilMS = time.Now().UnixMilli() + int64(dashDur)
-			}
-			s.mu.Unlock()
+			cancelled := s.dead || s.castCancelGen != gen || (dctx != nil && dctx.Controlled)
 			if cancelled {
+				if s.windupSlot == 1 {
+					s.windupSlot = 0
+					s.busyUntilMS = 0
+				}
+				s.mu.Unlock()
 				return ActionResult{}
 			}
+			curX, curY := ctx.PosX, ctx.PosY
+			if dctx != nil && (dctx.PosX != 0 || dctx.PosY != 0) {
+				curX, curY = dctx.PosX, dctx.PosY
+			}
+			intendedX, intendedY := Aimed(curX, curY, aimX, aimY, 480, true)
+			landX, landY := ClipTankMotion(ctx.Walls, curX, curY, intendedX, intendedY, ctx.Bounds)
+			dist := math.Hypot(float64(landX-curX), float64(landY-curY))
+			dashDur := int(math.Round(dist * 1000.0 / 960.0))
+			if dashDur < 20 {
+				dashDur = 20
+			}
+			s.windupSlot = 0
+			s.busyUntilMS = time.Now().UnixMilli() + int64(dashDur)
+			s.mu.Unlock()
+
 			var dashRes ActionResult
 			dashRes.SkillStops = []SkillStopEvent{{CasterID: actorID, SkillID: saiSkillE}}
 			dashRes.Moves = []MoveEvent{{
@@ -308,7 +308,7 @@ func (s *SaitamaBehavior) useSkillE(ctx *ActorContext, now int64, aimX, aimY int
 			impactDone := false
 			runImpact := func(ix, iy int16) ActionResult {
 				s.mu.Lock()
-				if s.castCancelGen != gen || impactDone {
+				if s.dead || s.castCancelGen != gen || impactDone {
 					s.mu.Unlock()
 					return ActionResult{}
 				}
@@ -327,16 +327,18 @@ func (s *SaitamaBehavior) useSkillE(ctx *ActorContext, now int64, aimX, aimY int
 					DestY:    iy,
 				}}
 				impRes.AreaHits = []AreaHitEvent{{
-					Shape:      "circle",
-					Template:   saiSkillEImpact,
-					StartX:     ix,
-					StartY:     iy,
-					DestX:      ix,
-					DestY:      iy,
-					Radius:     144,
-					School:     "physical",
-					DamageMult: 2.25,
-					OnHitBuffs: []uint32{saiBuffEStun},
+					Shape:                    "circle",
+					Template:                 saiSkillEImpact,
+					StartX:                   ix,
+					StartY:                   iy,
+					DestX:                    ix,
+					DestY:                    iy,
+					Radius:                   144,
+					ExactCenter:              true,
+					School:                   "physical",
+					DamageMult:               2.25,
+					OnHitBuffs:               []uint32{saiBuffEStun},
+					RequireHPLossForCallback: true,
 					OnAreaHit: func(hitCount int) ActionResult {
 						if hitCount <= 0 {
 							return ActionResult{}
@@ -358,13 +360,14 @@ func (s *SaitamaBehavior) useSkillE(ctx *ActorContext, now int64, aimX, aimY int
 			}
 			dashRes.DashImpacts = []DashImpactEvent{{
 				Camp:        ctx.Camp,
-				StartX:      startX,
-				StartY:      startY,
+				StartX:      curX,
+				StartY:      curY,
 				DestX:       landX,
 				DestY:       landY,
-				Radius:      72,
+				Radius:      HitboxRadius,
 				DurationMS:  int64(dashDur),
 				RequireBuff: saiBuffEDash,
+				SkipOnMiss:  true,
 				OnImpact: func(ix, iy, sx, sy int16) ActionResult {
 					return runImpact(ix, iy)
 				},
@@ -372,7 +375,18 @@ func (s *SaitamaBehavior) useSkillE(ctx *ActorContext, now int64, aimX, aimY int
 			dashRes.Delayed = []DelayedAction{{
 				DelayMS: dashDur,
 				Run: func() ActionResult {
-					return runImpact(impactX, impactY)
+					s.mu.Lock()
+					if s.castCancelGen == gen && !impactDone {
+						s.busyUntilMS = 0
+					}
+					done := impactDone
+					s.mu.Unlock()
+					if done {
+						return ActionResult{}
+					}
+					return ActionResult{
+						Buffs: []BuffEvent{{TargetID: actorID, TemplateID: saiBuffEDash, InstID: saiBuffEDash, Remove: true}},
+					}
 				},
 			}}
 			return dashRes
@@ -402,8 +416,8 @@ func (s *SaitamaBehavior) useSkillSpace(ctx *ActorContext, now int64, aimX, aimY
 		res.DamageReducePct = 0.5
 		res.DamageReduceMS = 3000
 		res.Moves = []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
-		// Do NOT attach Cooldowns when starting Space charge: Msg 1572 would overwrite Msg 1579 SlotSwap (377311) on client!
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpaceRel, CooldownMS: saiSpaceLockoutMS}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: 15000}}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpaceRel, CooldownMS: 0, KeepServerCooldown: true}}
 		res.Skills = []SkillEvent{{
 			Template: saiSkillSpace,
 			StartX:   ctx.PosX,
@@ -443,16 +457,8 @@ func (s *SaitamaBehavior) releaseSpaceLocked(ctx *ActorContext, now int64) Actio
 			TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
 		})
 	}
-	remCD := uint32(15000)
-	if elapsed > 0 && elapsed < 14500 {
-		remCD = uint32(15000 - elapsed)
-	} else if elapsed >= 14500 {
-		remCD = 12000
-	}
-
 	res.ClearDamageReduce = true
-	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: remCD}}
-	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: remCD}}
+	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: 0, PreserveCooldown: true}}
 	res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: saiSkillSpace}}
 	res.Skills = []SkillEvent{{
 		Template: saiSkillSpace,
@@ -463,25 +469,27 @@ func (s *SaitamaBehavior) releaseSpaceLocked(ctx *ActorContext, now int64) Actio
 	}}
 
 	res.AreaHits = []AreaHitEvent{{
-		Shape:              "cone",
-		Template:           saiSkillSpace,
-		StartX:             ctx.PosX,
-		StartY:             ctx.PosY,
-		DestX:              destX,
-		DestY:              destY,
-		Radius:             radius,
-		AngleDeg:           60,
-		School:             "physical",
-		DamageMult:         dmgMult,
-		SkipStructures:     true,
-		OnHitBuffs:         []uint32{saiBuffSpaceMark},
-		PushTargets:        true,
-		PushDist:           360,
-		PushSpeed:          960,
-		PushMoveType:       1,
-		WallSlamMissingPct: 0.5,
-		WallSlamBuff:       saiBuffWallStun,
-		WallSlamDelayed:    true,
+		Shape:                    "cone",
+		Template:                 saiSkillSpace,
+		StartX:                   ctx.PosX,
+		StartY:                   ctx.PosY,
+		DestX:                    destX,
+		DestY:                    destY,
+		Radius:                   radius,
+		AngleDeg:                 60,
+		ExactCenter:              true,
+		School:                   "physical",
+		DamageMult:               dmgMult,
+		SkipStructures:           true,
+		OnHitBuffs:               []uint32{saiBuffSpaceMark},
+		PushTargets:              true,
+		PushDist:                 360,
+		PushSpeed:                960,
+		PushMoveType:             1,
+		WallSlamMissingPct:       0.5,
+		WallSlamBuff:             saiBuffWallStun,
+		WallSlamDelayed:          true,
+		RequireHPLossForCallback: true,
 		OnAreaHit: func(hitCount int) ActionResult {
 			if hitCount <= 0 {
 				return ActionResult{}
@@ -522,13 +530,12 @@ func (s *SaitamaBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 	actorID := ctx.ActorID
 	startX, startY := ctx.PosX, ctx.PosY
 	destX, destY := aimX, aimY
-	centerX, centerY := Aimed(startX, startY, destX, destY, 360, false)
 
 	res.Delayed = []DelayedAction{{
 		DelayMS: 300,
-		Run: func() ActionResult {
+		RunEx: func(dctx *DelayedContext) ActionResult {
 			s.mu.Lock()
-			cancelled := s.castCancelGen != gen
+			cancelled := s.dead || s.castCancelGen != gen || (dctx != nil && dctx.Controlled)
 			if !cancelled {
 				s.windupSlot = 0
 				s.busyUntilMS = 0
@@ -537,34 +544,41 @@ func (s *SaitamaBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 			if cancelled {
 				return ActionResult{}
 			}
+			curX, curY := startX, startY
+			if dctx != nil && (dctx.PosX != 0 || dctx.PosY != 0) {
+				curX, curY = dctx.PosX, dctx.PosY
+			}
+			cX, cY := Aimed(curX, curY, destX, destY, 360, false)
 			var rRes ActionResult
 			rRes.SkillStops = []SkillStopEvent{{CasterID: actorID, SkillID: saiSkillR}}
 			rRes.Skills = []SkillEvent{{
 				Template: saiSkillR,
-				StartX:   startX,
-				StartY:   startY,
+				StartX:   curX,
+				StartY:   curY,
 				DestX:    destX,
 				DestY:    destY,
 				Ready:    0,
 			}}
 			rRes.AreaHits = []AreaHitEvent{{
-				Shape:        "cone",
-				Template:     saiSkillR,
-				StartX:       startX,
-				StartY:       startY,
-				DestX:        destX,
-				DestY:        destY,
-				Radius:       360,
-				AngleDeg:     60,
-				School:       "physical",
-				DamageMult:   1.75,
-				OnHitBuffs:   []uint32{saiBuffRSlow},
-				PushTargets:  true,
-				PushDestX:    centerX,
-				PushDestY:    centerY,
-				PushMaxDist:  120,
-				PushSpeed:    720,
-				PushMoveType: 1,
+				Shape:                    "cone",
+				Template:                 saiSkillR,
+				StartX:                   curX,
+				StartY:                   curY,
+				DestX:                    destX,
+				DestY:                    destY,
+				Radius:                   360,
+				AngleDeg:                 60,
+				ExactCenter:              true,
+				School:                   "physical",
+				DamageMult:               1.75,
+				OnHitBuffs:               []uint32{saiBuffRSlow},
+				PushTargets:              true,
+				PushDestX:                cX,
+				PushDestY:                cY,
+				PushMaxDist:              120,
+				PushSpeed:                720,
+				PushMoveType:             1,
+				RequireHPLossForCallback: true,
 				OnAreaHit: func(hitCount int) ActionResult {
 					if hitCount <= 0 {
 						return ActionResult{}
@@ -626,13 +640,13 @@ func (s *SaitamaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	defer s.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if ctx.Killed {
+	if ctx.Killed && !ctx.Rescued {
+		s.dead = true
 		s.castCancelGen++
 		wasWindup := s.windupSlot
 		s.windupSlot = 0
 		s.busyUntilMS = 0
 		wasCharging := s.charging
-		chargeStart := s.chargeStartMS
 		s.charging = false
 		s.chargeStartMS = 0
 		s.serious = false
@@ -646,27 +660,32 @@ func (s *SaitamaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: saiSkillR})
 		}
 		if wasCharging {
-			elapsed := now - chargeStart
-			remCD := uint32(15000)
-			if elapsed > 0 && elapsed < 14500 {
-				remCD = uint32(15000 - elapsed)
-			} else if elapsed >= 14500 {
-				remCD = 12000
-			}
 			for _, bid := range saitamaChargeBuffs {
 				res.Buffs = append(res.Buffs, BuffEvent{
 					TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
 				})
 			}
-			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: remCD}}
-			res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: remCD}}
-			res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: saiSkillSpace}}
+			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: 0, PreserveCooldown: true}}
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: saiSkillSpace})
 		}
 		return res
 	}
 
-	if damage <= 0 || s.serious {
-		return ActionResult{}
+	var ccRes ActionResult
+	if ctx.Controlled && s.windupSlot != 0 {
+		slot := s.windupSlot
+		s.windupSlot = 0
+		s.busyUntilMS = 0
+		s.castCancelGen++
+		sk := uint32(saiSkillE)
+		if slot == 10 {
+			sk = saiSkillR
+		}
+		ccRes.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: sk}}
+	}
+
+	if damage <= 0 || s.serious || s.dead {
+		return ccRes
 	}
 	maxHP := 3229.0
 	if ctx.MaxHP > 0 {
@@ -678,10 +697,12 @@ func (s *SaitamaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	s.receivedHP += float64(damage)
 	cnt := int(s.receivedHP / step)
 	if cnt <= 0 {
-		return ActionResult{}
+		return ccRes
 	}
 	s.receivedHP -= float64(cnt) * step
-	return s.addStacksLocked(ctx, cnt, now)
+	stRes := s.addStacksLocked(ctx, cnt, now)
+	stRes.SkillStops = append(stRes.SkillStops, ccRes.SkillStops...)
+	return stRes
 }
 
 func (s *SaitamaBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {

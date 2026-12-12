@@ -48,10 +48,8 @@ const (
 	aquaBuffRStun      = 385423
 
 	// Space charge tuning:
-	// Python gốc dùng 1.145 * (1 + ratio) để max tụ lực đạt 2.29 (229%).
-	// Đặt 1.145 * 2 = 2.29 làm mốc base ngay sau 750ms cấm dùng, và vận max 3000ms nhân thêm aquaSpaceXDame (x2 -> 4.58).
-	aquaSpaceBaseMult    = 1.145 * 2.0
-	aquaSpaceXDame       = 2.0
+	// Python: 1.145 * (1 + ratio) where ratio = min(1, elapsed / 3000) -> max 2.29 (229%, XML fAddVal=2.29).
+	aquaSpaceHalfMult    = 1.145
 	aquaSpaceLockoutMS   = 750
 	aquaSpaceMaxChargeMS = 3000
 )
@@ -61,6 +59,7 @@ var aquamanChargeBuffs = []uint32{
 	aquaBuffCharge2,
 	aquaBuffCharge3,
 	aquaBuffCharge4,
+	aquaBuffCharge5,
 }
 
 // AquamanBehavior implements Aquaman (10000110) combat logic matching BangBang_Offline/server/aquaman_actions.py.
@@ -107,6 +106,24 @@ func (a *AquamanBehavior) OnSpawn(ctx *ActorContext) {
 	a.rPhase = 0
 	a.rWindowEndMS = 0
 	a.rNextCastMS = 0
+}
+
+func (a *AquamanBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	a.OnSpawn(ctx)
+	return ActionResult{
+		MPGain: 100,
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 0, SkillID: aquaBasicNormal, PreserveCooldown: true},
+			{SlotNo: 2, SkillID: aquaSkillSpace, PreserveCooldown: true},
+			{SlotNo: 10, SkillID: aquaSkillR1, PreserveCooldown: true},
+		},
+	}
+}
+
+func (a *AquamanBehavior) IsMoveLocked(nowMS int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.charging
 }
 
 func (a *AquamanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
@@ -226,8 +243,12 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionR
 	intendedX, intendedY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 480, true)
 	landX, landY := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, intendedX, intendedY, ctx.Bounds)
 
+	scaledSpeed := float64(GetGamePace().ScaleDashSpeed(960))
+	if scaledSpeed <= 0 {
+		scaledSpeed = 960
+	}
 	dist := math.Hypot(float64(landX-ctx.PosX), float64(landY-ctx.PosY))
-	durMS := int(math.Round(dist * 1000.0 / 960.0))
+	durMS := int(math.Round(dist * 1000.0 / scaledSpeed))
 	if durMS < 100 {
 		durMS = 100
 	}
@@ -248,13 +269,13 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionR
 		DestX:    landX,
 		DestY:    landY,
 	}}
-	res.Buffs = []BuffEvent{{
+	res.Buffs = append(res.Buffs, BuffEvent{
 		TargetID:   ctx.ActorID,
 		TemplateID: aquaBuffEDash,
 		InstID:     aquaBuffEDash,
 		Stacks:     1,
 		DurationMS: uint32(durMS),
-	}}
+	})
 	res.Cooldowns = []CooldownEvent{{
 		SlotNo:     1,
 		SkillID:    aquaSkillE,
@@ -277,7 +298,7 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionR
 
 	res.Delayed = []DelayedAction{{
 		DelayMS: durMS,
-		Run: func() ActionResult {
+		RunEx: func(live *DelayedContext) ActionResult {
 			a.mu.Lock()
 			cancelled := a.dashGen != gen
 			if !cancelled {
@@ -287,29 +308,33 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionR
 			if cancelled {
 				return ActionResult{}
 			}
+			lx, ly := landX, landY
+			if live != nil {
+				lx, ly = live.PosX, live.PosY
+			}
 			var landRes ActionResult
 			landRes.Skills = []SkillEvent{{
 				Template: aquaSkillELand,
-				StartX:   landX,
-				StartY:   landY,
-				DestX:    landX,
-				DestY:    landY,
+				StartX:   lx,
+				StartY:   ly,
+				DestX:    lx,
+				DestY:    ly,
 			}}
 			landRes.AreaHits = []AreaHitEvent{{
 				Shape:      "circle",
 				Template:   aquaSkillELand,
-				StartX:     landX,
-				StartY:     landY,
-				DestX:      landX,
-				DestY:      landY,
+				StartX:     lx,
+				StartY:     ly,
+				DestX:      lx,
+				DestY:      ly,
 				Radius:     168,
 				School:     "physical",
 				DamageMult: 1.35,
 			}}
 			landRes.Objects = []ObjectEvent{{
 				Template:        aquaSkillEWhirl,
-				PosX:            landX,
-				PosY:            landY,
+				PosX:            lx,
+				PosY:            ly,
 				Camp:            camp,
 				OwnerID:         actorID,
 				LifeMS:          1000,
@@ -335,17 +360,17 @@ func (a *AquamanBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) ActionR
 						AreaHits: []AreaHitEvent{{
 							Shape:        "circle",
 							Template:     aquaSkillELand,
-							StartX:       landX,
-							StartY:       landY,
-							DestX:        landX,
-							DestY:        landY,
+							StartX:       lx,
+							StartY:       ly,
+							DestX:        lx,
+							DestY:        ly,
 							Radius:       168,
 							School:       "physical",
 							DamageMult:   1.87,
 							OnHitBuffs:   []uint32{aquaBuffEStun},
 							PushTargets:  true,
-							PushDestX:    landX,
-							PushDestY:    landY,
+							PushDestX:    lx,
+							PushDestY:    ly,
 							PushSpeed:    0,
 							PushMoveType: 5,
 						}},
@@ -373,12 +398,16 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 		var res ActionResult
 		a.armPassiveLocked(ctx.ActorID, &res)
 		for _, bid := range aquamanChargeBuffs {
+			dur := uint32(3000)
+			if bid == aquaBuffCharge5 {
+				dur = 750
+			}
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID:   ctx.ActorID,
 				TemplateID: bid,
 				InstID:     bid,
 				Stacks:     1,
-				DurationMS: 3000,
+				DurationMS: dur,
 			})
 		}
 		res.Buffs = append(res.Buffs, BuffEvent{
@@ -388,6 +417,7 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 			Stacks:     1,
 			DurationMS: 5000,
 		})
+		res.ImmuneMS = 3000
 		res.Shields = []ShieldEvent{{
 			TargetID: ctx.ActorID,
 			MaxHPPct: 1.0,
@@ -427,12 +457,13 @@ func (a *AquamanBehavior) releaseChargeLocked(ctx *ActorContext, now int64) Acti
 	}
 	ratio := float64(elapsed) / float64(aquaSpaceMaxChargeMS)
 	radius := 120.0 + 240.0*ratio
-	dmgMult := chargedDamageMult(elapsed, aquaSpaceLockoutMS, aquaSpaceMaxChargeMS, aquaSpaceBaseMult, aquaSpaceXDame)
+	dmgMult := aquaSpaceHalfMult * (1.0 + ratio)
 
 	a.charging = false
 	a.chargeStartMS = 0
 
 	var res ActionResult
+	res.ClearImmune = true
 	for _, bid := range aquamanChargeBuffs {
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID:   ctx.ActorID,
@@ -622,7 +653,9 @@ func (a *AquamanBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 	var res ActionResult
 	switch template {
 	case aquaBasicNormal:
-		res.MPGain = 5
+		if !ctx.AttackerDead {
+			res.MPGain = 5
+		}
 	case aquaBasicEnhanced:
 		res.Buffs = []BuffEvent{{
 			TargetID:   targetID,
@@ -631,18 +664,30 @@ func (a *AquamanBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 			Stacks:     1,
 			DurationMS: 250,
 		}}
-		res.HealSelfMaxPct = 0.03
-		res.MPGain = 5
+		if !ctx.AttackerDead {
+			res.HealSelfMaxPct = 0.03
+			res.MPGain = 5
+		}
 	}
 	return res
 }
 
 func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
-	if !ctx.Killed {
-		return ActionResult{}
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+
+	if !ctx.Killed {
+		if ctx.Controlled && a.dashing {
+			a.dashing = false
+			a.dashEndMS = 0
+			a.dashGen++
+			return ActionResult{
+				Buffs: []BuffEvent{{TargetID: ctx.ActorID, TemplateID: aquaBuffEDash, InstID: aquaBuffEDash, Remove: true}},
+				Moves: []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}},
+			}
+		}
+		return ActionResult{}
+	}
 
 	a.dashGen++
 	a.dashing = false
@@ -659,6 +704,7 @@ func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 
 	var res ActionResult
 	if wasCharging {
+		res.ClearImmune = true
 		elapsed := time.Now().UnixMilli() - chargeStart
 		remCD := uint32(15000)
 		if elapsed > 0 && elapsed < 14500 {
@@ -681,7 +727,8 @@ func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
 			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
 		)
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 10, SkillID: aquaSkillR1})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000})
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000})
 	}
 	return res
 }
@@ -721,6 +768,7 @@ func (a *AquamanBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	// 2. Auto-release Space at 3000ms charge
 	if a.charging && nowMS-a.chargeStartMS >= 3000 {
 		rel := a.releaseChargeLocked(ctx, nowMS)
+		res.ClearImmune = res.ClearImmune || rel.ClearImmune
 		res.Buffs = append(res.Buffs, rel.Buffs...)
 		res.SlotSwaps = append(res.SlotSwaps, rel.SlotSwaps...)
 		res.Cooldowns = append(res.Cooldowns, rel.Cooldowns...)

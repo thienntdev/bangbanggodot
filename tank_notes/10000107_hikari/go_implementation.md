@@ -1,22 +1,30 @@
-# Hikari (`10000107`) — Kế Hoạch & Triển Khai Go (`HikariBehavior`)
+# Hikari (`10000107`) — Báo Cáo Đối Chiếu Go vs Python (Gate A–D)
 
-## 1. Phạm vi triển khai (`server_game/game/hikari.go`)
-- Đăng ký `RegisterTankBehavior(10000107, func() ActorBehavior { return &HikariBehavior{} })`.
-- Toàn bộ hằng số và helper dùng tiền tố riêng `hk*` để tránh trùng tên trong package `game`.
+## 1. Dữ liệu gốc (`garage.json` & Buff/Skill Data)
+### `server/public/godot/a/l/garage.json` (`10000107`)
+- **Tên / Mô tả tổng:** `"pos": "Hỗ trợ Kéo Đỡ"`, `"desc": "Cắn nuốt thời không, tiến về phía trước."`, `"skills": [382201, 382301, 382101, 382401]`.
+- **`382101` (Phong Khỉ Vũ Ty):** Bị động (`0`).
+- **`382201` (Phong Thương — E):** `"Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: #COLOR_df84f3_Năng Lượng_END# #COLOR_fff333_Sát Thương Chuẩn_END##ENTER#Vật thể bay: #COLOR_1bc38e_Có_END##ENTER##ENTER#Ném Phong Thương, gây #EN_100%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END# lên kẻ địch đầu tiên chạm phải và các mục tiêu xung quanh, kèm #COLOR_fff333_Sát Thương Chuẩn_END# bằng #COLOR_00ff00_5%_END# máu đã mất của mục tiêu; đồng thời trong #COLOR_00ff00_1,5 giây_END# giảm #COLOR_00ff00_100%_END# hiệu quả khiên và hồi máu mà mục tiêu nhận được, giảm #COLOR_00ff00_25%_END# tốc độ di chuyển.#ENTER##ENTER#Kỹ năng có thể tích lũy, tối đa #COLOR_00ff00_2_END# lần, mỗi lần dùng cách nhau #COLOR_00ff00_3 giây_END#."` (CD `6000`).
+- **`382301` (Phong Nha Thần Điện — Space):** `"Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: #COLOR_df84f3_Năng Lượng_END# #COLOR_fff333_Sát Thương Chuẩn_END##ENTER#Vật thể bay: #COLOR_1bc38e_Không_END##ENTER##ENTER#Khi thi triển lập tức câm lặng kẻ địch trong phạm vi #COLOR_00ff00_1 giây_END# và bắt đầu tụ lực; sau #COLOR_00ff00_1 giây_END# giải phóng 【Phong Nha Thần Điện】 lên đồng đội và kẻ địch trong phạm vi:#ENTER##ENTER#Mỗi lần kích hoạt sẽ xóa mọi trạng thái bất lợi của đồng đội trong phạm vi, cho họ #COLOR_00ff00_1 lần_END# hiệu ứng #COLOR_00ff00_【Phong Ca】_END# và hồi máu bằng #COLOR_00ff00_5%_END# máu tối đa của Hikari (lần kích hoạt đầu tiên hiệu quả gấp đôi).#ENTER##ENTER#Mỗi lần kích hoạt sẽ kéo kẻ địch trong phạm vi một đoạn ngắn về phía bản thân, gây #COLOR_fff333_Sát Thương Chuẩn_END# bằng #COLOR_00ff00_5%_END# máu đã mất (lần kích hoạt đầu tiên hiệu quả gấp đôi) và giảm #COLOR_00ff00_20%_END# tốc độ đánh/tốc độ di chuyển/tốc độ đạn của chúng, cộng dồn tối đa #COLOR_00ff00_50%_END#, kéo dài #COLOR_00ff00_1,75 giây_END#. 【Phong Nha Thần Điện】 kích hoạt mỗi #COLOR_00ff00_1,5 giây_END#, tối đa #COLOR_00ff00_3_END# lần.#ENTER##ENTER##COLOR_fb0404_Kỹ năng chỉ bắt đầu hồi chiêu sau khi thi triển xong_END#"` (CD `30000`).
+- **`382401` (Mắt Aeolus — R):** `"Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: #COLOR_df84f3_Năng Lượng_END# #COLOR_fff333_Sát Thương Chuẩn_END##ENTER#Vật thể bay: #COLOR_1bc38e_Không_END##ENTER##ENTER#Kỹ năng gồm hiệu ứng bị động và chủ động.#ENTER##ENTER##COLOR_fff333_Bị động_END#: Khi kỹ năng gây sát thương, mục tiêu nhận 【Gai Gió】: giảm #COLOR_00ff00_10%_END# tốc độ di chuyển, công kích và hiệu quả hồi máu nhận được trong #COLOR_00ff00_2 giây_END#; hiệu ứng có thể cộng dồn, tối đa #COLOR_00ff00_3_END# lớp.#ENTER#Mỗi lần dùng kỹ năng, bản thân và đồng đội xung quanh nhận 【Phong Ca】: chặn vật thể bay của kẻ địch trong #COLOR_00ff00_0,5 giây_END#.#ENTER#Đồng thời bản thân được tăng thêm #COLOR_00ff00_50%_END# tốc độ di chuyển, giảm dần về mức bình thường trong #COLOR_00ff00_2 giây_END#.#ENTER##ENTER##COLOR_fff333_Chủ động_END#: Sau một nhịp ngắn, gây #EN_100%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END# lên kẻ địch trong khu vực chỉ định; trong #COLOR_00ff00_4,5 giây_END# tiếp theo, cứ mỗi #COLOR_00ff00_1,5 giây_END# chúng chịu #COLOR_fff333_Sát Thương Chuẩn_END# bằng #COLOR_00ff00_5%_END# máu đã mất và bị giảm #COLOR_00ff00_75%_END# tốc độ di chuyển trong #COLOR_00ff00_0,25 giây_END#."` (CD `8000`).
 
-## 2. Cơ chế hoạt động trong Go
-1. **Khởi tạo (`OnSpawn`):**
-   - Đặt `eCharges = 2`, `eNextChargeAt = 0`.
-2. **Nạp charge E (`OnTick`):**
-   - Khi `eCharges < 2` và `nowMs >= eNextChargeAt`: tăng `eCharges`, nạp tiếp `6000ms` nếu vẫn `< 2`.
-3. **Kỹ năng (`OnUseSkill`, `OnBulletHit`):**
-   - **Slot 0 (`382100`):** Bắn đạn năng lượng `1.0 * EnergyAtk`, tầm `480px`, `Basic: true`.
-   - **Slot 1 (`382201`):** Kiểm tra `eCharges > 0`, trừ 1 charge, nạp sau `6000ms`. Gắn `382122`, `382123`, bắn đạn xuyên tường `382201` (`Speed: 750`). Khi trúng (`OnBulletHit`), tạo `382201` (`380ms`) và nổ bán kính `168px` (`1.0 * EnergyAtk` + `TargetMissingPct: 0.05`), gắn `382213`, `382214`, `382111..382113`. `CD = 3000ms`.
-   - **Slot 2 (`382301`):** Tụ lực `1000ms` (`Ready: 1`, `382322`), phát `3` nhịp xung tại `1000ms`, `2500ms`, `4000ms` bán kính `432px`: giải CC (`CleanseCC: true`), hồi `10% / 5% / 5% MaxHP` (`HealSelfMaxPct`), gây `10% / 5% / 5%` máu đã mất (`TargetMissingPct`) + kéo vào tâm (`PushTargets: true, PushSpeed: 360, PushMoveType: 1`), gắn `382111..382113`, `382605..382608`. `CD = 30000ms`.
-   - **Slot 10 (`382401`):** Tạo `382401` (`750ms`), sau `750ms` tạo `382402` (`550ms`) và nổ bán kính `168px` gây `1.0 * EnergyAtk`, gắn `382412` và `382111..382113`. `CD = 8000ms`.
+### Thông số XML/Data (`skill_effect_data.go` & `buff_data.go`)
+- `382100`: `Range=480, FlySpeed=700, Mult=1.0`.
+- `382201`: `CD=6000 (3000ms cast CD, 2 charges), Range=600, FlySpeed=750, ExplosionRadius=168, 1.0x energy + 5% missing HP true`.
+- `382301`: `CD=30000 (sau khi xong = 34000 từ cast; 8000 nếu bị ngắt tụ lực 1000ms), Radius=432, 3 pulses @ 1000/2500/4000ms, PullMaxDist=120`.
+- `382401`: `CD=8000, Range=600, Delay=750ms, Radius=168, 1.0x energy + 3x 1500ms DoT 5% missing HP true + 382422 (-75% speed 250ms)`.
 
-## 3. Kiểm thử (`server_game/game/hikari_test.go`)
-- Kiểm tra đăng ký `10000107`.
-- Kiểm tra E (`2` charges, nạp `6000ms`, `ThroughWalls: true`, `OnBulletHit` nổ `168px` + `TargetMissingPct: 0.05`).
-- Kiểm tra Space (`3` nhịp xung `1000 / 2500 / 4000ms`, hồi `10% / 5% / 5%` + `CleanseCC` + kéo vào tâm).
-- Kiểm tra R (`750ms` nổ `168px` + `382412`).
+## 2. Bảng đối chiếu 1-đối-1 Python (`hikari_actions.py`) → Go
+| Nhánh Python (`hikari_actions.py`) | Đích danh Go | Trạng thái | Ghi chú |
+|---|---|---|---|
+| `on_spawn` (`382101`, `382102`, slot 2) | `hikari.go` `OnSpawnResult` | Khớp | `PreserveCooldown: true` |
+| `_inspire` (`382121` cho đồng đội `<=432px` + `382122/123` bản thân) | `hikari.go` `inspireAllyArea` + `inspireBuffs` | Khớp | Dùng `ExactCenter`, `NoDamage`, `AllyBuffs` |
+| `interrupt` / `blocked` (`ready` `1000ms` khóa & CC hoàn CD `8000ms`, chết khi `temple` -> `30000ms`) | `hikari.go` `IsMoveLocked` + `OnTakeDamage` | Khớp | `SkillStopEvent(382301)` + `CooldownEvent` |
+| `slot 0` (`382100` `700px/s`) | `hikari.go` `OnUseSkill(0)` | Khớp | Khớp XML `iFlySpeed=700` |
+| `slot 1` (`382201` 2 tích lũy, `SkipDirectDamage`, nổ `168px` `1.0x` + `5% missing true`, dấu ấn khi mất HP) | `hikari.go` `OnUseSkill(1)` + `OnBulletHit` | Khớp | `ExactCenter: true`, `RequireHPLossForCallback: true` |
+| `slot 2` (`382301` 3 xung `RunEx` vị trí sống, `AllyCleanse`, `AllyHealCasterMaxPct`, `PushMaxDist=120`) | `actor_behavior.go` + `battle_aoe.go` + `buff_system.go` + `hikari.go` | Khớp | `10%` xung 1, `5%` xung 2/3, kéo tối đa `120px` |
+| `slot 10` (`382401` `750ms` `1.0x` + 3 nhịp DoT `1500/3000/4500ms` `5% missing true` + `382422`) | `hikari.go` `OnUseSkill(10)` | Khớp | Gắn `382111..113` khi mất HP |
+
+## 3. Kiểm thử (`go test -count=1 ./...`)
+- `server_game/game/hikari_test.go`: kiểm tra `OnSpawnResult`, E 2 tích lũy + `OnBulletHit`, Space 3 xung `RunEx` + `AllyCleanse` + `AllyHealCasterMaxPct` + `PushMaxDist=120` + ngắt tụ lực `8000ms`, R + 3 nhịp DoT `1500/3000/4500ms`.
+- `server_game/handler/hikari_dispatch_test.go`: kiểm tra Space `_inspire` gắn `382121` cho đồng đội `<=432px`, xung 1 giải khống chế + hồi `10% MaxHP` của Hikari cho đồng đội (`+300`) và gây `10% máu đã mất` sát thương chuẩn (`400`) lên địch qua `BattleState`.

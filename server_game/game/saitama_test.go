@@ -109,15 +109,18 @@ func TestSaitamaEDashAndImpact(t *testing.T) {
 		t.Fatalf("expected 100ms windup delay on E, got %+v", res.Delayed)
 	}
 
-	dash := res.Delayed[0].Run()
+	dash := res.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
 	if len(dash.Moves) != 1 || dash.Moves[0].DestX != 980 || dash.Moves[0].Speed != 960 {
 		t.Fatalf("expected 480px dash to (980,500) at speed 960, got %+v", dash.Moves)
 	}
-	if len(dash.Delayed) != 1 {
-		t.Fatalf("expected impact delayed action, got %d", len(dash.Delayed))
+	if len(dash.DashImpacts) != 1 {
+		t.Fatalf("expected DashImpactEvent, got %d", len(dash.DashImpacts))
 	}
-
-	impact := dash.Delayed[0].Run()
+	// Missing E should NOT explode at dash end; hitting via DashImpact DOES explode 144px 2.25x
+	if missEnd := dash.Delayed[0].Run(); len(missEnd.AreaHits) != 0 {
+		t.Fatalf("expected no E explosion on miss, got %+v", missEnd.AreaHits)
+	}
+	impact := dash.DashImpacts[0].OnImpact(700, 500, 500, 500)
 	if len(impact.AreaHits) != 1 || impact.AreaHits[0].Radius != 144 || impact.AreaHits[0].DamageMult != 2.25 || impact.AreaHits[0].School != "physical" {
 		t.Fatalf("unexpected E impact AOE: %+v", impact.AreaHits)
 	}
@@ -127,16 +130,6 @@ func TestSaitamaEDashAndImpact(t *testing.T) {
 	}
 	if hit1 := impact.AreaHits[0].OnAreaHit(1); len(hit1.Buffs) == 0 || beh.stacks != 1 {
 		t.Fatalf("expected 1 stack on E hit, got stacks=%d", beh.stacks)
-	}
-
-	// E stops at first enemy actor along dash path
-	beh.OnSpawn(ctx)
-	ctxEnemy := *ctx
-	ctxEnemy.Actors = []ActorPosSnapshot{{ID: 2002, Camp: 2, X: 700, Y: 500, Alive: true}}
-	resStop := beh.OnUseSkill(&ctxEnemy, 1, saiSkillE, 980, 500)
-	dashStop := resStop.Delayed[0].Run()
-	if len(dashStop.Moves) != 1 || dashStop.Moves[0].DestX >= 800 {
-		t.Fatalf("expected E dash to stop at enemy ~700, got DestX=%d", dashStop.Moves[0].DestX)
 	}
 }
 
@@ -155,13 +148,13 @@ func TestSaitamaSpaceChargeWallAndR(t *testing.T) {
 		t.Fatalf("expected R blocked while charging Space, got %+v", blk)
 	}
 
-	// Immediate release (0ms) -> dmgMult = 3.16, radius = 240
+	// Immediate release (0ms) -> dmgMult = 1.58, radius = 240
 	atZero := beh.OnUseSkill(ctx, 2, saiSkillSpaceRel, 800, 500)
-	if len(atZero.AreaHits) != 1 || math.Abs(atZero.AreaHits[0].DamageMult-3.16) > 0.05 || math.Abs(atZero.AreaHits[0].Radius-240) > 5 {
-		t.Fatalf("expected immediate 0ms Space dmgMult=3.16 radius=240, got %+v", atZero.AreaHits)
+	if len(atZero.AreaHits) != 1 || math.Abs(atZero.AreaHits[0].DamageMult-1.58) > 0.05 || math.Abs(atZero.AreaHits[0].Radius-240) > 5 {
+		t.Fatalf("expected immediate 0ms Space dmgMult=1.58 radius=240, got %+v", atZero.AreaHits)
 	}
 
-	// Re-arm and release at 1500ms -> fraction=0.5, radius=420, dmgMult=3.16*1.5, ClearDamageReduce & WallSlamMissingPct=0.5
+	// Re-arm and release at 1500ms -> fraction=0.5, radius=420, dmgMult=1.58*1.5, ClearDamageReduce & WallSlamMissingPct=0.5
 	beh.OnUseSkill(ctx, 2, saiSkillSpace, 800, 500)
 	beh.mu.Lock()
 	beh.chargeStartMS = time.Now().UnixMilli() - 1500
@@ -170,21 +163,21 @@ func TestSaitamaSpaceChargeWallAndR(t *testing.T) {
 	if !rel.BypassCooldown || !rel.BypassMPCost || !rel.ClearDamageReduce {
 		t.Fatalf("expected BypassCooldown, BypassMPCost & ClearDamageReduce on Space release")
 	}
-	if len(rel.AreaHits) != 1 || math.Abs(rel.AreaHits[0].Radius-420) > 5 || math.Abs(rel.AreaHits[0].DamageMult-3.16*1.5) > 0.05 {
+	if len(rel.AreaHits) != 1 || math.Abs(rel.AreaHits[0].Radius-420) > 5 || math.Abs(rel.AreaHits[0].DamageMult-1.58*1.5) > 0.05 {
 		t.Fatalf("unexpected Space release AOE: %+v", rel.AreaHits)
 	}
 	if rel.AreaHits[0].WallSlamMissingPct != 0.5 || rel.AreaHits[0].WallSlamBuff != saiBuffWallStun || rel.AreaHits[0].PushDist != 360 || !rel.AreaHits[0].SkipStructures {
 		t.Fatalf("expected WallSlamMissingPct=0.5, WallSlamBuff=%d, PushDist=360, SkipStructures=true, got %+v", saiBuffWallStun, rel.AreaHits[0])
 	}
 
-	// Max charge (3000ms) -> dmgMult = 6.32 (2x of 3.16), radius = 600
+	// Max charge (3000ms) -> dmgMult = 3.16 (2x of 1.58), radius = 600
 	beh.OnUseSkill(ctx, 2, saiSkillSpace, 800, 500)
 	beh.mu.Lock()
 	beh.chargeStartMS = time.Now().UnixMilli() - 3000
 	beh.mu.Unlock()
 	atMax := beh.OnUseSkill(ctx, 2, saiSkillSpaceRel, 800, 500)
-	if len(atMax.AreaHits) != 1 || math.Abs(atMax.AreaHits[0].DamageMult-6.32) > 0.05 || math.Abs(atMax.AreaHits[0].Radius-600) > 5 {
-		t.Fatalf("expected max 3000ms Space dmgMult=6.32 radius=600, got %+v", atMax.AreaHits)
+	if len(atMax.AreaHits) != 1 || math.Abs(atMax.AreaHits[0].DamageMult-3.16) > 0.05 || math.Abs(atMax.AreaHits[0].Radius-600) > 5 {
+		t.Fatalf("expected max 3000ms Space dmgMult=3.16 radius=600, got %+v", atMax.AreaHits)
 	}
 
 	// Skill R: 300ms windup -> 60deg cone 360px 1.75x physical, pulls toward cursor center (800,500) up to 120px, hitting 2 targets adds 2 stacks
@@ -192,7 +185,7 @@ func TestSaitamaSpaceChargeWallAndR(t *testing.T) {
 	if len(rRes.Cooldowns) != 1 || rRes.Cooldowns[0].CooldownMS != 8000 || len(rRes.Delayed) != 1 || rRes.Delayed[0].DelayMS != 300 {
 		t.Fatalf("unexpected R windup: %+v", rRes)
 	}
-	rHit := rRes.Delayed[0].Run()
+	rHit := rRes.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
 	if len(rHit.AreaHits) != 1 || rHit.AreaHits[0].Radius != 360 || rHit.AreaHits[0].DamageMult != 1.75 || !rHit.AreaHits[0].PushTargets || rHit.AreaHits[0].PushDestX != 800 || rHit.AreaHits[0].PushMaxDist != 120 || rHit.AreaHits[0].OnAreaHit == nil {
 		t.Fatalf("unexpected R cone hit: %+v", rHit.AreaHits)
 	}
@@ -247,7 +240,7 @@ func TestSaitamaShieldBlockRealtimeDashAndDelayedWallSlam(t *testing.T) {
 	bs.AddMember(2002, 4000, 2, 10000001, 700, 500)
 	bs.ApplyBuff(BuffEvent{TargetID: 1002, TemplateID: saiBuffEDash, InstID: saiBuffEDash, Stacks: 1, DurationMS: 500}, 1002, now)
 	eRes := beh.OnUseSkill(ctx, 1, saiSkillE, 980, 500)
-	dashRes := eRes.Delayed[0].Run()
+	dashRes := eRes.Delayed[0].RunEx(&DelayedContext{PosX: 500, PosY: 500})
 	if len(dashRes.DashImpacts) != 1 {
 		t.Fatalf("expected DashImpactEvent on Saitama E, got %+v", dashRes)
 	}
@@ -354,10 +347,10 @@ func TestAOEScalesWithTankLevelAndBonusATK(t *testing.T) {
 	if dmgLv6 <= dmgLv1 {
 		t.Fatalf("expected Lv6 Space damage (%d) > Lv1 (%d)", dmgLv6, dmgLv1)
 	}
-	// Adding +150 BonusATK at 6.32x multiplier must increase final post-armor damage by ~150*6.32*armorFactor (> 400, NOT just +80 from 1x!)
+	// Adding +150 BonusATK at 3.16x multiplier must increase final post-armor damage by ~150*3.16*armorFactor (> 250, NOT just +80 from 1x!)
 	diff := dmgLv6Build - dmgLv6
-	if diff <= 350 {
-		t.Fatalf("expected +150 BonusATK to be multiplied by 6.32x before armor, got only +%d (%d vs %d)", diff, dmgLv6Build, dmgLv6)
+	if diff <= 250 {
+		t.Fatalf("expected +150 BonusATK to be multiplied by 3.16x before armor, got only +%d (%d vs %d)", diff, dmgLv6Build, dmgLv6)
 	}
 }
 
