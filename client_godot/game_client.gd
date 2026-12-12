@@ -5979,10 +5979,10 @@ const RC_BATTLE: bool = false
 const RC_DONE: Array[String] = ["hall", "room", "battle"]
 static var rc_battle: bool = true
 const RC_CODES: Array[int] = [1006, -1]
-const RC_MAX: int = 5
+const RC_MAX: int = 8
 const RC_WINDOW_MS: int = 300000
-const RC_LIMIT_MS: int = 120000
-const RC_WAIT_MS: Array[int] = [1000, 4000, 8000, 15000, 30000]
+const RC_LIMIT_MS: int = 180000
+const RC_WAIT_MS: Array[int] = [1000, 3000, 6000, 10000, 15000, 20000, 25000, 30000]
 const RC_STATUS: String = "Mất kết nối, đang kết nối lại…"
 var rc_clock: Callable
 var _rc_token: String = ""

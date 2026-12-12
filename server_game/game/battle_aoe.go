@@ -52,7 +52,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		mult = 1.0
 	}
 	raw := power * mult
-	if hasAttacker && !ev.NoDamage && ev.TargetMissingPct == 0 && ev.TargetCurrentPct == 0 {
+	if ev.RawOverride > 0 {
+		raw = ev.RawOverride
+	} else if hasAttacker && !ev.NoDamage && ev.TargetMissingPct == 0 && ev.TargetCurrentPct == 0 {
 		raw = attacker.aoeBaseRaw(power, mult, ev.School, now)
 	}
 
@@ -91,10 +93,118 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 
 	var totalLifesteal float64
 	var hpLossHits int
+	var activeWater []WallRect
+	if ev.BlockedByDynamicWater {
+		for _, dw := range bs.MapFeat.DynamicWalls {
+			if dw.ExpiresAt > now {
+				activeWater = append(activeWater, dw.Rect)
+			}
+		}
+	}
+	splitDiv := 1.0
+	if ev.SplitByHitCount {
+		splitCount := 0
+		for memberID, state := range bs.States {
+			if !state.Alive || state.Camp == ownerCamp || memberID == ownerID {
+				continue
+			}
+			if hasActiveBuffTemplateLocked(state, 371306, now) || hasActiveBuffTemplateLocked(state, 371401, now) || hasActiveBuffTemplateLocked(state, 367303, now) || hasActiveBuffTemplateLocked(state, 357402, now) {
+				continue
+			}
+			if ev.HitSet != nil && ev.HitSet[memberID] {
+				continue
+			}
+			if ev.TargetID != 0 && memberID != ev.TargetID {
+				continue
+			}
+			if ev.RequireTargetBuff != 0 {
+				hasReq := false
+				if state.ActiveBuffs != nil {
+					for _, ab := range state.ActiveBuffs {
+						if ab.TemplateID == ev.RequireTargetBuff && (ev.RequireTargetBuffCaster == 0 || ab.CasterID == ev.RequireTargetBuffCaster) && (ab.ExpiresAt == 0 || now < ab.ExpiresAt) {
+							hasReq = true
+							break
+						}
+					}
+				}
+				if !hasReq {
+					continue
+				}
+			}
+			if ev.ExcludeTargetID != 0 && memberID == ev.ExcludeTargetID {
+				continue
+			}
+			pos := positions[memberID]
+			playerPad := HitboxRadius
+			if ev.ExactCenter {
+				playerPad = 0
+			}
+			if ev.TargetID == 0 && (pos == nil || !inShape(float64(pos.X), float64(pos.Y), playerPad)) {
+				continue
+			}
+			if len(activeWater) > 0 && pos != nil {
+				if blocked, frac := SegmentHitsWall(activeWater, sx, sy, float64(pos.X), float64(pos.Y)); blocked && frac <= 1.0 {
+					continue
+				}
+			}
+			splitCount++
+		}
+		if !ev.SkipNPCs {
+			for npcID, npc := range bs.NPCs {
+				if !npc.Alive || npc.DamageImmune || npc.Untargetable || npc.MaxHP < 0 || (npc.Camp != 0 && npc.Camp == ownerCamp) || bs.isBaseLockedByTurretsLocked(npc) {
+					continue
+				}
+				if ev.HitSet != nil && ev.HitSet[npcID] {
+					continue
+				}
+				if ev.TargetID != 0 && npcID != ev.TargetID {
+					continue
+				}
+				if ev.ExcludeTargetID != 0 && npcID == ev.ExcludeTargetID {
+					continue
+				}
+				if ev.TargetID == 0 && !ev.Basic && !bs.Mode.IsPve && bs.Mode.PveState == nil && npc.PvpKind == "" && (npc.Type == 1 || npc.Type == 5 || npc.Type == 6) {
+					continue
+				}
+				isStructure := bs.isStructureNPCLocked(npc)
+				if ev.SkipStructures && isStructure {
+					continue
+				}
+				halfW := float64(npc.Width) / 2.0
+				if halfW <= 0 {
+					halfW = 36
+				}
+				halfH := float64(npc.Height) / 2.0
+				if halfH <= 0 {
+					halfH = 36
+				}
+				npcRadius := math.Max(halfW, halfH)
+				if ev.ExactCenter {
+					npcRadius = 0
+				}
+				if ev.TargetID == 0 && !inShape(float64(npc.X), float64(npc.Y), npcRadius) {
+					continue
+				}
+				if len(activeWater) > 0 {
+					if blocked, frac := SegmentHitsWall(activeWater, sx, sy, float64(npc.X), float64(npc.Y)); blocked && frac <= 1.0 {
+						continue
+					}
+				}
+				splitCount++
+			}
+		}
+		if splitCount > 1 {
+			splitDiv = float64(splitCount)
+			raw /= splitDiv
+		}
+	}
 
 	// 1. Check enemy players
 	for memberID, state := range bs.States {
 		if !state.Alive || state.Camp == ownerCamp || memberID == ownerID {
+			continue
+		}
+		if hasActiveBuffTemplateLocked(state, 371306, now) || hasActiveBuffTemplateLocked(state, 371401, now) || hasActiveBuffTemplateLocked(state, 367303, now) || hasActiveBuffTemplateLocked(state, 357402, now) {
 			continue
 		}
 		if ev.HitSet != nil && ev.HitSet[memberID] {
@@ -103,15 +213,55 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if ev.TargetID != 0 && memberID != ev.TargetID {
 			continue
 		}
+		if ev.RequireTargetBuff != 0 {
+			hasReq := false
+			if state.ActiveBuffs != nil {
+				for _, ab := range state.ActiveBuffs {
+					if ab.TemplateID == ev.RequireTargetBuff && (ev.RequireTargetBuffCaster == 0 || ab.CasterID == ev.RequireTargetBuffCaster) && (ab.ExpiresAt == 0 || now < ab.ExpiresAt) {
+						hasReq = true
+						break
+					}
+				}
+			}
+			if !hasReq {
+				continue
+			}
+		}
 		if ev.ExcludeTargetID != 0 && memberID == ev.ExcludeTargetID {
 			continue
 		}
 		pos := positions[memberID]
-		if ev.TargetID == 0 && (pos == nil || !inShape(float64(pos.X), float64(pos.Y), HitboxRadius)) {
+		playerPad := HitboxRadius
+		if ev.ExactCenter {
+			playerPad = 0
+		}
+		if ev.TargetID == 0 && (pos == nil || !inShape(float64(pos.X), float64(pos.Y), playerPad)) {
 			continue
+		}
+		if len(activeWater) > 0 && pos != nil {
+			if blocked, frac := SegmentHitsWall(activeWater, sx, sy, float64(pos.X), float64(pos.Y)); blocked && frac <= 1.0 {
+				continue
+			}
 		}
 		if ev.HitSet != nil {
 			ev.HitSet[memberID] = true
+		}
+		for _, preID := range ev.PreHitBuffs {
+			bf := BuffEvent{TargetID: memberID, CasterID: ownerID, TemplateID: preID, InstID: preID, Stacks: 1}
+			if applied, instID, stacks := bs.applyBuffLocked(bf, ownerID, now); applied {
+				var dur uint32
+				if tpl, ok := GetBuffTemplate(preID); ok && tpl.PersistTime > 0 {
+					dur = uint32(tpl.PersistTime)
+				}
+				result.Buffs = append(result.Buffs, BuffEvent{
+					TargetID:   memberID,
+					CasterID:   ownerID,
+					TemplateID: preID,
+					InstID:     instID,
+					Stacks:     stacks,
+					DurationMS: dur,
+				})
+			}
 		}
 		if !ev.RequireHPLossForCallback {
 			hitPlayers = append(hitPlayers, memberID)
@@ -135,13 +285,13 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			if missing < 0 {
 				missing = 0
 			}
-			hitRaw = float64(missing) * ev.TargetMissingPct
+			hitRaw = float64(missing) * ev.TargetMissingPct / splitDiv
 		} else if ev.TargetCurrentPct > 0 {
-			hitRaw = float64(state.HP) * ev.TargetCurrentPct
+			hitRaw = float64(state.HP) * ev.TargetCurrentPct / splitDiv
 		}
 		if ev.MarkBuff != 0 && (ev.MarkBonusMult > 0 || ev.MarkBonusPerStack > 0) {
 			for _, b := range state.ActiveBuffs {
-				if b.TemplateID == ev.MarkBuff && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
+				if b.TemplateID == ev.MarkBuff && (!ev.MarkRequireCaster || b.CasterID == ownerID) && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
 					if ev.MarkBonusPerStack > 0 {
 						st := b.Stacks
 						if st < 1 {
@@ -184,6 +334,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			defBonusFlat += float64(state.BonusArmor)
 		}
 		reductions, incomingBonus := DamageModifiersLocked(state, ev.Basic, now)
+		if hasAttacker {
+			if atkRed := AttackerDamageReductionsLocked(attacker, memberID, now); len(atkRed) > 0 {
+				reductions = append(reductions, atkRed...)
+			}
+		}
 		critChance := critBonus
 		if critChance > 1.0 {
 			critChance = 1.0
@@ -198,6 +353,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		var damage int32
 		var isCrit bool
 		var immune bool
+		var primaryImmune bool
 		if ev.NoDamage {
 			immune = state.DamageImmuneUntil > now
 		} else {
@@ -221,14 +377,22 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			if damage < 1 {
 				damage = 1
 			}
-			damage, immune = applyDefenseModifiers(state, damage, now, ev.School)
+			damage, immune = applyDefenseModifiersEx(attacker, state, damage, now, ev.School, ev.Basic)
 			if !immune && absorbSkillDamageToHeal(state, memberID, damage, !ev.Basic, now, &result) {
 				immune = true
 			}
+			if !immune && damage > 0 && bs.checkPreDamageBlockLocked(state, memberID, ownerID, ev.Basic, ev.Periodic, ev.School, damage, now, &result) {
+				immune = true
+				if !ev.RequireHPLossForCallback && len(hitPlayers) > 0 && hitPlayers[len(hitPlayers)-1] == memberID {
+					hitPlayers = hitPlayers[:len(hitPlayers)-1]
+				}
+			}
 		}
-		if immune {
+		allowExtraOnly := immune && ev.ExtraTrueMissingPct > 0 && !ev.NoDamage && now >= state.DamageImmuneUntil && !IsSchoolImmuneLocked(state, "true", now) && IsSchoolImmuneLocked(state, ev.School, now)
+		if immune && !allowExtraOnly {
 			continue
 		}
+		primaryImmune = immune
 		if ev.StripEnemyDefenses && state.ActiveBuffs != nil {
 			for id, b := range state.ActiveBuffs {
 				if b.ExpiresAt > 0 && now >= b.ExpiresAt {
@@ -256,9 +420,18 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			if !isCCImmuneLocked(state, now) {
 				destX, destY := ev.PushDestX, ev.PushDestY
 				if ev.PushDist > 0 {
-					endX := pos.X + (ev.DestX - ev.StartX)
-					endY := pos.Y + (ev.DestY - ev.StartY)
-					destX, destY = Aimed(pos.X, pos.Y, endX, endY, ev.PushDist, true)
+					if ev.StartX == ev.DestX && ev.StartY == ev.DestY {
+						if pos.X == ev.StartX && pos.Y == ev.StartY {
+							destX, destY = pos.X+ev.PushDist, pos.Y
+						} else {
+							radialDist := math.Hypot(float64(pos.X-ev.StartX), float64(pos.Y-ev.StartY)) + float64(ev.PushDist)
+							destX, destY = Aimed(ev.StartX, ev.StartY, pos.X, pos.Y, int16(math.Round(radialDist)), true)
+						}
+					} else {
+						endX := pos.X + (ev.DestX - ev.StartX)
+						endY := pos.Y + (ev.DestY - ev.StartY)
+						destX, destY = Aimed(pos.X, pos.Y, endX, endY, ev.PushDist, true)
+					}
 				} else if ev.PushMaxDist > 0 {
 					destX, destY = Aimed(pos.X, pos.Y, ev.PushDestX, ev.PushDestY, ev.PushMaxDist, false)
 				} else if ev.PushStopDist > 0 {
@@ -338,6 +511,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			}
 		}
 		if !ev.NoDamage && executeNow {
+			if tryKiritoPreLethalRescueLocked(state, memberID, ownerID, ev.School, !ev.Basic, state.Shield+state.HP, true, now, &result) {
+				continue
+			}
 			damage = state.HP
 			if damage < 1 {
 				damage = 1
@@ -369,7 +545,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					CasterID: ownerID,
 				})
 			}
-			if checkDeathRescueLocked(state, memberID, now, &result) {
+			if checkDeathRescueExLocked(state, memberID, hpBefore, now, &result) {
 				if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 					result.TakeDamages[n-1].Rescued = true
 				}
@@ -379,96 +555,180 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				}
 				bs.handlePlayerKillDeathLocked(memberID, ownerID, ev.Template, pos.X, pos.Y, now, false, &result)
 			}
-		} else if !ev.NoDamage && damage > 0 {
-			result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
-				TargetID:   memberID,
-				AttackerID: ownerID,
-				Damage:     damage,
-				School:     ev.School,
-				IsSkill:    !ev.Basic,
-			})
-
+		} else {
 			hpBefore := state.HP
-			shieldAbsorbed := int32(0)
-			if state.Shield > 0 {
-				if state.Shield >= damage {
-					state.Shield -= damage
-					shieldAbsorbed = damage
-					damage = 0
-				} else {
-					shieldAbsorbed = state.Shield
-					damage -= state.Shield
-					state.Shield = 0
+			preHitMissing := state.MaxHP - hpBefore
+			if preHitMissing < 0 {
+				preHitMissing = 0
+			}
+			var hpLoss int32
+			if !ev.NoDamage && damage > 0 && !primaryImmune {
+				if tryKiritoPreLethalRescueLocked(state, memberID, ownerID, ev.School, !ev.Basic, damage, false, now, &result) {
+					continue
 				}
+				result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+					TargetID:   memberID,
+					AttackerID: ownerID,
+					Damage:     damage,
+					School:     ev.School,
+					IsSkill:    !ev.Basic,
+				})
+
+				shieldAbsorbed, brokenIDs := absorbShieldLocked(state, memberID, &damage, now, &result)
 				if shieldAbsorbed > 0 && state.Shield == 0 {
 					if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 						result.TakeDamages[n-1].ShieldBroken = true
 					}
-					result.Buffs = append(result.Buffs, ClearCaptainShieldBuffsLocked(state, memberID)...)
 				}
-				result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{
-					ObjID:  memberID,
-					Shield: state.Shield,
-				})
-			}
-
-			state.HP -= damage
-			if state.HP < 0 {
-				state.HP = 0
-			}
-			hpLoss := hpBefore - state.HP
-			if hpLoss > 0 {
-				hpLossHits++
-				if ev.RequireHPLossForCallback {
-					hitPlayers = append(hitPlayers, memberID)
-				}
-			}
-			bs.recordAssistDamageLocked(memberID, ownerID, hpLoss, now)
-			if hasAttacker {
-				attacker.DamageOut += shieldAbsorbed + hpLoss
-				if hpLoss > 0 && attacker.Alive {
-					vampPct := attacker.SkillLifesteal
-					if ev.Basic {
-						vampPct = attacker.BasicLifesteal + AttrBonusLocked(attacker, now, AttrLifesteal)
-					}
-					if vampHeal := LifestealAmount(hpLoss, vampPct); vampHeal > 0 {
-						bs.ApplyHealLocked(ownerID, vampHeal, ownerID, now, &result)
-					}
-				}
-			}
-			state.DamageIn += shieldAbsorbed + hpLoss
-			if ev.Lifesteal > 0 && hpLoss > 0 {
-				totalLifesteal += float64(hpLoss) * ev.Lifesteal
-			}
-
-			result.HpChanges = append(result.HpChanges, HpChangeEvent{
-				ObjID: memberID,
-				HP:    state.HP,
-			})
-			hpDelta := state.HP - hpBefore
-			if hpDelta != 0 || shieldAbsorbed > 0 {
-				delta := hpDelta
-				if shieldAbsorbed > 0 && delta == 0 {
-					delta = -shieldAbsorbed
-				}
-				result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
-					ObjID:    memberID,
-					Delta:    delta,
-					Crit:     isCrit,
-					CasterID: ownerID,
-				})
-			}
-
-			if state.HP <= 0 {
-				if checkDeathRescueLocked(state, memberID, now, &result) {
+				if len(brokenIDs) > 0 {
 					if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
-						result.TakeDamages[n-1].Rescued = true
+						result.TakeDamages[n-1].BrokenShieldIDs = append(result.TakeDamages[n-1].BrokenShieldIDs, brokenIDs...)
 					}
-				} else {
-					if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
-						result.TakeDamages[n-1].Killed = true
+				}
+
+				state.HP -= damage
+				if state.HP < 0 {
+					state.HP = 0
+				}
+				hpLoss = hpBefore - state.HP
+				if hpLoss > 0 {
+					hpLossHits++
+					if ev.RequireHPLossForCallback {
+						hitPlayers = append(hitPlayers, memberID)
 					}
-					bs.handlePlayerKillDeathLocked(memberID, ownerID, ev.Template, pos.X, pos.Y, now, false, &result)
+				}
+				bs.recordAssistDamageLocked(memberID, ownerID, hpLoss, now)
+				if hasAttacker {
+					attacker.DamageOut += shieldAbsorbed + hpLoss
+					if hpLoss > 0 && attacker.Alive {
+						vampPct := attacker.SkillLifesteal
+						if ev.Basic {
+							vampPct = attacker.BasicLifesteal + AttrBonusLocked(attacker, now, AttrLifesteal)
+						}
+						if vampHeal := LifestealAmount(hpLoss, vampPct); vampHeal > 0 {
+							bs.ApplyHealLocked(ownerID, vampHeal, ownerID, now, &result)
+						}
+					}
+				}
+				state.DamageIn += shieldAbsorbed + hpLoss
+				if ev.Lifesteal > 0 && hpLoss > 0 {
+					totalLifesteal += float64(hpLoss) * ev.Lifesteal
+				}
+
+				result.HpChanges = append(result.HpChanges, HpChangeEvent{
+					ObjID: memberID,
+					HP:    state.HP,
+				})
+				hpDelta := state.HP - hpBefore
+				if hpDelta != 0 || shieldAbsorbed > 0 {
+					delta := hpDelta
+					if shieldAbsorbed > 0 && delta == 0 {
+						delta = -shieldAbsorbed
+					}
+					result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
+						ObjID:    memberID,
+						Delta:    delta,
+						Crit:     isCrit,
+						CasterID: ownerID,
+					})
+				}
+
+				if state.HP <= 0 {
+					if checkDeathRescueExLocked(state, memberID, hpBefore, now, &result) {
+						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+							result.TakeDamages[n-1].Rescued = true
+						}
+					} else {
+						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+							result.TakeDamages[n-1].Killed = true
+						}
+						bs.handlePlayerKillDeathLocked(memberID, ownerID, ev.Template, pos.X, pos.Y, now, false, &result)
+					}
+				}
+			}
+			if ev.ExtraTrueMissingPct > 0 && state.Alive && preHitMissing > 0 && !IsSchoolImmuneLocked(state, "true", now) && state.DamageImmuneUntil <= now {
+				extraRaw := float64(preHitMissing) * ev.ExtraTrueMissingPct / splitDiv
+				extraF := CalculateDamage(DamageParams{
+					Raw:           extraRaw,
+					School:        "true",
+					IncomingBonus: incomingBonus,
+					Reductions:    reductions,
+				})
+				extraDmg := int32(extraF)
+				if extraDmg < 1 {
+					extraDmg = 1
+				}
+				if bs.checkPreDamageBlockLocked(state, memberID, ownerID, false, ev.Periodic, "true", extraDmg, now, &result) {
+					extraDmg = 0
+				}
+				if extraDmg > 0 && tryKiritoPreLethalRescueLocked(state, memberID, ownerID, "true", true, extraDmg, false, now, &result) {
+					extraDmg = 0
+				}
+				if extraDmg > 0 {
+					result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+						TargetID:   memberID,
+						AttackerID: ownerID,
+						Damage:     extraDmg,
+						School:     "true",
+						IsSkill:    true,
+					})
+					exHPBefore := state.HP
+					exShield, exBrokenIDs := absorbShieldLocked(state, memberID, &extraDmg, now, &result)
+					if exShield > 0 && state.Shield == 0 {
+						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+							result.TakeDamages[n-1].ShieldBroken = true
+						}
+					}
+					if len(exBrokenIDs) > 0 {
+						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+							result.TakeDamages[n-1].BrokenShieldIDs = append(result.TakeDamages[n-1].BrokenShieldIDs, exBrokenIDs...)
+						}
+					}
+					state.HP -= extraDmg
+					if state.HP < 0 {
+						state.HP = 0
+					}
+					exLoss := exHPBefore - state.HP
+					if exLoss > 0 {
+						if hpLoss == 0 {
+							hpLossHits++
+							if ev.RequireHPLossForCallback && !containsMember(hitPlayers, memberID) {
+								hitPlayers = append(hitPlayers, memberID)
+							}
+						}
+					}
+					bs.recordAssistDamageLocked(memberID, ownerID, exLoss, now)
+					if hasAttacker {
+						attacker.DamageOut += exShield + exLoss
+					}
+					state.DamageIn += exShield + exLoss
+					result.HpChanges = append(result.HpChanges, HpChangeEvent{
+						ObjID: memberID,
+						HP:    state.HP,
+					})
+					exDelta := state.HP - exHPBefore
+					if exShield > 0 && exDelta == 0 {
+						exDelta = -exShield
+					}
+					if exDelta != 0 {
+						result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
+							ObjID:    memberID,
+							Delta:    exDelta,
+							CasterID: ownerID,
+						})
+					}
+					if state.HP <= 0 {
+						if checkDeathRescueExLocked(state, memberID, exHPBefore, now, &result) {
+							if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+								result.TakeDamages[n-1].Rescued = true
+							}
+						} else {
+							if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
+								result.TakeDamages[n-1].Killed = true
+							}
+							bs.handlePlayerKillDeathLocked(memberID, ownerID, ev.Template, pos.X, pos.Y, now, false, &result)
+						}
+					}
 				}
 			}
 		}
@@ -487,16 +747,22 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			npcRaw *= cm
 		}
 		for npcID, npc := range bs.NPCs {
-		if !npc.Alive || (npc.Camp != 0 && npc.Camp == ownerCamp) {
+		if !npc.Alive || npc.DamageImmune || npc.Untargetable || npc.MaxHP < 0 || (npc.Camp != 0 && npc.Camp == ownerCamp) || bs.isBaseLockedByTurretsLocked(npc) {
+			continue
+		}
+		if ev.HitSet != nil && ev.HitSet[npcID] {
+			continue
+		}
+		if ev.TargetID != 0 && npcID != ev.TargetID {
 			continue
 		}
 		if ev.ExcludeTargetID != 0 && npcID == ev.ExcludeTargetID {
 			continue
 		}
-		if !ev.Basic && !bs.Mode.IsPve && bs.Mode.PveState == nil && (npc.Type == 1 || npc.Type == 5 || npc.Type == 6) {
+		if ev.TargetID == 0 && !ev.Basic && !bs.Mode.IsPve && bs.Mode.PveState == nil && npc.PvpKind == "" && (npc.Type == 1 || npc.Type == 5 || npc.Type == 6) {
 			continue
 		}
-		isStructure := npc.Template == 20006 || npc.Template == 20017 || npc.Template == 353201 || (bs.Mode.PveState == nil && (npc.Type == 3 || npc.Type == 4))
+		isStructure := bs.isStructureNPCLocked(npc)
 		if ev.SkipStructures && isStructure {
 			continue
 		}
@@ -509,89 +775,155 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			halfH = 36
 		}
 		npcRadius := math.Max(halfW, halfH)
-		if !inShape(float64(npc.X), float64(npc.Y), npcRadius) {
+		if ev.ExactCenter {
+			npcRadius = 0
+		}
+		if ev.TargetID == 0 && !inShape(float64(npc.X), float64(npc.Y), npcRadius) {
 			continue
 		}
-		var npcDmg int32
-		if npc.Type == 3 || npc.Type == 4 || npc.Type == 6 {
-			dmgF := npcRaw
-			if ev.StructureDmgMult > 0 && isStructure {
-				dmgF *= ev.StructureDmgMult
-			}
-			if ev.MinionDmgMult > 0 && npc.Type == 6 {
-				dmgF *= ev.MinionDmgMult
-			}
-			if ev.School != "true" && npc.Armor > 0 {
-				ea := EffectiveArmorEx(float64(npc.Armor), 0, 0, 0, 0, pierce)
-				dmgF *= ArmorMultiplier(ea)
-			}
-			npcDmg = int32(math.Round(dmgF))
-		} else {
-			npcDmg = npc.MaxHP / 4
-		}
-		if npcDmg < 1 {
-			npcDmg = 1
-		}
-		npcHPBefore := npc.HP
-		npc.HP -= npcDmg
-		if npc.HP <= 0 {
-			npc.HP = 0
-			npc.Alive = false
-			if npcHPBefore > 0 {
-				bs.rewardNPCDeathLocked(ownerID, npc, &result)
+		if len(activeWater) > 0 {
+			if blocked, frac := SegmentHitsWall(activeWater, sx, sy, float64(npc.X), float64(npc.Y)); blocked && frac <= 1.0 {
+				continue
 			}
 		}
-		if ev.Lifesteal > 0 && npcHPBefore > npc.HP {
-			if ev.NPCLifesteal {
-				totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal
-			} else if ev.NonTankLifestealHalf {
-				totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal * 0.5
+			var npcDmg int32
+			if npc.Type == 3 || npc.Type == 4 || npc.Type == 6 || npc.PvpKind != "" {
+				dmgF := npcRaw
+				if ev.TargetMissingPct > 0 {
+					missing := npc.MaxHP - npc.HP
+					if missing < 0 {
+						missing = 0
+					}
+					dmgF = float64(missing) * ev.TargetMissingPct / splitDiv
+				}
+				if ev.StructureDmgMult > 0 && isStructure {
+					dmgF *= ev.StructureDmgMult
+				}
+				if ev.MinionDmgMult > 0 && npc.Type == 6 {
+					dmgF *= ev.MinionDmgMult
+				}
+				targetArmor := float64(npc.Armor)
+				if ev.School == "energy" && npc.EnergyArmor > 0 {
+					targetArmor = float64(npc.EnergyArmor)
+				}
+				npcInverseArmor := hasAttacker && attacker.TankID == 10000078 && ev.School == "physical"
+				if ev.School != "true" && targetArmor > 0 {
+					if npcInverseArmor {
+						ea := EffectiveArmorEx(targetArmor, 0, 0, 0, 0, 0)
+						if ea > 0 {
+							dmgF *= 1.0 + ea/(ArmorConstant+ea)
+						}
+					} else {
+						ea := EffectiveArmorEx(targetArmor, 0, 0, 0, 0, pierce)
+						dmgF *= ArmorMultiplier(ea)
+					}
+				}
+				if npc.PvpKind == "bomb_cart" && bs.isBombCartEscortedLocked(npc, positions, now) {
+					dmgF *= 0.10
+				}
+				npcDmg = int32(math.Round(dmgF))
+			} else {
+				npcDmg = npc.MaxHP / 4
 			}
-		}
-		result.HpChanges = append(result.HpChanges, HpChangeEvent{
-			ObjID: npc.ID,
-			HP:    npc.HP,
-		})
-		// Fly text for base/turret — skip destructible items (type 1, 5, 6)
-		if npc.Type != 1 && npc.Type != 5 && npc.Type != 6 {
-			result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
-				ObjID:    npc.ID,
-				Delta:    -npcDmg,
-				Crit:     npcCrit,
-				CasterID: ownerID,
+			if npcDmg < 1 {
+				npcDmg = 1
+			}
+			npcHPBefore := npc.HP
+			preNPCMissing := npc.MaxHP - npcHPBefore
+			if preNPCMissing < 0 {
+				preNPCMissing = 0
+			}
+			npc.HP -= npcDmg
+			if ev.ExtraTrueMissingPct > 0 && npc.HP > 0 && (npc.Type == 3 || npc.Type == 4 || npc.Type == 6 || npc.PvpKind != "") && preNPCMissing > 0 {
+				exF := float64(preNPCMissing) * ev.ExtraTrueMissingPct / splitDiv
+				if ev.StructureDmgMult > 0 && isStructure {
+					exF *= ev.StructureDmgMult
+				}
+				if ev.MinionDmgMult > 0 && npc.Type == 6 {
+					exF *= ev.MinionDmgMult
+				}
+				if npc.PvpKind == "bomb_cart" && bs.isBombCartEscortedLocked(npc, positions, now) {
+					exF *= 0.10
+				}
+				if ex := int32(math.Round(exF)); ex > 0 {
+					npc.HP -= ex
+					npcDmg += ex
+				}
+			}
+			if npcHPBefore > npc.HP {
+				result.AreaNPCsHit++
+				if bs.isMonsterNPCLocked(npc) {
+					result.AreaHitMonsters = append(result.AreaHitMonsters, npc.ID)
+				}
+				if ev.CountNPCHitsInCallback {
+					hpLossHits++
+				}
+			}
+			if npc.HP <= 0 {
+				npc.HP = 0
+				npc.Alive = false
+				if npcHPBefore > 0 {
+					bs.rewardNPCDeathLocked(ownerID, npc, &result)
+					bs.onPvpNPCDeathLocked(ownerID, npc, now, &result)
+				}
+			}
+			if ev.Lifesteal > 0 && npcHPBefore > npc.HP {
+				if ev.NPCLifesteal {
+					totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal
+				} else if ev.NonTankLifestealHalf {
+					totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal * 0.5
+				}
+			}
+			result.HpChanges = append(result.HpChanges, HpChangeEvent{
+				ObjID: npc.ID,
+				HP:    npc.HP,
 			})
-		}
-		result.NPCDamages = append(result.NPCDamages, NPCDamageEvent{
-			NpcID: npcID,
-			HP:    npc.HP,
-			Dead:  !npc.Alive,
-			X:     npc.X,
-			Y:     npc.Y,
-		})
-		if !npc.Alive {
-			if bs.Mode.PveState != nil && npc.Camp == 2 {
-				bs.Mode.PveState.OnNPCDeath(npc.ID, npc.Template)
-			}
-			result.RemovedObjects = append(result.RemovedObjects, npc.ID)
-			if npc.Type == 1 {
-				bs.SpawnDropAtLocked(npc.X, npc.Y, 0.30, &result)
-			}
-			if npc.Type == 6 && npc.RepairTarget != 0 {
-				result.Buffs = append(result.Buffs, BuffEvent{
-					Remove: true, TargetID: npc.RepairTarget, InstID: 10,
+			// Fly text for base/turret — skip destructible items (type 1, 5, 6)
+			if npc.Type != 1 && npc.Type != 5 && npc.Type != 6 {
+				result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{
+					ObjID:    npc.ID,
+					Delta:    -npcDmg,
+					Crit:     npcCrit,
+					CasterID: ownerID,
 				})
-				npc.RepairTarget = 0
-				npc.RepairTicksLeft = 0
 			}
-			if npc.Type == 3 && (npc.Camp == 1 || npc.Camp == 2) {
-				winner := uint8(3 - npc.Camp)
-				bs.Finished = true
-				bs.Winner = winner
-				result.GameOver = true
-				result.Winner = winner
-				result.Scores = bs.Scores
-				result.ElapsedMS = int32(now - bs.StartTime)
-			}
+			result.NPCDamages = append(result.NPCDamages, NPCDamageEvent{
+				NpcID: npcID,
+				HP:    npc.HP,
+				Dead:  !npc.Alive,
+				X:     npc.X,
+				Y:     npc.Y,
+			})
+			if !npc.Alive {
+				if bs.Mode.PveState != nil && npc.Camp == 2 {
+					bs.Mode.PveState.OnNPCDeath(npc.ID, npc.Template)
+				}
+				result.RemovedObjects = append(result.RemovedObjects, npc.ID)
+				if npc.Type == 1 && !npc.NoDrop {
+					bs.SpawnDropAtLocked(npc.X, npc.Y, 0.30, &result)
+					if bs.MapID == 1 {
+						bs.onMayaCrateDestroyedLocked(npc.X, npc.Y, positions, now, &result)
+					}
+				}
+				if npc.Type == 6 && npc.RepairTarget != 0 {
+					result.Buffs = append(result.Buffs, BuffEvent{
+						Remove: true, TargetID: npc.RepairTarget, InstID: 10,
+					})
+					npc.RepairTarget = 0
+					npc.RepairTicksLeft = 0
+				}
+				if npc.Type == 4 && (bs.MapID == 333 || (bs.MapID == 174 && (npc.Template == 1000002 || npc.Template == 1000102))) {
+					bs.onMap333TurretDestroyedLocked(npc.Camp, &result)
+				}
+				if npc.Type == 3 && (npc.Camp == 1 || npc.Camp == 2) {
+					winner := uint8(3 - npc.Camp)
+					bs.Finished = true
+					bs.Winner = winner
+					result.GameOver = true
+					result.Winner = winner
+					result.Scores = bs.Scores
+					result.ElapsedMS = int32(now - bs.StartTime)
+				}
 			}
 		}
 	}
@@ -667,7 +999,17 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		}
 	}
 
+	result.AreaHPLossHits = hpLossHits
 	return result, hitPlayers
+}
+
+func containsMember(list []uint32, id uint32) bool {
+	for _, v := range list {
+		if v == id {
+			return true
+		}
+	}
+	return false
 }
 
 // tickFlags updates capture progress and periodic occupy scoring (occupy_rules.py).

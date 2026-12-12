@@ -6,103 +6,131 @@ import (
 )
 
 // VolleyBudget caps cumulative raw damage per target across a multi-projectile volley.
+// SharedHits optionally ensures a target struck or blocked by one pellet is skipped by all remaining pellets.
 type VolleyBudget struct {
-	MaxRaw float64
-	Used   map[uint32]float64
+	MaxRaw     float64
+	Used       map[uint32]float64
+	SharedHits map[uint32]bool
 }
 
 // FireEvent represents a single projectile emitted by an actor (m_fireVec in 1564).
 type FireEvent struct {
-	Template       uint32
-	StartX         int16
-	StartY         int16
-	DestX          int16
-	DestY          int16
-	Speed          int16
-	LifeMS         int64         // optional fixed bullet lifetime ms (0 = compute from dist/speed)
-	DamageMult     float64       // damage multiplier (0 = use 1.0); skill bullets can be 1.5x, 2.0x, etc.
-	RawOverride    float64       // optional fixed raw damage (e.g. Panda Space reflect = 0.5 * attacker.Attack)
-	School         string        // "physical" or "energy" (empty = infer from EffectTemplate.HarmType)
-	Reflected      bool          // true = reflected damage (cannot trigger another reflect)
-	Basic          bool          // true = basic attack (eligible for crit)
-	ForceCrit      bool          // true = guaranteed critical hit (e.g. Lu Bu enhanced basic after skill)
-	CritMultiplier float64       // custom crit multiplier (0 = use default 2.0)
-	Piercing       bool          // true = bullet passes through enemies (hits all, not just first)
-	PierceDecay    float64       // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit (e.g. 0.5)
-	ThroughWalls   bool          // true = bullet ignores static map walls
-	SkipStructures   bool          // true = bullet does not damage structures/turrets/bases
-	StructureDmgMult float64       // if > 0, multiply damage against structures/turrets/bases by this factor
-	IgnoreActors   bool          // true = bullet passes through tanks/NPCs until destination or wall (e.g. Groot E)
-	HitRadius            float64 // optional custom contact radius (0 = default HitboxRadius)
-	MinionDmgMult        float64 // if > 0, multiply damage against minions (npc.Type == 6) by this factor
-	TargetID             uint32  // non-zero = homing missile tracking this target ID
-	ReturnToCaster       bool    // true = boomerang bullet steers toward OwnerID while piercing enemies
-	BlockEndsBullet      bool    // true = projectile block destroys bullet immediately (even if Piercing)
+	Template             uint32
+	StartX               int16
+	StartY               int16
+	DestX                int16
+	DestY                int16
+	Speed                int16
+	LifeMS               int64                               // optional fixed bullet lifetime ms (0 = compute from dist/speed)
+	DamageMult           float64                             // damage multiplier (0 = use 1.0); skill bullets can be 1.5x, 2.0x, etc.
+	RawOverride          float64                             // optional fixed raw damage (e.g. Panda Space reflect = 0.5 * attacker.Attack)
+	School               string                              // "physical" or "energy" (empty = infer from EffectTemplate.HarmType)
+	Reflected            bool                                // true = reflected damage (cannot trigger another reflect)
+	Basic                bool                                // true = basic attack (eligible for crit)
+	SkipMapAmmo          bool                                // true = extra shot spawned by map ammo 105/106; do not re-consume ammo
+	ForceCrit            bool                                // true = guaranteed critical hit (e.g. Lu Bu enhanced basic after skill)
+	CritMultiplier       float64                             // custom crit multiplier (0 = use default 2.0)
+	Piercing             bool                                // true = bullet passes through enemies (hits all, not just first)
+	PierceDecay          float64                             // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit (e.g. 0.5)
+	ThroughWalls         bool                                // true = bullet ignores static map walls
+	StopAtWalls          bool                                // true = piercing bullet stops at static map walls instead of passing through
+	SkipStructures       bool                                // true = bullet does not damage structures/turrets/bases
+	StructureDmgMult     float64                             // if > 0, multiply damage against structures/turrets/bases by this factor
+	IgnoreActors         bool                                // true = bullet passes through tanks/NPCs until destination or wall (e.g. Groot E)
+	SkipCollision        bool                                // true = visual/managed lifecycle bullet; skip bs.Bullets registration
+	HitRadius            float64                             // optional custom contact radius (0 = default HitboxRadius)
+	MinionDmgMult        float64                             // if > 0, multiply damage against minions (npc.Type == 6) by this factor
+	TargetID             uint32                              // non-zero = homing missile tracking this target ID
+	ReturnToCaster       bool                                // true = boomerang bullet steers toward OwnerID while piercing enemies
+	BlockEndsBullet      bool                                // true = projectile block destroys bullet immediately (even if Piercing)
+	OnSpawned            func(bulletID uint32)               // optional callback invoked with the allocated bullet ID
 	OnEnd                func(endX, endY int16) ActionResult // optional callback when bullet reaches natural end (not blocked)
-	Lifesteal            float64       // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
-	NonTankLifestealHalf bool          // if true, bullet hits on non-tank NPCs grant 0.5 * Lifesteal
-	LowHPThreshold float64       // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
-	LowHPBonusMult float64
-	Budget         *VolleyBudget // optional shared per-target raw damage cap across a volley
+	Lifesteal            float64                             // per-skill lifesteal fraction added on top of build lifesteal (0 = none)
+	NonTankLifestealHalf bool                                // if true, bullet hits on non-tank NPCs grant 0.5 * Lifesteal
+	LowHPThreshold       float64                             // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
+	LowHPBonusMult       float64
+	Budget               *VolleyBudget // optional shared per-target raw damage cap across a volley
+	PreHitBuffs          []uint32      // buffs applied to hit target before death resolution (e.g. Zoro passive mark 351111..351113)
+	PreMissingPct        float64       // if > 0, extra true damage = pre-hit target (MaxHP - HP) * PreMissingPct (scaled by StructureDmgMult)
+	RawFixed             bool          // true = RawOverride is final effective raw attack (skip re-applying build/buff ATK in calculateDamageEx)
+	SkipDirectDamage     bool          // true = detect impact + projectile block & emit BulletHits without applying direct bullet damage/debuffs
+	MarkBuff             uint32        // if target has this active buff, multiply raw damage by MarkBonusMult
+	MarkRequireCaster    bool          // if true, MarkBuff only matches buffs cast by bullet OwnerID
+	MarkBonusMult        float64
+	ConsumeMarkOnHit     bool // if true, remove MarkBuff from target on hit & set TargetHasPassiveMark
 }
 
 // AreaHitEvent represents an immediate melee/cone/circle/beam AOE hit evaluated on the server.
 type AreaHitEvent struct {
-	Shape              string // "circle", "cone", "rect"
-	Template           uint32 // skill/effect template ID for kill attribution
-	StartX             int16
-	StartY             int16
-	DestX              int16
-	DestY              int16
-	Radius             float64 // circle/cone radius or rect length
-	HalfWidth          float64 // rect half-width (e.g. 36 for 72px laser)
-	AngleDeg           float64 // cone full angle in degrees (e.g. 180)
-	School             string  // "physical" or "energy"
-	TargetID           uint32  // non-zero = hit only this specific target ID (e.g. Deadpool E2)
-	ExcludeTargetID    uint32  // non-zero = skip this target ID (e.g. splash around primary bullet target)
-	TargetMissingPct   float64 // if > 0, raw damage = target missing HP * TargetMissingPct
-	TargetCurrentPct   float64 // if > 0, raw damage = target current HP * TargetCurrentPct
-	DamageMult         float64
-	NoDamage           bool     // true = utility/CC/mark only; deals 0 damage instead of defaulting to 1.0
-	SkipStructures     bool     // true = do not damage structures/turrets/bases (e.g. Aquaman Space 385301)
-	StructureDmgMult   float64  // if > 0, multiply damage against structures/turrets/bases by this factor (e.g. 0.5)
-	SkipNPCs           bool     // if true, skip destructible NPCs/map props (bs.NPCs) and only hit tank actors
-	MinionDmgMult      float64  // if > 0, multiply damage against minions (npc.Type == 6) by this factor (e.g. 1.5 for Chopper R)
-	Basic              bool     // true = eligible for crit
-	ForceCrit          bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
-	CritMultiplier     float64  // optional crit multiplier override (0 = default 2.0)
+	Shape                    string // "circle", "cone", "rect"
+	Template                 uint32 // skill/effect template ID for kill attribution
+	StartX                   int16
+	StartY                   int16
+	DestX                    int16
+	DestY                    int16
+	Radius                   float64 // circle/cone radius or rect length
+	HalfWidth                float64 // rect half-width (e.g. 36 for 72px laser)
+	AngleDeg                 float64 // cone full angle in degrees (e.g. 180)
+	School                   string  // "physical" or "energy"
+	TargetID                 uint32  // non-zero = hit only this specific target ID (e.g. Deadpool E2)
+	ExcludeTargetID          uint32  // non-zero = skip this target ID (e.g. splash around primary bullet target)
+	ExactCenter              bool    // true = measure distance directly to target/NPC center without hitbox pad (matches Python area=True)
+	BlockedByDynamicWater    bool    // true = skip targets whose line from Start->pos intersects active DynamicWalls
+	CountNPCHitsInCallback   bool    // true = include damaged NPCs in OnAreaHit hitCount
+	TargetMissingPct         float64 // if > 0, raw damage = target missing HP * TargetMissingPct
+	ExtraTrueMissingPct      float64 // if > 0, deals secondary true damage = pre-hit missing HP * ExtraTrueMissingPct
+	SplitByHitCount          bool    // if true, divide primary and ExtraTrueMissingPct damage by total matched targets
+	TargetCurrentPct         float64 // if > 0, raw damage = target current HP * TargetCurrentPct
+	DamageMult               float64
+	RawOverride              float64  // optional fixed raw damage (bypasses school attack stat & buff lookup)
+	NoDamage                 bool     // true = utility/CC/mark only; deals 0 damage instead of defaulting to 1.0
+	SkipStructures           bool     // true = do not damage structures/turrets/bases (e.g. Aquaman Space 385301)
+	StructureDmgMult         float64  // if > 0, multiply damage against structures/turrets/bases by this factor (e.g. 0.5)
+	SkipNPCs                 bool     // if true, skip destructible NPCs/map props (bs.NPCs) and only hit tank actors
+	MinionDmgMult            float64  // if > 0, multiply damage against minions (npc.Type == 6) by this factor (e.g. 1.5 for Chopper R)
+	Basic                    bool     // true = eligible for crit
+	ForceCrit                bool     // true = guaranteed critical hit (e.g. Wukong empowered sweep)
+	CritMultiplier           float64  // optional crit multiplier override (0 = default 2.0)
 	Lifesteal                float64  // fraction of damage healed to caster (e.g. 0.25)
 	NPCLifesteal             bool     // if true, AOE hits on destructible NPCs/turrets/bases also grant full Lifesteal (Wukong 310121)
 	NonTankLifestealHalf     bool     // if true, AOE hits on destructible NPCs grant 0.5 * Lifesteal (Panda Space)
-	HealMissingPct     float64  // fraction of caster's missing HP healed per hit (e.g. 0.15 = 15%)
-	HealPowerMult      float64  // heals caster by power * HealPowerMult per enemy that lost HP (e.g. 0.26 * EnergyAtk)
-	AllyHealMult       float64  // heals living allies (including caster) in shape by power * AllyHealMult (e.g. 1.95 * EnergyAtk)
+	HealMissingPct           float64  // fraction of caster's missing HP healed per hit (e.g. 0.15 = 15%)
+	HealPowerMult            float64  // heals caster by power * HealPowerMult per enemy that lost HP (e.g. 0.26 * EnergyAtk)
+	AllyHealMult             float64  // heals living allies (including caster) in shape by power * AllyHealMult (e.g. 1.95 * EnergyAtk)
 	AllyBuffs                []uint32 // buff template IDs applied to living allies (including caster) in shape
 	StripEnemyDefenses       bool     // removes temporary defense / damage-reduction buffs from hit enemies
 	RequireHPLossForCallback bool     // if true, hitPlayers/OnAreaHit only counts targets that actually lost HP
 	OnHitBuffs               []uint32 // buff template IDs applied to each hit enemy
-	MarkBuff           uint32   // if target has this active buff, multiply raw damage by MarkBonusMult
-	MarkBonusMult      float64
-	MarkBonusPerStack  float64  // if > 0, multiply raw damage by 1 + MarkBonusPerStack*stacks
-	LowHPThreshold     float64  // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
-	LowHPBonusMult     float64
-	ExecuteMaxHPPct    float64  // if > 0 and target.HP <= target.MaxHP*ExecuteMaxHPPct, bypass shield/armor & execute target
-	ExecuteTargetID    uint32   // optional: if non-zero, only this targetID can be executed by ExecuteMaxHPPct
-	PushTargets        bool     // if true, non-CC-immune hit enemies are pushed/pulled to PushDest (or by PushDist along Start->Dest)
-	PushDestX          int16
-	PushDestY          int16
-	PushDist                 int16    // if > 0, push each target PushDist px from its own pos along Start->Dest
-	PushMaxDist              int16    // if > 0, pull/push each target toward PushDest by at most PushMaxDist px
-	PushStopDist             float64  // if > 0, stop pull/push at this distance from PushDest (e.g. Panda E 72px)
-	PushSpeed          int16
-	PushMoveType       uint8
-	WallSlamMissingPct float64                         // if > 0 and PushTargets is clipped by a wall, deals this fraction of target's missing HP
-	WallSlamBuff       uint32                          // optional buff applied when target slams into a wall (e.g. stun)
-	WallSlamDelayed    bool                            // if true, wall slam damage+buff trigger after target slides to wall (Python saitama_wall)
-	OnAreaHit          func(hitCount int) ActionResult // optional callback invoked with number of hit players
-	ConditionalBuffs   []BuffEvent                     // buffs applied per hit target (supports RequireBuff)
-	RemoveOnHitBuffs   []uint32                        // optional buff template IDs to remove from hit enemy targets
-	HitSet             map[uint32]bool                 // optional shared per-cast hit deduplication across segments
+	MarkBuff                 uint32   // if target has this active buff, multiply raw damage by MarkBonusMult
+	MarkRequireCaster        bool     // if true, MarkBuff only matches buffs cast by the AreaHit owner
+	MarkBonusMult            float64
+	MarkBonusPerStack        float64 // if > 0, multiply raw damage by 1 + MarkBonusPerStack*stacks
+	LowHPThreshold           float64 // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
+	LowHPBonusMult           float64
+	ExecuteMaxHPPct          float64 // if > 0 and target.HP <= target.MaxHP*ExecuteMaxHPPct, bypass shield/armor & execute target
+	ExecuteTargetID          uint32  // optional: if non-zero, only this targetID can be executed by ExecuteMaxHPPct
+	PushTargets              bool    // if true, non-CC-immune hit enemies are pushed/pulled to PushDest (or by PushDist along Start->Dest)
+	PushDestX                int16
+	PushDestY                int16
+	PushDist                 int16   // if > 0, push each target PushDist px from its own pos along Start->Dest
+	PushMaxDist              int16   // if > 0, pull/push each target toward PushDest by at most PushMaxDist px
+	PushStopDist             float64 // if > 0, stop pull/push at this distance from PushDest (e.g. Panda E 72px)
+	PushSpeed                int16
+	PushMoveType             uint8
+	WallSlamMissingPct       float64                                // if > 0 and PushTargets is clipped by a wall, deals this fraction of target's missing HP
+	WallSlamBuff             uint32                                 // optional buff applied when target slams into a wall (e.g. stun)
+	WallSlamDelayed          bool                                   // if true, wall slam damage+buff trigger after target slides to wall (Python saitama_wall)
+	OnAreaHit                func(hitCount int) ActionResult        // optional callback invoked with number of hit players
+	OnAreaHitHPLoss          func(hpLossCount int) ActionResult     // optional callback invoked with number of enemy players that lost HP
+	ConditionalBuffs         []BuffEvent                            // buffs applied per hit target (supports RequireBuff)
+	RemoveOnHitBuffs         []uint32                               // optional buff template IDs to remove from hit enemy targets
+	HitSet                   map[uint32]bool                        // optional shared per-cast hit deduplication across segments
+	PreHitBuffs              []uint32                               // buffs applied to hit target before death resolution (e.g. Zoro mark)
+	Periodic                 bool                                   // true = periodic DoT (does not trigger/consume direct-hit wards)
+	RequireTargetBuff        uint32                                 // optional buff template ID that TargetID must carry to take this hit
+	RequireTargetBuffCaster  uint32                                 // optional caster ID filter for RequireTargetBuff
+	OnAreaHitTargets         func(hitTargets []uint32) ActionResult // optional callback invoked with struck enemy player IDs
+	OnAreaHitMonsters        func(hitMonsters []uint32) ActionResult // optional callback invoked with struck non-structure monster NPC IDs
 }
 
 // SkillEvent represents a cast/melee/AOE skill visual (m_skillVec in 1564).
@@ -131,6 +159,7 @@ type CooldownEvent struct {
 	SkillID       uint32
 	CooldownMS    uint32
 	ExactCooldown bool   // true = skip CDR% scaling (used for cooldown/charge updates)
+	ServerOnly    bool   // true = update server cooldown map without broadcasting msg 1572
 	HasCount      bool   // true when carrying explicit charge count (iCount)
 	Count         int8   // remaining charge count when HasCount is true
 	NextChargeMS  uint64 // unix ms when next charge restores (0 if full)
@@ -164,24 +193,34 @@ type SlotSwapEvent struct {
 // Python: add_object(template, position) → (ident, (1556, body))
 // Object IDs use (kind<<26)|serial; kind=4 or 5 for scene objects.
 type ObjectEvent struct {
-	Remove          bool               // true = remove (send via 1564 expired_bullets or m_delVec)
-	DestroyOnExpire bool               // true = remove via 1564 m_delVec to play SceneItem remove FX
-	ObjectKind      uint8              // 0 = auto-resolve (4=SceneItem, 5=AINpc), 4 = SceneItem, 5 = AINpc
-	ObjectID        uint32             // optional spawned object ID for explicit early removal
-	Template        uint32             // m_tplId (e.g., 310302, 310304, 310305 for Wukong space)
-	PosX            int16
-	PosY            int16
-	Camp            uint8
-	OwnerID         uint32
-	LifeMS          int                // auto-remove after this many ms (0 = no auto-remove)
-	OnSpawned       func(objID uint32) // optional callback invoked with the allocated scene object ID
+	Remove           bool   // true = remove (send via 1564 expired_bullets or m_delVec)
+	Blow             bool   // true with Remove = emit 1564 m_blowUpVec instead of m_overVec
+	DestroyOnExpire  bool   // true = remove via 1564 m_delVec to play SceneItem remove FX
+	ObjectKind       uint8  // 0 = auto-resolve (4=SceneItem, 5=AINpc), 4 = SceneItem, 5 = AINpc
+	ObjectID         uint32 // optional spawned object ID for explicit early removal
+	Template         uint32 // m_tplId (e.g., 310302, 310304, 310305 for Wukong space)
+	PosX             int16
+	PosY             int16
+	Camp             uint8
+	OwnerID          uint32
+	LifeMS           int                // auto-remove after this many ms (0 = no auto-remove)
+	RegisterNPC      bool               // true = also register destructible MapNPC (Type 5) in BattleState
+	SpawnHP          int32              // initial HP when RegisterNPC is true
+	SpawnMaxHP       int32              // max HP when RegisterNPC is true
+	SpawnArmor       int32              // physical armor when RegisterNPC is true
+	SpawnEnergyArmor int32              // energy armor when RegisterNPC is true
+	ShouldSpawn      func() bool        // optional late guard evaluated right before spawning / registering
+	OnSpawned        func(objID uint32) // optional callback invoked with the allocated scene object ID
 }
 
 // ShieldEvent adds shield HP to a target actor (fixed Amount or fraction MaxHPPct of MaxHP).
+// When TemplateID > 0, it registers an independent buff-linked shield bucket sorted by expiry.
 type ShieldEvent struct {
-	TargetID uint32
-	Amount   int32
-	MaxHPPct float64
+	TargetID   uint32
+	Amount     int32
+	MaxHPPct   float64
+	TemplateID uint32
+	DurationMS uint32
 }
 
 // CooldownPctEvent scales a slot's remaining cooldown by Factor (e.g. 0.75 = -25% remaining CD),
@@ -225,10 +264,26 @@ type DashImpactEvent struct {
 	OnImpact    func(impactX, impactY, stopX, stopY int16) ActionResult
 }
 
+// DelayedContext passes live battle/arena state evaluated when a DelayedAction executes.
+type DelayedContext struct {
+	PosX          int16
+	PosY          int16
+	DashWalls     []WallRect
+	Bounds        ArenaBounds
+	Controlled    bool
+	SelfExiled    bool // true if actor currently has EffectType 56 exile (e.g. 357402)
+	CDRPct        float64
+	Actors        []ActorPosSnapshot
+	NPCs          []ActorPosSnapshot
+	IsTargetAlive func(targetID uint32) bool
+}
+
 // DelayedAction schedules a follow-up ActionResult after DelayMS milliseconds (e.g., windup -> hit).
 type DelayedAction struct {
-	DelayMS int
-	Run     func() ActionResult
+	DelayMS     int
+	RunEvenDead bool // if true, delayed handler still runs even if caster died (e.g., carried target cleanup/wall slam)
+	Run         func() ActionResult
+	RunEx       func(live *DelayedContext) ActionResult
 }
 
 // ActionResult bundles all scene/protocol outputs produced by a combat hook.
@@ -253,10 +308,12 @@ type ActionResult struct {
 	BypassMPCost       bool               // if true, this skill bypasses MP cost
 	HealSelfMaxPct     float64            // heals caster by fraction of MaxHP (e.g. 0.25 = 25%)
 	HealSelfMissingPct float64            // heals caster by fraction of missing HP (e.g. 0.05 = 5%)
+	HealSelfFlat       int32              // heals caster by flat raw HP amount (through ApplyHealLocked)
 	CleanseCC          bool               // removes harmful CC debuffs from caster
 	SkillStops         []SkillStopEvent   // cancel held skill visual effects (msg 1583)
 	AbsorbWaves        []AbsorbWaveEvent  // moving projectile-absorbing waves (e.g. Aquaman E)
 	DashImpacts        []DashImpactEvent  // real-time dash collision checks (e.g. Saitama E)
+	PrivateFrames      []uint16           // raw empty-body message IDs sent privately to actor (e.g. 1590 reflection aim request)
 }
 
 // HasEffects returns true if the ActionResult contains any combat, visual, state, or delayed effect.
@@ -280,52 +337,77 @@ func (r ActionResult) HasEffects() bool {
 		r.MPGain != 0 ||
 		r.HealSelfMaxPct > 0 ||
 		r.HealSelfMissingPct > 0 ||
+		r.HealSelfFlat > 0 ||
 		r.CleanseCC ||
-		len(r.SkillStops) > 0
+		len(r.SkillStops) > 0 ||
+		len(r.PrivateFrames) > 0
 }
 
 // ActorPosSnapshot captures a lightweight snapshot of a living/dead actor in the arena.
 type ActorPosSnapshot struct {
-	ID       uint32
-	TankID   uint32
-	Camp     uint8
-	X        int16
-	Y        int16
-	HP       int32
-	MaxHP    int32
-	Alive    bool
-	Airborne bool
+	ID           uint32
+	TankID       uint32
+	Camp         uint8
+	X            int16
+	Y            int16
+	HP           int32
+	MaxHP        int32
+	Alive        bool
+	Airborne     bool
+	Untargetable bool
+	CCImmune     bool
+	IsStructure  bool // true for turrets/bases/props/repair boxes/totems; false for tanks and monsters/creeps
 }
 
 // ActorContext provides an actor's current state and config when executing combat hooks.
 type ActorContext struct {
-	RoomID  uint32
-	ActorID uint32
-	TankID  uint32
-	Camp    uint8
-	PosX    int16
-	PosY    int16
-	TargetX int16
-	TargetY int16
-	Config     *TankConfig
-	Walls      []WallRect
-	Bounds     ArenaBounds
-	HP              int32              // optional live HP (for %MaxHP passive triggers)
-	MaxHP           int32              // optional live MaxHP (for %MaxHP passive triggers)
-	MP              int32              // optional live MP
-	HasMP           bool               // true when MP is populated from BattleState
-	DamageSchool    string             // optional damage school in OnTakeDamage ("physical", "energy", "true")
-	DamageReflected bool               // true if incoming hit in OnTakeDamage was reflected
-	AttackerAttack  float64            // optional attacker physical Attack snapshot for OnTakeDamage reflect
-	NonTankTarget   bool               // true if OnBulletHit target is a non-tank NPC/creep
-	ShieldBlocked   bool               // true if OnBulletHit dealt 0 HP loss (100% absorbed by shield)
-	ShieldBroken    bool               // true if this hit broke the target's shield in BattleState
-	Rescued       bool               // true if lethal damage was just prevented by BuffEffectRescue (58)
-	Killed     bool               // true if this hit reduced target HP to 0 without rescue
-	Controlled      bool               // true if actor currently has Stun (30), BanSkills (35), or BanActions (66)
-	SlotOnCD        bool               // true if the requested slot is currently on cooldown in BattleState
-	PhysAttack      float64            // optional live physical attack (with build/buffs; falls back to Config.Combat.Attack)
-	Actors          []ActorPosSnapshot // optional snapshot of arena actors for turret/aura queries
+	RoomID               uint32
+	ActorID              uint32
+	TankID               uint32
+	Camp                 uint8
+	PosX                 int16
+	PosY                 int16
+	TargetX              int16
+	TargetY              int16
+	HitX                 int16 // exact projectile impact point when triggered via OnBulletHit
+	HitY                 int16
+	Config               *TankConfig
+	Walls                []WallRect
+	BulletWalls          []WallRect // solid walls + alive static NPC structures + dynamic water walls (excludes static -2 water)
+	DashWalls            []WallRect // MoveWalls + alive static NPC structures + dynamic water walls (for body clipping)
+	Bounds               ArenaBounds
+	HP                   int32                                            // optional live HP (for %MaxHP passive triggers)
+	MaxHP                int32                                            // optional live MaxHP (for %MaxHP passive triggers)
+	MP                   int32                                            // optional live MP
+	HasMP                bool                                             // true when MP is populated from BattleState
+	DamageSchool         string                                           // optional damage school in OnTakeDamage ("physical", "energy", "true")
+	DamageReflected      bool                                             // true if incoming hit in OnTakeDamage was reflected
+	AttackerAttack       float64                                          // optional attacker physical Attack snapshot for OnTakeDamage reflect
+	NonTankTarget        bool                                             // true if OnBulletHit target is a non-tank NPC/creep
+	ShieldBlocked        bool                                             // true if OnBulletHit dealt 0 HP loss (100% absorbed by shield)
+	ShieldBroken         bool                                             // true if this hit broke the target's shield in BattleState
+	BrokenShieldIDs      []uint32                                         // independent shield template IDs broken on this hit
+	Rescued              bool                                             // true if lethal damage was just prevented by BuffEffectRescue (58)
+	Killed               bool                                             // true if this hit reduced target HP to 0 without rescue
+	Controlled           bool                                             // true if actor currently has Stun (30), Silence (31), BanSkills (35), or non-self-partial BanActions (66)
+	IsBot                bool                                             // true when this actor is a bot
+	TargetBuffChecked    bool                                             // true when BattleState checked passive mark on BulletHit target
+	TargetHasPassiveMark bool                                             // true when BulletHit target actively carried caster's passive mark
+	VictimBuffChecked    bool                                             // true when BattleState checked passive mark on DeathEvent victim
+	VictimHasPassiveMark bool                                             // true when DeathEvent victim actively carried caster's passive mark
+	SlotOnCD             bool                                             // true if the requested slot is currently on cooldown in BattleState
+	AttackerDead         bool                                             // true if attacker/actor is dead in BattleState (e.g. OnBulletHit after DoT death)
+	CDRPct               float64                                          // optional effective cooldown reduction fraction [0, 1]
+	FireIntervalMS       uint32                                           // optional effective basic-attack interval (ms) after attack-speed modifiers
+	PhysAttack           float64                                          // optional live physical attack (with build/buffs; falls back to Config.Combat.Attack)
+	EnergyAttack         float64                                          // optional live energy attack (with build/buffs; falls back to Config.Combat.EnergyAtk)
+	PhysArmor            float64                                          // optional live physical armor (with build/buffs; falls back to Config.Combat.Armor)
+	EnergyArmor          float64                                          // optional live energy armor (with build/buffs; falls back to Config.Combat.EnergyDef)
+	PreviewBuffDuration  func(targetID, templateID, baseMS uint32) uint32 // optional CC-adjusted buff duration preview from BattleState
+	HasBuffFrom          func(targetID, buffTpl, casterID uint32) bool    // optional live buff lookup from BattleState
+	IsTargetAlive        func(targetID uint32) bool                       // optional live alive check in BattleState
+	Actors               []ActorPosSnapshot                               // optional snapshot of arena actors for turret/aura queries
+	NPCs                 []ActorPosSnapshot                               // optional snapshot of destructible/combat NPCs
 }
 
 // NearestEnemy returns the closest living enemy actor within maxRange (<=0 means unlimited) from (fromX, fromY).
@@ -353,6 +435,19 @@ func (c *ActorContext) NearestEnemy(fromX, fromY int16, maxRange float64) (uint3
 		}
 	}
 	return bestID, bx, by, found
+}
+
+// HasBrokenShield reports whether a specific named shield template ID broke on this hit.
+func (c *ActorContext) HasBrokenShield(templateID uint32) bool {
+	if c == nil {
+		return false
+	}
+	for _, id := range c.BrokenShieldIDs {
+		if id == templateID {
+			return true
+		}
+	}
+	return false
 }
 
 // SpawnResultBehavior is an optional extension of ActorBehavior for behaviors that emit
@@ -384,6 +479,17 @@ type ActorBehavior interface {
 // can be re-aimed mid-cast (e.g., Zhao Yun R 342401).
 type AimUpdatable interface {
 	UpdateChannelAim(destX, destY int16) bool
+}
+
+// ProjectileBlockBehavior is an optional interface notified when a projectile is blocked by this actor
+// (e.g., Zoro R 351401 requesting S1590 reflection aim or bot auto-counter).
+type ProjectileBlockBehavior interface {
+	OnProjectileBlocked(ctx *ActorContext, attackerID uint32, alreadyReflected bool) ActionResult
+}
+
+// ReflectReplyBehavior is an optional interface handling client C510 reflection aim replies.
+type ReflectReplyBehavior interface {
+	OnReflectReply(ctx *ActorContext, destX, destY int16) ActionResult
 }
 
 // MoveLockable is an optional interface for behaviors that lock tank movement

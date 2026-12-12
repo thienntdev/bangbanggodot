@@ -2,11 +2,14 @@ package game
 
 import "math/rand"
 
-// AllMapIDs returns a slice of all standard playable map IDs.
+// AllMapIDs returns a slice of all standard playable PvP map IDs (excluding World Boss and 3-kill practice map 101).
 func AllMapIDs() []uint32 {
 	ids := make([]uint32, 0, len(mapSpawnConfigs))
 	for id := range mapSpawnConfigs {
-		if id == DefaultWorldBossMapID {
+		if id == DefaultWorldBossMapID || id == 101 {
+			continue
+		}
+		if r, ok := mapBattleRules[id]; ok && r.WinTarget > 0 && r.WinTarget < 10 {
 			continue
 		}
 		ids = append(ids, id)
@@ -65,9 +68,12 @@ var mapBattleRules = map[uint32]MapBattleRule{
 	168:  {DurationSec: 900, WinTarget: 0, ModeType: 1},
 	169:  {DurationSec: 900, WinTarget: 0, ModeType: 1},
 	170:  {DurationSec: 600, WinTarget: 1000, ModeType: 2},
+	174:  {DurationSec: 900, WinTarget: 0, ModeType: 1},
 	175:  {DurationSec: 600, WinTarget: 1000, ModeType: 2},
-	177:   {DurationSec: 600, WinTarget: 1000, ModeType: 2},
-	2002:  {DurationSec: 600, WinTarget: 0, ModeType: 1},
+	177:  {DurationSec: 600, WinTarget: 1000, ModeType: 2},
+	333:  {DurationSec: 900, WinTarget: 0, ModeType: 1},
+	334:  {DurationSec: 240, WinTarget: 25, ModeType: 3},
+	2002: {DurationSec: 600, WinTarget: 0, ModeType: 1},
 	40002: {DurationSec: 1800, WinTarget: 0, ModeType: 3},
 }
 
@@ -370,6 +376,36 @@ var mapSpawnConfigs = map[uint32]*MapSpawnConfig{
 		Respawns: [2][]Point{
 			{{492, 732}, {492, 660}, {492, 804}, {492, 588}, {492, 876}},
 			{{2532, 1212}, {2532, 1284}, {2532, 1140}, {2532, 1356}, {2532, 1068}},
+		},
+	},
+	174: {
+		Spawns: [2][]Point{
+			{{204, 4788}, {204, 4692}, {300, 4884}, {396, 4884}, {300, 4788}},
+			{{4788, 204}, {4692, 204}, {4884, 300}, {4884, 396}, {4788, 300}},
+		},
+		Respawns: [2][]Point{
+			{{204, 4788}, {204, 4692}, {300, 4884}, {396, 4884}, {300, 4788}},
+			{{4692, 204}, {4788, 204}, {4884, 300}, {4884, 396}, {4788, 300}},
+		},
+	},
+	333: {
+		Spawns: [2][]Point{
+			{{324, 972}, {396, 972}, {348, 1056}, {348, 1128}, {348, 1200}, {324, 1284}},
+			{{3540, 972}, {3468, 972}, {3516, 1056}, {3516, 1128}, {3516, 1200}, {3540, 1284}},
+		},
+		Respawns: [2][]Point{
+			{{348, 1092}, {348, 1164}},
+			{{3516, 1092}, {3516, 1164}},
+		},
+	},
+	334: {
+		Spawns: [2][]Point{
+			{{240, 660}, {240, 732}, {240, 804}, {240, 876}, {312, 768}},
+			{{2064, 852}, {2064, 780}, {2064, 708}, {2064, 636}, {1992, 744}},
+		},
+		Respawns: [2][]Point{
+			{{300, 588}, {312, 948}, {432, 660}},
+			{{2004, 924}, {1992, 564}, {1872, 852}},
 		},
 	},
 	40002: {

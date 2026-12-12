@@ -18,7 +18,7 @@ func init() {
 //   - Passive: every E/Space/R cast triggers _empower → 15% max HP shield (349112)
 //   - enhanced basic buff (349111/349113/349114) + slot swap to 349121
 //   - Basic (349100): melee projectile (336 range, physical); on hit splashes 96px AOE
-//     Enhanced (349121): 2x power, 480 range, 120px splash; on hit reduces all skill CDs by 1s
+//     Enhanced (349121): 1.5x guaranteed crit (0.5x vs structures), 480 range, 120px splash; on hit reduces all skill CDs by 1s
 //   - E (349201): dash to aimed(240px, blink-style) → 50ms landing circle AOE 168px 1.55x
 //   - stun(349205)+slow(349203); if landed → recast buff(349204) + swap slot to 349211
 //     Recast (349211): instant 180° cone 168px 1.58x + heal 15% missing HP per target
@@ -182,9 +182,8 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		if ctx.SlotOnCD {
 			return ActionResult{}
 		}
-		// Basic attack: 349100 (normal, power*1) or 349121 (enhanced, power*2)
-		// Python: self.shoot(349121 if enhanced else 349100, start, dest, now,
-		//         power*(2 if enhanced else 1), school='physical', basic=True)
+		// Basic attack: 349100 (normal, power*1) or 349121 (enhanced, guaranteed 1.5x crit, -50% vs structures)
+		// In-game (garage.json 349101): "đòn đánh thường kế tiếp có tầm xa hơn, gây chí mạng 1,5 lần ... Sát thương chí mạng gây lên công trình giảm 50%."
 		lb.mu.Lock()
 		isEmp := lb.empowered && now < lb.empowerUntil
 		var buffs []BuffEvent
@@ -195,7 +194,7 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		lb.mu.Unlock()
 		if isEmp {
 			startX, startY := ctx.PosX, ctx.PosY
-			// Enhanced basic: 480 range (SkillTemplate 349121 FlyRange=480), 2.0x power (Python parity)
+			// Enhanced basic: 480 range (SkillTemplate 349121 FlyRange=480), guaranteed 1.5x crit
 			enhDestX, enhDestY := ProjectDest(startX, startY, destX, destY, 480)
 			fireCD := uint32(900)
 			if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
@@ -210,10 +209,10 @@ func (lb *LuBuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 						DestX:            enhDestX,
 						DestY:            enhDestY,
 						Speed:            640, // FlyRange 480 / LifeTime 750ms ≈ 640
-						DamageMult:       1.0, // Base 1.0x * CritMultiplier 1.5x = 1.5x total
+						DamageMult:       1.0, // 1.0x * CritMultiplier 1.5x = 1.5x guaranteed crit
 						School:           "physical",
 						Basic:            true,
-						ForceCrit:        true, // In-game text: "gây chí mạng 1,5 lần"
+						ForceCrit:        true,
 						CritMultiplier:   1.5,
 						StructureDmgMult: 0.5, // In-game text: "Sát thương chí mạng gây lên công trình giảm 50%"
 					},
@@ -549,49 +548,58 @@ func (lb *LuBuBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 		res.MPGain = 20
 
 	case 349100:
-		// Normal basic hit: splash AOE 96px radius around impact (excluding primary target) + gain 5 MP
-		// Python: 1.0x basic splash 96px, +5 MP once per volley
+		// Normal basic hit: splash AOE 96px radius around exact impact center (excluding primary target) + gain 5 MP
+		// Python: center = point_at(start, end, hit); math.dist(center, victim.pos) <= 96
+		cx, cy := ctx.HitX, ctx.HitY
+		if cx == 0 && cy == 0 {
+			cx, cy = ctx.TargetX, ctx.TargetY
+		}
 		res.Skills = []SkillEvent{
-			{Template: 349100, StartX: ctx.TargetX, StartY: ctx.TargetY, DestX: ctx.TargetX, DestY: ctx.TargetY},
+			{Template: 349100, StartX: cx, StartY: cy, DestX: cx, DestY: cy},
 		}
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape:           "circle",
 			Template:        349100,
-			StartX:          ctx.TargetX,
-			StartY:          ctx.TargetY,
-			DestX:           ctx.TargetX,
-			DestY:           ctx.TargetY,
+			StartX:          cx,
+			StartY:          cy,
+			DestX:           cx,
+			DestY:           cy,
 			Radius:          96,
 			School:          "physical",
 			DamageMult:      1.0,
 			Basic:           true,
 			ExcludeTargetID: targetID,
+			ExactCenter:     true,
 		})
 		res.MPGain = 5
 
 	case 349121:
-		// Enhanced basic hit: splash AOE 120px radius (excluding primary target) + reduce all skill CDs by flat 1000ms + gain 10 MP
-		// In-game text: "gây chí mạng 1,5 lần và hồi 10 điểm năng lượng; nếu đòn đánh thường đó gây sát thương còn giảm 1 giây hồi chiêu mọi kỹ năng"
+		// Enhanced basic hit: guaranteed 1.5x crit (-50% vs structures) splash 120px around exact impact center + -1000ms CD + 15 MP
+		cx, cy := ctx.HitX, ctx.HitY
+		if cx == 0 && cy == 0 {
+			cx, cy = ctx.TargetX, ctx.TargetY
+		}
 		res.Skills = []SkillEvent{
-			{Template: 349121, StartX: ctx.TargetX, StartY: ctx.TargetY, DestX: ctx.TargetX, DestY: ctx.TargetY},
+			{Template: 349121, StartX: cx, StartY: cy, DestX: cx, DestY: cy},
 		}
 		res.AreaHits = append(res.AreaHits, AreaHitEvent{
 			Shape:            "circle",
 			Template:         349121,
-			StartX:           ctx.TargetX,
-			StartY:           ctx.TargetY,
-			DestX:            ctx.TargetX,
-			DestY:            ctx.TargetY,
+			StartX:           cx,
+			StartY:           cy,
+			DestX:            cx,
+			DestY:            cy,
 			Radius:           120,
 			School:           "physical",
 			DamageMult:       1.0,
 			Basic:            true,
 			ForceCrit:        true,
 			CritMultiplier:   1.5,
-			StructureDmgMult: 0.5, // In-game text: "Sát thương chí mạng gây lên công trình giảm 50%"
+			StructureDmgMult: 0.5,
 			ExcludeTargetID:  targetID,
+			ExactCenter:      true,
 		})
-		res.MPGain = 10
+		res.MPGain = 15
 		if !ctx.ShieldBlocked {
 			lb.mu.Lock()
 			if lb.eCooldownUntil > 0 {

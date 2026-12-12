@@ -26,28 +26,43 @@ func (bs *BattleState) tickTurrets(positions map[uint32]*MemberPos, now int64, r
 			continue
 		}
 		var bestID uint32
-		var bestPos *MemberPos
+		var bestX, bestY int16
 		bestDist := math.MaxFloat64
 
-		for memberID, state := range bs.States {
-			if !state.Alive || state.Camp == npc.Camp || (state.Camp != 1 && state.Camp != 2) {
+		// MOBA aggro: shoot enemy lane creeps in AlertRange before focusing enemy tanks
+		for _, other := range bs.NPCs {
+			if other == nil || !other.Alive || other.PvpKind != "lane_creep" || other.Camp == npc.Camp || (other.Camp != 1 && other.Camp != 2) {
 				continue
 			}
-			if now < state.DamageImmuneUntil {
-				continue
-			}
-			pos := positions[memberID]
-			if pos == nil {
-				continue
-			}
-			dist := math.Hypot(float64(pos.X-npc.X), float64(pos.Y-npc.Y))
+			dist := math.Hypot(float64(other.X-npc.X), float64(other.Y-npc.Y))
 			if dist > 0 && dist <= float64(npc.AlertRange) && dist < bestDist {
 				bestDist = dist
-				bestID = memberID
-				bestPos = pos
+				bestID = other.ID
+				bestX, bestY = other.X, other.Y
 			}
 		}
-		if bestID == 0 || bestPos == nil {
+
+		if bestID == 0 {
+			for memberID, state := range bs.States {
+				if !state.Alive || state.Camp == npc.Camp || (state.Camp != 1 && state.Camp != 2) {
+					continue
+				}
+				if now < state.DamageImmuneUntil {
+					continue
+				}
+				pos := positions[memberID]
+				if pos == nil {
+					continue
+				}
+				dist := math.Hypot(float64(pos.X-npc.X), float64(pos.Y-npc.Y))
+				if dist > 0 && dist <= float64(npc.AlertRange) && dist < bestDist {
+					bestDist = dist
+					bestID = memberID
+					bestX, bestY = pos.X, pos.Y
+				}
+			}
+		}
+		if bestID == 0 {
 			continue
 		}
 
@@ -101,8 +116,8 @@ func (bs *BattleState) tickTurrets(positions map[uint32]*MemberPos, now int64, r
 			Template:  skillID,
 			StartX:    float64(npc.X),
 			StartY:    float64(npc.Y),
-			DestX:     float64(bestPos.X),
-			DestY:     float64(bestPos.Y),
+			DestX:     float64(bestX),
+			DestY:     float64(bestY),
 			Speed:     float64(speed),
 			StartTime: now,
 			LifeMS:    lifeMS,
@@ -116,8 +131,8 @@ func (bs *BattleState) tickTurrets(positions map[uint32]*MemberPos, now int64, r
 			ShooterID: npc.ID,
 			StartX:    npc.X,
 			StartY:    npc.Y,
-			DestX:     bestPos.X,
-			DestY:     bestPos.Y,
+			DestX:     bestX,
+			DestY:     bestY,
 			Speed:     speed,
 			Template:  skillID,
 		})

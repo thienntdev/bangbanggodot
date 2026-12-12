@@ -1,15 +1,35 @@
-# Kirito (`10000096`) — Triển khai Go (`KiritoBehavior`)
+# Kirito (`10000096`) — Triển khai Go & Đối chiếu Gate A–D (`100% Parity`)
 
-## 1. Cấu trúc & Đăng ký
-- File triển khai: [kirito.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/kirito.go)
-- Unit test: [kirito_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/kirito_test.go)
-- Đăng ký `RegisterTankBehavior(10000096, ...)` trong `init()`.
+## 1. Cấu trúc File & Đăng ký
+- **Behavior**: [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go) (`RegisterTankBehavior(10000096, ...)`, implements `SpawnResultBehavior`, `MoveLockable`, `AimUpdatable`)
+- **Chỉ số & Slots**: [tank_stats.go](file:///f:/Work/bangbang-godot/server_game/game/tank_stats.go#L94), [tank_skills.go](file:///f:/Work/bangbang-godot/server_game/game/tank_skills.go#L77), [skin_catalog.go](file:///f:/Work/bangbang-godot/server_game/game/skin_catalog.go#L312-L371), [bot_tank_profiles.go](file:///f:/Work/bangbang-godot/server_game/game/bot_tank_profiles.go#L153-L154), [bot_tank_kits.go](file:///f:/Work/bangbang-godot/server_game/game/bot_tank_kits.go#L766-L782)
+- **Tầng Engine dùng chung**:
+  - [actor_behavior.go](file:///f:/Work/bangbang-godot/server_game/game/actor_behavior.go#L72-L127): `SplitByHitCount`, `ExtraTrueMissingPct`, `OnAreaHitHPLoss`, `DelayedAction.RunEvenDead`, `DelayedContext.IsTargetAlive`, `ActorPosSnapshot.CCImmune`
+  - [buff_system.go](file:///f:/Work/bangbang-godot/server_game/game/buff_system.go#L62-L64): `schoolImmuneAll[371111]`, `isCCImmuneLocked` & `reject_buff` cho `371306`/`371401`, `canMoveLocked` khóa Bot khi vanish, `tickBuffs` (`371111 -> 371114` giới hạn `<= 30000ms` & `371121 -> remove 371122`), `tryKiritoPreLethalRescueLocked` bảo toàn HP + Shield + chặn Lifesteal/DamageOut/Assist
+  - [battle_tick.go](file:///f:/Work/bangbang-godot/server_game/game/battle_tick.go#L71): `MemberState.KiritoRescueNextAt` bền qua death/respawn, bullet xuyên qua vanish `371306`/`371401`, `tryKiritoPreLethalRescueLocked` ở WallSlam/Bullet/`PreMissingPct`/MovementMarks, `371131` NPC `BulletHits`
+  - [battle_aoe.go](file:///f:/Work/bangbang-godot/server_game/game/battle_aoe.go#L102-L885): bỏ qua `371306`/`371401`, `SplitByHitCount`, `allowExtraOnly` + `ExtraTrueMissingPct` xuyên miễn sát thương vật lý riêng (`332205`), `CountNPCHitsInCallback` cộng vào `AreaHPLossHits`, pre-lethal rescue
+  - [death_mode_helpers.go](file:///f:/Work/bangbang-godot/server_game/game/death_mode_helpers.go#L30): `tryKiritoPreLethalRescueLocked` ở Death Mode hazard
+  - [handler_battle.go](file:///f:/Work/bangbang-godot/server_game/handler/handler_battle.go#L83-L84): `CCImmune`, `OnAreaHitHPLoss`, `RunEvenDead`, `DelayedContext.IsTargetAlive`
 
-## 2. Đối chiếu cơ chế Python → Go
-| Cơ chế | Python (`KiritoActions`) | Go (`KiritoBehavior`) |
-|---|---|---|
-| Bị động (`371101/371102`) | Miễn chết (`371111`) reset CD E/R; trúng skill bật `371121..124` | `empowerResult` cấp `371121..124` + `SlotSwap(0→371131)`; `OnTakeDamage` reset CD E/R khi `ctx.Rescued` |
-| Đánh thường (`371100`/`371131`) | Thường `1.0x`; cường hóa thêm 4 tia `371131` (`±72°/±144°`, `0.75x`, `Lifesteal: 0.25`) | `FireEvent` `371100` + 4 `FireEvent` `371131`, `OnBulletHit(371131)` cấp `371132` |
-| E (`371201`) | Lướt `336px` (`1200px/s`), `1.0x` + kéo ép tường (`1.45x` + `371232`) | `MoveEvent{MoveType: 3, Speed: 1200}`, `AreaHitEvent{Shape: "rect", Radius: 336, PushTargets: true, WallSlamMissingPct: 0.2, WallSlamBuff: 371232}` |
-| Space (`371301`) | Ẩn thân `1500ms`, 15 nhát `0.4x` (`216px`) + kết liễu `1.75x` + `20%` missing HP true | `ImmuneMS: 1500`, 15 `Delayed` `100ms` (`0.4x`) + `Delayed` `1500ms` (`1.75x` + `TargetMissingPct: 0.20`) |
-| R (`371401`) | Windup `50ms` → ẩn thân `500ms` blink → nổ `144px` `1.27x` | `Delayed` `50ms` (`ImmuneMS: 500`, `MoveType: 5`) → `Delayed` `550ms` (`1.27x`, `371405`) |
+## 2. Bảng Trace Gate A (Python + XML/JSON → Go)
+
+| Cơ chế / Nhánh Python & XML | Tham số / Điều kiện | Vị trí Go | Trạng thái |
+|---|---|---|---|
+| `on_spawn` (`371101`, `371102`, slot 0) | Cấp 2 buff bị động, giữ ICD `KiritoRescueNextAt` | [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L176-L218), [battle_tick.go](file:///f:/Work/bangbang-godot/server_game/game/battle_tick.go#L71) | 100% |
+| `prevent_lethal_hit` (`371101`) | ICD 30s, giữ nguyên HP & Shield, không lifesteal, `371111` 1.5s immune -> `371114` 28.5s, reset E & R + `371113` | [buff_system.go](file:///f:/Work/bangbang-godot/server_game/game/buff_system.go#L969-L982), [buff_system.go](file:///f:/Work/bangbang-godot/server_game/game/buff_system.go#L1231-L1287), [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L1168-L1183) | 100% |
+| `_empower` (`371121..124`) & hết hạn 3s | Kích khi mất HP (player & NPC), `PreserveCooldown`, 3s/consume gỡ `371122` + swap slot 0 về `371100` | [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L232-L276), [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L1136-L1147) | 100% |
+| Slot 0 (`371100` / `371131`) | Guard `start==dest`, CD `FireIntervalMS` (`ExactCooldown`), `371100` `408px@583`, 4× `371131` `±72°/±144°` `480px@800` `0.75x` `Lifesteal:0.25`, `371132` 10 tầng `+10%`/tầng (kể cả PvP NPC) | [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L325-L386), [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L1105-L1119), [battle_tick.go](file:///f:/Work/bangbang-godot/server_game/game/battle_tick.go#L2705-L2746) | 100% |
+| Slot 1 E (`371201`) | Guard bận/`start==dest`, `Aimed(336,true)`, `ClipTankMotion(DashWalls)`, `runDashStep` `20ms` (`HalfWidth=0`), không kéo target chết (`IsTargetAlive`), carry `MoveType:1` + `371221` + `runCarryStep` `RunEvenDead` (`1.45x` + `371232` + tự hồi `1.0x` + empower), CC/tường nước dừng `MoveType:5` | [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L388-L450), [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L636-L909) | 100% |
+| Slot 2 Space (`371301`/`371321`) | Vanish `1500ms` (`371306`, `MoveLockable`, `CanMove=false`, `reject_buff`, bullet pass-through, miễn ngắt CC), 15 nhát `216px` `0.4x/N` + `371312..314` (`-100% HealMod`), `C514` `UpdateChannelAim`, nhát 15 `Ready=1`, `1500ms` dải `224x300` `1.75x/N` + `20% missing/N` (xuyên `332205`) + `371305`/`371307` | [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L166-L174), [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L452-L515), [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L911-L1014), [battle_aoe.go](file:///f:/Work/bangbang-godot/server_game/game/battle_aoe.go#L389-L753) | 100% |
+| Slot 10/3 R (`371401`) | Check `<=360px` & trong map, `50ms` `MoveLockable` windup (CC -> `SkillStop 371401` + expire `371411`), `RunEx` live pos + `ClearTankLanding(DashWalls)` blink `MoveType:5` + `ImmuneMS:500` + `371401`/`371402`/`371404`, `550ms` nổ `144px` `1.27x` + `371405` + empower | [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L517-L580), [kirito.go](file:///f:/Work/bangbang-godot/server_game/game/kirito.go#L1016-L1103) | 100% |
+
+## 3. Các sai lệch nghiêm trọng đã xử lý (Gate B & Gate D)
+1. **E (`371201`) từng quét 1 frame lúc `t=0`, sai `WallSlamMissingPct: 0.20` & dùng `ClearTankLanding`**: sửa thành `ClipTankMotion(DashWalls)` + `runDashStep` `20ms` (`HalfWidth=0`) + `runCarryStep` (`RunEvenDead: true`) kiểm tra va tường thực sự và gây `1.45x` physical + `371232` choáng + `1.0x` tự hồi máu + cường hóa; chặn kéo mục tiêu chết do sát thương `1.0x`.
+2. **Space (`371301`/`371321`) từng thiếu chia đều `/N`, thiếu `C514`, thiếu xuyên `332205`**: thêm `SplitByHitCount`, `ExtraTrueMissingPct` độc lập khi miễn vật lý, `AimUpdatable` (`C514`), `Ready=1` ở nhát 15, khóa di chuyển người + Bot (`CanMove=false`), `reject_buff` và bullet pass-through khi vanish.
+3. **Bị động `371101` từng không chạy trong `BattleState`**: thêm `tryKiritoPreLethalRescueLocked` chạy *trước* khi trừ khiên/HP ở toàn bộ 5 điểm gây sát thương (AOE, WallSlam, Bullet, `PreMissingPct`, MovementMarks, Periodic DoT, Death Mode hazard), bền ICD 30s qua death/respawn, giới hạn `371114` đúng mốc `30000ms` và bỏ check wall-clock thừa ở `OnTakeDamage`.
+4. **Slot 0 & Cường hóa (`371131`/`371132`)**: sửa tốc độ đạn `583`/`800`, phát `Slot 0` `ExactCooldown: true`, dùng `PreserveCooldown` khi đổi icon, `Stacks: 0` để `371132` cộng dồn tối đa 10 tầng (+100% xuyên giáp), và bật `BulletHits` cho `371131` đánh NPC/creeps/trụ/nhà chính.
+
+## 4. Kiểm chứng Gate C & Gate D
+- **Unit Test**: [kirito_test.go](file:///f:/Work/bangbang-godot/server_game/game/kirito_test.go) (`TestKiritoRegistrationSpawnAndConfig`, `TestKiritoBasicAttackSpeedsCDAndEmpowered10Stacks`, `TestKiritoEDashStepsCarryWallSlamAndInterrupt`, `TestKiritoSpaceSplitDamageAimUpdateAndVanish`, `TestKiritoRRangeWindupInterruptLiveBlinkAndRescue`).
+- **Dispatch Test (`-count=3`)**: [kirito_dispatch_test.go](file:///f:/Work/bangbang-godot/server_game/handler/kirito_dispatch_test.go) (`TestKiritoDispatch_Slot0CD_ASBoost_5ProjectileStacks_And_Lifesteal`, `TestKiritoDispatch_EMidDashLivePos_CarryWallSlam_SelfHeal_And_CC`, `TestKiritoDispatch_SpaceVanish_Untargetable_C514Aim_And_Split`, `TestKiritoDispatch_RMoveLockInterruptAndPassiveRescue`, `TestKiritoDispatch_ReviewCoverageGaps`).
+- **Gate D Reviewer**: Subagent `dbe318a9` xác nhận **VERDICT: PASS** trên toàn bộ 8 điểm kiểm tra sau lần sửa cuối cùng; `go build ./...` và `go test -count=1 ./...` PASS toàn bộ `game`, `handler`, `protocol`.

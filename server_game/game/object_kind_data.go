@@ -22,7 +22,9 @@ var knownFallbackAINpcTemplates = map[uint32]bool{
 	20011: true, 20012: true, 20013: true, 20014: true, 20015: true,
 	20016: true, 20017: true, 20018: true, 20019: true, 20020: true,
 	370402: true, 451401: true, 373201: true, 373202: true, 615201: true, 615202: true,
+	368402: true, 608402: true,
 	389401: true,
+	357201: true, 487201: true, 488201: true,
 }
 
 // LoadObjectKindCatalog loads SceneItem (e/index.json["items"]) and AINpc (l/ainpc.json["t"]) template sets.

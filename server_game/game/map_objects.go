@@ -10,14 +10,14 @@ import (
 	"strconv"
 )
 
-// MapNPC represents a destructible map object (obstacle, turret, repair box, base).
+// MapNPC represents a destructible map object or dynamic PvP/PvE NPC.
 type MapNPC struct {
-	ID       uint32 // (14<<24) | instanceID — matches client 234881024|inst
-	Template uint32 // NpcTemplate ID
+	ID       uint32 // (14<<24) | instanceID for static chunk-2 NPCs; (5<<26) | seq for dynamic AINpcs
+	Template uint32 // NpcTemplate / AINpcTemplate ID
 	X        int16  // center X
 	Y        int16  // center Y
-	HP       int32  // current HP
-	MaxHP    int32  // max HP
+	HP       int32  // current HP (-1 = invincible sentinel, matching Python fHpCoef=-1)
+	MaxHP    int32  // max HP (-1 = invincible sentinel)
 	Camp     uint8  // 0=neutral, 1=camp1, 2=camp2
 	Width    int16  // collision width
 	Height   int16  // collision height
@@ -29,16 +29,63 @@ type MapNPC struct {
 	RepairTicksLeft int
 	RepairNextAt    int64
 
-	// Turret AI state for iType=4
+	// Turret / ranged AI state
 	Attack           int32
 	EnergyAtk        int32
 	Armor            int32
+	EnergyArmor      int32
 	FireIntervalMS   int32
 	AlertRange       int32
 	TurretSkill      uint32
 	TurretNextShotAt int64
 	TurretTargetID   uint32
 	TurretHits       int
+
+	// PvP Map Objective & Patrol AI state (Robot, Chieftain, Mascot, Totem, Cow, Barn, BombCart, BaseRobot, Spider, Tower, Tornado)
+	PvpKind       string
+	OwnerID       uint32
+	DamageImmune  bool
+	Untargetable  bool
+	NoDrop        bool
+	NoRespawn     bool
+	Speed         int32
+	SpawnX        int16
+	SpawnY        int16
+	RespawnAt     int64
+	RespawnMS     int64
+	InitBuffs     []uint32
+	Route         []Point
+	RouteLengths  []float64
+	RouteTotalLen float64
+	RouteIdx      int
+	StartPointID  int
+	CurPointID    int
+	PrevPointID   int
+	PointGraph    map[int][]int
+	Segments      map[[2]int][]Point
+	MoveStartX    int16
+	MoveStartY    int16
+	MoveDestX     int16
+	MoveDestY     int16
+	MoveStartAt   int64
+	MoveEndAt     int64
+	MoveSpeed     int16
+	NextSkillAt   int64
+	EnergyReadyAt int64
+	ElectricAt    int64
+	Herders       map[uint32]bool
+	HerderBuff    uint32
+	CartBuffs     map[uint32]bool
+	BarnCamp      uint8
+	BurstLeft     int
+	BurstDestX    int16
+	BurstDestY    int16
+	BurstNextAt   int64
+	Activated     bool
+	SpawnDueAt    int64
+	Warned        bool
+	SpawnDelayMS  int64
+	NestPointID   int
 }
 
 // MapNPCHitResult holds the result of a bullet hitting a map object.
@@ -166,6 +213,20 @@ func LoadMapNPCs(staticDir string, mapID uint32) map[uint32]*MapNPC {
 			if alertRange <= 0 {
 				alertRange = 400
 			}
+			armor := tpl.Armor
+			var energyArmor int32
+			// Map 174 (Chiến trường MOBA [Căn cứ]) authors iBdArmor=5000 on bases/turrets;
+			// normalize to Base-mode structure armor (50 turrets / 100 inner fortresses & bases)
+			// so tanks can damage unlocked structures under standard ArmorConstant=300 math.
+			if mapID == 174 && armor >= 1000 && (tpl.Type == 3 || tpl.Type == 4) {
+				switch npc.TemplateID {
+				case 1000001, 1000101, 1000002, 1000102:
+					armor = 100
+				default:
+					armor = 50
+				}
+				energyArmor = armor
+			}
 			result[id] = &MapNPC{
 				ID:             id,
 				Template:       npc.TemplateID,
@@ -180,7 +241,8 @@ func LoadMapNPCs(staticDir string, mapID uint32) map[uint32]*MapNPC {
 				Alive:          true,
 				Attack:         tpl.Attack,
 				EnergyAtk:      tpl.EnergyAtk,
-				Armor:          tpl.Armor,
+				Armor:          armor,
+				EnergyArmor:    energyArmor,
 				FireIntervalMS: fireInterval,
 				AlertRange:     alertRange,
 				TurretSkill:    tpl.PropsID,
@@ -244,7 +306,7 @@ type MapWaveRule struct {
 	NpcIDs      []uint32
 }
 
-// LoadMapPortals loads portals (chunk tag 13) from map.json.
+// LoadMapPortals loads portals (chunk tag 13) from map.json with portal index and state.
 func LoadMapPortals(staticDir string, mapID uint32) []MapPortal {
 	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
 	data, err := os.ReadFile(mapPath)
@@ -266,6 +328,7 @@ func LoadMapPortals(staticDir string, mapID uint32) []MapPortal {
 		Y           int16 `json:"iCenterY"`
 		DestIndices []int `json:"destIndices"`
 		TransferCD  int64 `json:"nTransferCd"`
+		State       int32 `json:"iState"`
 	}
 	byIdx := make(map[int]rawPortal)
 	var all []rawPortal
@@ -285,25 +348,232 @@ func LoadMapPortals(staticDir string, mapID uint32) []MapPortal {
 	}
 	var out []MapPortal
 	for _, p := range all {
-		if len(p.DestIndices) == 0 {
-			continue
-		}
-		dst, ok := byIdx[p.DestIndices[0]]
-		if !ok {
-			continue
+		var dstX, dstY int16
+		var destIdx int
+		hasDest := false
+		if len(p.DestIndices) > 0 {
+			if dst, ok := byIdx[p.DestIndices[0]]; ok {
+				dstX, dstY = dst.X, dst.Y
+				destIdx = dst.Index
+				hasDest = true
+			}
 		}
 		cdMS := p.TransferCD * 1000
 		if cdMS <= 0 {
 			cdMS = 5000
 		}
+		st := p.State
+		if st <= 0 {
+			st = 1
+		}
 		out = append(out, MapPortal{
-			X1: p.X, Y1: p.Y,
-			X2: dst.X, Y2: dst.Y,
+			Index:      int32(p.Index),
+			DestIndex:  int32(destIdx),
+			HasDest:    hasDest,
+			State:      st,
+			X1:         p.X, Y1: p.Y,
+			X2:         dstX, Y2: dstY,
 			Radius:     55,
 			CooldownMS: cdMS,
 		})
 	}
 	return out
+}
+
+// MapChunk9Rule represents an authored spawn rule in map.json chunk tag 9.
+type MapChunk9Rule struct {
+	Camp          uint8
+	X, Y          int16
+	BeginSec      int64
+	IntervalSec   int64
+	CreatePointID int
+	LogicID       int
+	NpcIDs        []uint32
+}
+
+// MapChunk9Data holds all chunk tag 9 spawn rules, routing logic graphs, and path segments.
+type MapChunk9Data struct {
+	Rules    []MapChunk9Rule
+	Logics   map[int]map[int][]int // 1-based logicIdx -> pointID -> nextPointIDs
+	Segments map[[2]int][]Point    // (beginId, endId) -> points
+}
+
+// LoadMapChunk9Data loads all npcCreateRules, findPathLogic, and path segments from chunk tag 9.
+func LoadMapChunk9Data(staticDir string, mapID uint32) MapChunk9Data {
+	out := MapChunk9Data{
+		Logics:   make(map[int]map[int][]int),
+		Segments: make(map[[2]int][]Point),
+	}
+	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		return out
+	}
+	var doc struct {
+		Chunks []struct {
+			Tag  int             `json:"tag"`
+			Data json.RawMessage `json:"data"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return out
+	}
+	for _, chunk := range doc.Chunks {
+		if chunk.Tag != 9 {
+			continue
+		}
+		var cd struct {
+			Rules []struct {
+				BeginSec      int64    `json:"beginSecond"`
+				IntervalSec   int64    `json:"intervalSecond"`
+				Camp          uint8    `json:"camp"`
+				PosX          int16    `json:"posX"`
+				PosY          int16    `json:"posY"`
+				CreatePointID int      `json:"createPointId"`
+				LogicID       int      `json:"findPathLogicId"`
+				NpcIDs        []uint32 `json:"npcIds"`
+			} `json:"npcCreateRules"`
+			FindPathLogic []struct {
+				LogicID        int `json:"logicId"`
+				PointRelations []struct {
+					PointID     int   `json:"pointId"`
+					NextPointID []int `json:"nextPointIds"`
+				} `json:"pointRelations"`
+			} `json:"findPathLogic"`
+			Paths []struct {
+				BeginID int `json:"beginId"`
+				EndID   int `json:"endId"`
+				Points  []struct {
+					X int16 `json:"x"`
+					Y int16 `json:"y"`
+				} `json:"points"`
+			} `json:"paths"`
+		}
+		if json.Unmarshal(chunk.Data, &cd) == nil {
+			for _, r := range cd.Rules {
+				if len(r.NpcIDs) == 0 {
+					continue
+				}
+				lid := r.LogicID
+				if lid <= 0 {
+					lid = 1
+				}
+				out.Rules = append(out.Rules, MapChunk9Rule{
+					Camp:          r.Camp,
+					X:             r.PosX,
+					Y:             r.PosY,
+					BeginSec:      r.BeginSec,
+					IntervalSec:   r.IntervalSec,
+					CreatePointID: r.CreatePointID,
+					LogicID:       lid,
+					NpcIDs:        r.NpcIDs,
+				})
+			}
+			for idx, fl := range cd.FindPathLogic {
+				key := idx + 1 // rules index findPathLogic array 1-based in authored maps (or use fl.LogicID when distinct)
+				if fl.LogicID > 0 && idx == 0 && len(cd.FindPathLogic) == 1 {
+					key = fl.LogicID
+				}
+				adj := make(map[int][]int, len(fl.PointRelations))
+				for _, rel := range fl.PointRelations {
+					if len(rel.NextPointID) > 0 {
+						cp := make([]int, len(rel.NextPointID))
+						copy(cp, rel.NextPointID)
+						adj[rel.PointID] = cp
+					}
+				}
+				out.Logics[key] = adj
+			}
+			for _, seg := range cd.Paths {
+				pts := make([]Point, 0, len(seg.Points))
+				for _, pt := range seg.Points {
+					pts = append(pts, Point{X: pt.X, Y: pt.Y})
+				}
+				out.Segments[[2]int{seg.BeginID, seg.EndID}] = pts
+			}
+		}
+	}
+	return out
+}
+
+// LookupSegmentPoints returns segment points from a -> b (reversing if stored as b -> a).
+func LookupSegmentPoints(segments map[[2]int][]Point, a, b int) []Point {
+	if pts, ok := segments[[2]int{a, b}]; ok && len(pts) > 0 {
+		return pts
+	}
+	if rev, ok := segments[[2]int{b, a}]; ok && len(rev) > 0 {
+		out := make([]Point, len(rev))
+		for i := range rev {
+			out[i] = rev[len(rev)-1-i]
+		}
+		return out
+	}
+	return nil
+}
+
+// SimplifyCollinearRoute removes collinear middle waypoints so client tweens smoothly across straight segments.
+func SimplifyCollinearRoute(pts []Point) []Point {
+	if len(pts) <= 2 {
+		return pts
+	}
+	out := make([]Point, 0, len(pts))
+	out = append(out, pts[0])
+	for i := 1; i < len(pts)-1; i++ {
+		a := out[len(out)-1]
+		p := pts[i]
+		b := pts[i+1]
+		dx1, dy1 := int(p.X)-int(a.X), int(p.Y)-int(a.Y)
+		dx2, dy2 := int(b.X)-int(p.X), int(b.Y)-int(p.Y)
+		if dx1*dy2 != dy1*dx2 {
+			out = append(out, p)
+		}
+	}
+	out = append(out, pts[len(pts)-1])
+	return out
+}
+
+// BuildLinearRoute walks a directed chain in logic starting from startPt, concatenating segment waypoints.
+func BuildLinearRoute(startPt int, logic map[int][]int, segments map[[2]int][]Point) []Point {
+	if len(logic) == 0 || startPt == 0 {
+		return nil
+	}
+	var full []Point
+	cur := startPt
+	visited := make(map[[2]int]bool)
+	for step := 0; step < 64; step++ {
+		nexts := logic[cur]
+		if len(nexts) == 0 {
+			break
+		}
+		nxt := nexts[0]
+		// For branching paths (e.g. map 20 point 21 -> [7, 17]), pick the next node whose outgoing segment exists cleanly
+		if len(nexts) > 1 {
+			for _, cand := range nexts {
+				if len(LookupSegmentPoints(segments, cur, cand)) > 0 {
+					nxt = cand
+					break
+				}
+			}
+		}
+		edge := [2]int{cur, nxt}
+		if visited[edge] {
+			break
+		}
+		visited[edge] = true
+		seg := LookupSegmentPoints(segments, cur, nxt)
+		if len(seg) > 0 {
+			startIdx := 0
+			if len(full) > 0 && full[len(full)-1] == seg[0] {
+				startIdx = 1
+			}
+			full = append(full, seg[startIdx:]...)
+		}
+		cur = nxt
+		if cur == startPt {
+			break
+		}
+	}
+	return SimplifyCollinearRoute(full)
 }
 
 // LoadMapWaveRules loads npcCreateRules and first escort path from map.json chunk tag 9.
@@ -381,6 +651,89 @@ type PveMapRule struct {
 	IntervalMS  int64
 	ReliveCount int
 	NpcIDs      []uint32
+}
+
+// MapZone represents a rectangular script zone loaded from map.json chunk tag 8 (e.g. fountain heal/damage zones).
+type MapZone struct {
+	ID     uint32
+	Camp   uint8
+	BeginX int16
+	BeginY int16
+	Width  int16
+	Height int16
+}
+
+// Contains returns true if point (x, y) lies inside the zone rectangle.
+func (z MapZone) Contains(x, y int16) bool {
+	return x >= z.BeginX && x <= z.BeginX+z.Width && y >= z.BeginY && y <= z.BeginY+z.Height
+}
+
+// LoadMapZones loads rectangular zones from map.json chunk tag 8.
+func LoadMapZones(staticDir string, mapID uint32) []MapZone {
+	mapPath := filepath.Join(staticDir, "godot", "a", "m", fmt.Sprintf("%d", mapID), "map.json")
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Chunks []struct {
+			Tag  int             `json:"tag"`
+			Data json.RawMessage `json:"data"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	var zones []MapZone
+	for _, chunk := range doc.Chunks {
+		if chunk.Tag != 8 {
+			continue
+		}
+		var cd struct {
+			Zones []struct {
+				ID      uint32 `json:"nId"`
+				BeginX  int16  `json:"beginX"`
+				BeginY  int16  `json:"beginY"`
+				Width   int16  `json:"width"`
+				Height  int16  `json:"height"`
+				Scripts []struct {
+					Type   int `json:"type"`
+					ParamA int `json:"paramA"`
+				} `json:"scripts"`
+			} `json:"zones"`
+		}
+		if json.Unmarshal(chunk.Data, &cd) != nil {
+			continue
+		}
+		for _, z := range cd.Zones {
+			if z.Width <= 0 || z.Height <= 0 {
+				continue
+			}
+			var camp uint8
+			for _, sc := range z.Scripts {
+				if sc.Type == 3 && (sc.ParamA == 1 || sc.ParamA == 2) {
+					if mapID == 174 {
+						camp = uint8(sc.ParamA)
+					} else {
+						camp = uint8(3 - sc.ParamA)
+					}
+					break
+				}
+			}
+			if camp != 1 && camp != 2 {
+				continue
+			}
+			zones = append(zones, MapZone{
+				ID:     z.ID,
+				Camp:   camp,
+				BeginX: z.BeginX,
+				BeginY: z.BeginY,
+				Width:  z.Width,
+				Height: z.Height,
+			})
+		}
+	}
+	return zones
 }
 
 // LoadMapCampSpawns loads spawn points for a specific camp from map.json chunk tag 3 (iCamp==camp).
@@ -544,13 +897,21 @@ func parseInt32(v interface{}) int32 {
 	return 0
 }
 
-// CheckBulletNPCCollisionSegment checks if the segment (x1,y1)->(x2,y2) hits any alive NPC.
-// Returns the earliest hit NPC and fraction along the segment, or nil if no hit.
-func CheckBulletNPCCollisionSegment(npcs map[uint32]*MapNPC, x1, y1, x2, y2 float64, bulletCamp uint8) (*MapNPCHitResult, float64) {
-	var best *MapNPCHitResult
-	bestFrac := 2.0
+// NPCSegmentHit stores an ordered segment-vs-NPC collision result.
+type NPCSegmentHit struct {
+	Res  *MapNPCHitResult
+	Frac float64
+}
+
+// CheckBulletNPCCollisionSegments checks all alive opposing NPCs hit along segment (x1,y1)->(x2,y2),
+// skipping any IDs in skipIDs, sorted ascending by segment fraction.
+func CheckBulletNPCCollisionSegments(npcs map[uint32]*MapNPC, x1, y1, x2, y2 float64, bulletCamp uint8, skipIDs map[uint32]bool) []NPCSegmentHit {
+	var hits []NPCSegmentHit
 	for _, npc := range npcs {
 		if !npc.Alive {
+			continue
+		}
+		if skipIDs != nil && skipIDs[npc.ID] {
 			continue
 		}
 		if npc.Camp != 0 && npc.Camp == bulletCamp {
@@ -570,18 +931,35 @@ func CheckBulletNPCCollisionSegment(npcs map[uint32]*MapNPC, x1, y1, x2, y2 floa
 			Right:  float64(npc.X) + halfW,
 			Bottom: float64(npc.Y) + halfH,
 		}
-		if hit, frac := segmentHitsSingleRect(w, x1, y1, x2, y2); hit && frac < bestFrac {
-			bestFrac = frac
-			best = &MapNPCHitResult{
-				NpcID: npc.ID,
-				HP:    npc.HP,
-				Dead:  false,
-				X:     npc.X,
-				Y:     npc.Y,
-			}
+		if hit, frac := segmentHitsSingleRect(w, x1, y1, x2, y2); hit {
+			hits = append(hits, NPCSegmentHit{
+				Res: &MapNPCHitResult{
+					NpcID: npc.ID,
+					HP:    npc.HP,
+					Dead:  false,
+					X:     npc.X,
+					Y:     npc.Y,
+				},
+				Frac: frac,
+			})
 		}
 	}
-	return best, bestFrac
+	for i := 1; i < len(hits); i++ {
+		for j := i; j > 0 && hits[j].Frac < hits[j-1].Frac; j-- {
+			hits[j], hits[j-1] = hits[j-1], hits[j]
+		}
+	}
+	return hits
+}
+
+// CheckBulletNPCCollisionSegment checks if the segment (x1,y1)->(x2,y2) hits any alive NPC.
+// Returns the earliest hit NPC and fraction along the segment, or nil if no hit.
+func CheckBulletNPCCollisionSegment(npcs map[uint32]*MapNPC, x1, y1, x2, y2 float64, bulletCamp uint8) (*MapNPCHitResult, float64) {
+	hits := CheckBulletNPCCollisionSegments(npcs, x1, y1, x2, y2, bulletCamp, nil)
+	if len(hits) == 0 {
+		return nil, 2.0
+	}
+	return hits[0].Res, hits[0].Frac
 }
 
 // SegmentCircleContact returns (true, earliestFraction) if segment (x1,y1)->(x2,y2) intersects circle (cx,cy,radius).
@@ -824,7 +1202,43 @@ func NPCMovementWalls(npcs map[uint32]*MapNPC) []WallRect {
 	}
 	var walls []WallRect
 	for _, npc := range npcs {
-		if !npc.Alive {
+		if npc == nil || !npc.Alive || npc.Type == 51 || npc.Type == 52 || npc.Type == 53 || (npc.ID>>26) == 5 {
+			continue
+		}
+		halfW := float64(npc.Width) / 2.0
+		halfH := float64(npc.Height) / 2.0
+		if halfW <= 0 {
+			halfW = 36
+		}
+		if halfH <= 0 {
+			halfH = 36
+		}
+		walls = append(walls, WallRect{
+			Left:   float64(npc.X) - halfW,
+			Top:    float64(npc.Y) - halfH,
+			Right:  float64(npc.X) + halfW,
+			Bottom: float64(npc.Y) + halfH,
+		})
+	}
+	return walls
+}
+
+// StaticNPCObstacleWalls builds blocking wall rects from alive static map NPCs
+// (obstacles iType=1, bases iType=3, turrets iType=4, repair boxes iType=6).
+// Excludes visual markers (iType 51/52/53) and dynamic moving PvE/wave monsters.
+func StaticNPCObstacleWalls(npcs map[uint32]*MapNPC) []WallRect {
+	if len(npcs) == 0 {
+		return nil
+	}
+	var walls []WallRect
+	for _, npc := range npcs {
+		if npc == nil || !npc.Alive {
+			continue
+		}
+		if npc.Type == 51 || npc.Type == 52 || npc.Type == 53 {
+			continue
+		}
+		if (npc.ID>>26) == 5 || (npc.ID >= 800000 && npc.ID < 1000000) {
 			continue
 		}
 		halfW := float64(npc.Width) / 2.0

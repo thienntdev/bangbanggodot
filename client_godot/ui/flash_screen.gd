@@ -154,8 +154,8 @@ func _hscroll(id: String, names: Array, at: Vector2, wide: float, value: int, sh
 	if most > 0 and track > 0.0:
 		var thumb: float = minf(track, maxf(20.0, track * shown / float(count)))
 		var x: float = at.x + arrow.y + (track - thumb) * clampi(value, 0, most) / float(most)
-		_hit(id + ":pgl", Rect2(Vector2(at.x + arrow.y, at.y) * _f, Vector2(x - at.x - arrow.y, arrow.x) * _f), false)
-		_hit(id + ":pgr", Rect2(Vector2(x + thumb, at.y) * _f, Vector2(at.x + arrow.y + track - x - thumb, arrow.x) * _f), false)
+		_hit(id + ":pgl", Rect2(Vector2(at.x + arrow.y, at.y) * _f, Vector2(maxf(0.0, x - at.x - arrow.y), arrow.x) * _f), false)
+		_hit(id + ":pgr", Rect2(Vector2(x + thumb, at.y) * _f, Vector2(maxf(0.0, at.x + arrow.y + track - x - thumb), arrow.x) * _f), false)
 		_tslice(str(names[3]), Vector2(x, at.y), thumb, _glow("slide:" + id))
 		_knob_hit("slide:" + id, Rect2(Vector2(x, at.y) * _f, Vector2(thumb, arrow.x) * _f), value, most, (track - thumb) * _f, apply, true)
 	return Rect2(at * _f, Vector2(wide, arrow.x) * _f)

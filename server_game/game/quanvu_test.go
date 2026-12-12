@@ -46,23 +46,99 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("unexpected basic blade fire: %+v", basic.Fires)
 	}
 
-	// E1 -> E2 swap: E1 MUST NOT emit Cooldowns (would overwrite 1579 swap on client!)
+	// E1 -> E2 swap: E1 MUST NOT emit Cooldowns (would overwrite 1579 swap on client!),
+	// MUST NOT deal t=0 endpoint AreaHits, and schedules 20ms step ticks.
 	e1 := b.OnUseSkill(ctx, 1, 0, 800, 500)
-	if len(e1.SlotSwaps) != 1 || e1.SlotSwaps[0].SkillID != qvSkillE2 || e1.AreaHits[0].DamageMult != 1.5 {
+	if len(e1.SlotSwaps) != 1 || e1.SlotSwaps[0].SkillID != qvSkillE2 {
 		t.Fatalf("unexpected E1 result: %+v", e1)
 	}
 	if len(e1.Cooldowns) != 0 {
 		t.Fatalf("E1 must not emit Cooldowns alongside E2 SlotSwap, got %+v", e1.Cooldowns)
 	}
-	if len(e1.Skills) != 1 || e1.Skills[0].Template != qvSkillEHit {
-		t.Fatalf("expected E1 to emit visual qvSkillEHit (331203), got %+v", e1.Skills)
+	if len(e1.AreaHits) != 0 {
+		t.Fatalf("E1 must NOT fire t=0 AreaHits before dash reaches enemy, got %+v", e1.AreaHits)
 	}
+	if len(e1.Skills) != 1 || e1.Skills[0].Template != qvSkillE1 {
+		t.Fatalf("expected E1 cast to emit qvSkillE1 (331201), got %+v", e1.Skills)
+	}
+	if len(e1.Delayed) != 1 || e1.Delayed[0].DelayMS > 20 || e1.Delayed[0].RunEx == nil {
+		t.Fatalf("expected E1 to schedule 20ms RunEx dash step, got %+v", e1.Delayed)
+	}
+
+	// Step early at (520,500) while enemy 206 is at (650,500) -> no hit yet, continues stepping
+	stepEarly := e1.Delayed[0].RunEx(&DelayedContext{
+		PosX:   520,
+		PosY:   500,
+		Bounds: ctx.Bounds,
+		Actors: []ActorPosSnapshot{{ID: 206, Camp: 2, X: 650, Y: 500, Alive: true}},
+	})
+	if len(stepEarly.AreaHits) != 0 || len(stepEarly.Delayed) != 1 {
+		t.Fatalf("expected early E1 dash step not to hit enemy at 650 yet, got %+v", stepEarly)
+	}
+	// Step reaches contact at (620,500) (206 at 650 with radius 36 -> contact around x=614), stopping dash and ignoring untargetable/207 behind
+	stepHit := stepEarly.Delayed[0].RunEx(&DelayedContext{
+		PosX:   620,
+		PosY:   500,
+		Bounds: ctx.Bounds,
+		Actors: []ActorPosSnapshot{
+			{ID: 206, Camp: 2, X: 650, Y: 500, Alive: true},
+			{ID: 207, Camp: 2, X: 760, Y: 500, Alive: true},
+		},
+	})
+	if len(stepHit.Moves) != 1 || stepHit.Moves[0].MoveType != 5 || stepHit.Moves[0].DestX != 610 {
+		t.Fatalf("expected E1 to stop cleanly at contact point (610,500), got %+v", stepHit.Moves)
+	}
+	if len(stepHit.Skills) != 1 || stepHit.Skills[0].Template != qvSkillEHit || stepHit.Skills[0].TargetID != 206 {
+		t.Fatalf("expected E1 hit slash 331203 on first target 206, got %+v", stepHit.Skills)
+	}
+	if len(stepHit.AreaHits) != 1 || stepHit.AreaHits[0].TargetID != 206 || stepHit.AreaHits[0].DamageMult != 1.5 || len(stepHit.AreaHits[0].OnHitBuffs) != 1 || stepHit.AreaHits[0].OnHitBuffs[0] != qvBuffERoot {
+		t.Fatalf("expected E1 hit to damage & root only 206, got %+v", stepHit.AreaHits)
+	}
+	if len(stepHit.Delayed) != 0 {
+		t.Fatalf("expected E1 dash to terminate after first target hit, got %d delayed steps", len(stepHit.Delayed))
+	}
+
 	e2 := b.OnUseSkill(ctx, 1, 206, 650, 500)
 	if len(e2.SlotSwaps) != 1 || e2.SlotSwaps[0].SkillID != qvSkillE1 || e2.Cooldowns[0].CooldownMS != 8000 {
 		t.Fatalf("unexpected E2 result: %+v", e2)
 	}
 	if len(e2.Delayed) != 3 || len(e2.AreaHits) != 1 || e2.AreaHits[0].DamageMult != 1.5 {
 		t.Fatalf("expected 1.5x instant + 3 bleed ticks on E2, got areaHits=%+v delayed=%d", e2.AreaHits, len(e2.Delayed))
+	}
+
+	// Gate C checks: E1 skips stealth (Untargetable) targets, hits monster NPCs, handles CC cancel & E2 cancel mid-dash
+	b.OnSpawn(ctx)
+	e1Stealth := b.OnUseSkill(ctx, 1, 0, 800, 500)
+	stepStealth := e1Stealth.Delayed[0].RunEx(&DelayedContext{
+		PosX:   650,
+		PosY:   500,
+		Bounds: ctx.Bounds,
+		Actors: []ActorPosSnapshot{{ID: 206, Camp: 2, X: 600, Y: 500, Alive: true, Untargetable: true}},
+		NPCs:   []ActorPosSnapshot{{ID: 9001, Camp: 2, X: 640, Y: 500, Alive: true}},
+	})
+	if len(stepStealth.AreaHits) != 1 || stepStealth.AreaHits[0].TargetID != 9001 {
+		t.Fatalf("expected E1 dash to skip untargetable tank 206 and stop on NPC 9001, got %+v", stepStealth.AreaHits)
+	}
+
+	b.OnSpawn(ctx)
+	e1Abort := b.OnUseSkill(ctx, 1, 0, 980, 500)
+	// E2 recast cancels ongoing E1 dash
+	e2Cancel := b.OnUseSkill(&ActorContext{
+		RoomID: 1, ActorID: 106, TankID: 10000056, Camp: 1, PosX: 600, PosY: 500,
+		Actors: []ActorPosSnapshot{{ID: 206, Camp: 2, X: 700, Y: 500, Alive: true}},
+		Bounds: ctx.Bounds,
+	}, 1, 206, 700, 500)
+	if len(e2Cancel.Moves) != 1 || len(e2Cancel.AreaHits) != 1 {
+		t.Fatalf("expected E2 recast mid-dash to blink to 206, got %+v", e2Cancel)
+	}
+	staleStep := e1Abort.Delayed[0].RunEx(&DelayedContext{
+		PosX:   700,
+		PosY:   500,
+		Bounds: ctx.Bounds,
+		Actors: []ActorPosSnapshot{{ID: 206, Camp: 2, X: 700, Y: 500, Alive: true}},
+	})
+	if len(staleStep.AreaHits) != 0 || len(staleStep.Moves) != 0 {
+		t.Fatalf("expected E2 cast to cancel unfinished E1 dash step, got %+v", staleStep)
 	}
 
 	// Passive +25% damage vs target < 50% HP works even on free-aim basic attacks (targetID == 0)

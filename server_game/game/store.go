@@ -118,14 +118,20 @@ type Session struct {
 	ExpiresAt  time.Time
 }
 
+type resumeTokenRow struct {
+	username  string
+	expiresAt time.Time
+}
+
 // Store holds memory-cached accounts, characters, and sessions with PostgreSQL persistence.
 type Store struct {
-	mu         sync.RWMutex
-	users      map[string]*User      // username -> User
-	characters map[uint32]*Character // char_id -> Character
-	userChars  map[uint32][]uint32   // user_id -> [char_id, ...]
-	sessions   map[uint32]*Session   // session_key -> Session
-	dirtyChars map[uint32]bool       // char_id -> touched/logged-in since startup
+	mu           sync.RWMutex
+	users        map[string]*User          // username -> User
+	characters   map[uint32]*Character     // char_id -> Character
+	userChars    map[uint32][]uint32       // user_id -> [char_id, ...]
+	sessions     map[uint32]*Session       // session_key -> Session
+	resumeTokens map[string]resumeTokenRow // fallback in-memory resume tickets
+	dirtyChars   map[uint32]bool           // char_id -> touched/logged-in since startup
 	nextUserID atomic.Uint32
 	nextCharID atomic.Uint32
 	nextSess   atomic.Uint32
@@ -142,6 +148,14 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS resume_tokens (
+    token VARCHAR(64) PRIMARY KEY,
+    username VARCHAR(64) NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_resume_tokens_expires ON resume_tokens(expires_at);
 
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
 
@@ -3701,4 +3715,78 @@ func (s *Store) ConsumeItemByTemplate(charID uint32, contType uint8, templateID 
 	}
 	s.mu.Unlock()
 	return 0, "", 0, false
+}
+
+// SaveResumeToken persists an HTTP auto-reconnect ticket to PostgreSQL when available.
+func (s *Store) SaveResumeToken(token, username string, expiresAt time.Time) {
+	if s == nil || token == "" || username == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.resumeTokens == nil {
+		s.resumeTokens = make(map[string]resumeTokenRow)
+	}
+	s.resumeTokens[token] = resumeTokenRow{username: username, expiresAt: expiresAt}
+	db := s.db
+	s.mu.Unlock()
+
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO resume_tokens (token, username, expires_at)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (token) DO UPDATE SET username = EXCLUDED.username, expires_at = EXCLUDED.expires_at
+	`, token, username, expiresAt)
+	if err != nil {
+		log.Printf("[db] save resume token failed: %v", err)
+	}
+	_, _ = db.ExecContext(ctx, `DELETE FROM resume_tokens WHERE expires_at <= NOW()`)
+}
+
+// LookupResumeToken resolves a persisted resume ticket from PostgreSQL when available.
+func (s *Store) LookupResumeToken(token string) (string, time.Time, bool) {
+	if s == nil || token == "" {
+		return "", time.Time{}, false
+	}
+	now := time.Now()
+	s.mu.RLock()
+	row, ok := s.resumeTokens[token]
+	db := s.db
+	s.mu.RUnlock()
+	if ok {
+		if now.After(row.expiresAt) {
+			s.mu.Lock()
+			delete(s.resumeTokens, token)
+			s.mu.Unlock()
+			return "", time.Time{}, false
+		}
+		return row.username, row.expiresAt, true
+	}
+	if db == nil {
+		return "", time.Time{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var username string
+	var expiresAt time.Time
+	err := db.QueryRowContext(ctx, `
+		SELECT username, expires_at FROM resume_tokens WHERE token = $1
+	`, token).Scan(&username, &expiresAt)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	if time.Now().After(expiresAt) {
+		_, _ = db.ExecContext(ctx, `DELETE FROM resume_tokens WHERE token = $1`, token)
+		return "", time.Time{}, false
+	}
+	s.mu.Lock()
+	if s.resumeTokens == nil {
+		s.resumeTokens = make(map[string]resumeTokenRow)
+	}
+	s.resumeTokens[token] = resumeTokenRow{username: username, expiresAt: expiresAt}
+	s.mu.Unlock()
+	return username, expiresAt, true
 }

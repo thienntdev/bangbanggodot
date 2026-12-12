@@ -197,10 +197,17 @@ const (
 	MsgNotifySignalInfo   int16 = 1594 // S→C: minimap signal notification
 	MsgSyncHpChange       int16 = 1605 // S→C: damage/heal numbers (deltas for fly text)
 	MsgNotifySettlement   int16 = 1708 // S→C: battle end settlement
-	MsgNotifyCampKillNum  int16 = 1710 // S→C: camp kill count update
-	MsgNotifyExitBattle   int16 = 1707 // S→C: exit battle / return to room or lobby
-	MsgNotifyOccupyState  int16 = 1565 // S→C: occupy flag state snapshot
-	MsgNotifyOccupyScore  int16 = 1732 // S→C: occupy flag score increment
+	MsgNotifyCampKillNum       int16 = 1710 // S→C: camp kill count update
+	MsgNotifyExitBattle        int16 = 1707 // S→C: exit battle / return to room or lobby
+	MsgNotifyAirDropProp       int16 = 1563 // S→C: airdrop incoming marker
+	MsgNotifyOccupyState       int16 = 1565 // S→C: occupy flag state snapshot
+	MsgSyncPortalData          int16 = 1589 // S→C: map portal state snapshot
+	MsgNotifyOccupyScoreInit   int16 = 1731 // S→C: occupy camp score snapshot
+	MsgNotifyOccupyScore       int16 = 1732 // S→C: occupy flag score increment
+	MsgNotifyCampWinRound      int16 = 1733 // S→C: death mode round wins
+	MsgNotifyNewRoundStart     int16 = 1734 // S→C: death mode new round start
+	MsgNotifyCampAddWinRound   int16 = 1735 // S→C: death mode round winner banner
+	MsgNotifyDeadModeAliveCnt  int16 = 1736 // S→C: death mode alive count per camp
 
 	// === Talent ===
 	MsgRequestAddTalentPage   int16 = 420  // C→S: add talent page (utf8 name, u8 buyType)

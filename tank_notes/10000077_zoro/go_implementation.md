@@ -1,65 +1,80 @@
-# Triển khai Go & Kiểm kê Assets: Zoro (`10000077`)
+# Zoro (`10000077` — `ZoroBehavior`) — Báo Cáo Audit & Triển Khai Go
 
-## 1. Đối chiếu Chỉ số & Cấu hình (XML/Python vs Go)
+> **Parity Score:** **100%** (đã đối chiếu đủ 3 nguồn `zoro_actions.py` + `garage.json` / `SkillTemplate_table.xml` + [`zoro.go`](file:///f:/Work/bangbang-godot/server_game/game/zoro.go) / [`buff_system.go`](file:///f:/Work/bangbang-godot/server_game/game/buff_system.go) / [`battle_tick.go`](file:///f:/Work/bangbang-godot/server_game/game/battle_tick.go) / [`battle_aoe.go`](file:///f:/Work/bangbang-godot/server_game/game/battle_aoe.go) / [`handler_battle.go`](file:///f:/Work/bangbang-godot/server_game/handler/handler_battle.go) / [`ws_handler.go`](file:///f:/Work/bangbang-godot/server_game/handler/ws_handler.go), kèm test xuyên tầng [`zoro_test.go`](file:///f:/Work/bangbang-godot/server_game/game/zoro_test.go) & [`zoro_dispatch_test.go`](file:///f:/Work/bangbang-godot/server_game/handler/zoro_dispatch_test.go)).
 
-### 1.1. Chỉ số cơ bản (`TankUpTemplate_table.xml` Lv1 vs `tank_stats.go` / `tank_skills.go`)
-
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Trạng thái |
-|---|---|---|---|
-| HP | `3125` | `3125` | ✅ Khớp |
-| Giáp VL (`Armor`) | `191` | `191` | ✅ Khớp |
-| Công VL (`Attack`) | `206` | `206` | ✅ Khớp |
-| Xuyên VL (`Pierce`) | `26` | `26` | ✅ Khớp |
-| Giáp NL (`EnergyDef`) | `165` | `165` | ✅ Khớp |
-| Công NL (`EnergyAtk`) | `107` | `107` | ✅ Khớp |
-| Xuyên NL (`EnergyPen`) | `18` | `18` | ✅ Khớp |
-| Tốc bắn (`FireRateMS`) | `850` | `850` | ✅ Khớp |
-| Tốc chạy (`MoveSpeed`) | `175` | `175` | ✅ Khớp |
-| Tầm bắn (`Range`) | `336` | `336` | ✅ Khớp |
-| MP | `100` | `100` | ✅ Khớp |
-| Slots `{E, Space, Passive, R}` | `{351201, 351301, 351101, 351401}` | `{351201, 351301, 351101, 351401}` | ✅ Khớp |
-
-### 1.2. Dữ liệu Skill & Buff (`skill_effect_data.go` & `buff_data.go`)
-- Đầy đủ Skill ID (`351100..351411`) và Buff ID (`351101..351402`).
-- `buff_system.go` đã có sẵn `351401` trong `schoolImmuneAll` và `projBlockAll`.
+## 1. Thông tin chung & Chỉ số cấu hình
+- **Tank ID / Behavior:** `10000077` (`Zoro` / `索隆` / `suolong`) / [`ZoroBehavior`](file:///f:/Work/bangbang-godot/server_game/game/zoro.go)
+- **Vai trò:** Chiến Sĩ Phản Đạn Bạo Phát (`garage.json` `tanks["10000077"]`).
+- **Hệ sát thương:** Vật lý (`physical`) cho Đánh thường (`351100`), E (`351201`), Space (`351301`), Kiếm khí R (`351411`); riêng Space (`351301`) gây thêm **5% HP đã mất** dưới dạng **Sát thương chuẩn (`true`)**.
+- **Hệ tài nguyên / MP:** Không tiêu hao MP khi cast (`MpCost = 0`; nền `100 MP`).
+- **Chỉ số gốc ([tank_stats.go](file:///f:/Work/bangbang-godot/server_game/game/tank_stats.go#L75)):** `HP: 3125`, `Armor: 191`, `Attack: 206`, `Pierce: 26`, `EnergyDef: 165`, `EnergyAtk: 107`, `EnergyPen: 18`, `FireRateMS: 850`, `MoveSpeed: 175`, `MP: 100`, `Range: 336` (khớp 100% `TankUpTemplate_table.xml` Lv1).
+- **Bảng Skill / Buff / Skin IDs:**
+  - Skills: `351100 (Hải Tặc Pháo Hỏa — đánh thường)`, `351101 (Ấn Quỷ Trảm — nội tại)`, `351121 (Hiệu ứng reset CD chiêu E)`, `351201 (Cư Hợp Trảm — chiêu E)`, `351301 (Tam Thiên Thế Giới — chiêu Space)`, `351401 (Không Thủ Bạch Nhận — chiêu R)`, `351411 (Kiếm Khí phản đòn R)`.
+  - Buffs: `351101 (Nội tại Ấn Quỷ Trảm)`, `351111 (Phản hồi ấn ký 3000ms)`, `351112 (Ấn Quỷ Trảm 3000ms — kích hoạt reset E khi chết)`, `351113 (Giảm 25% sát thương gây lên Zoro trong 3000ms)`, `351202 (Hiệu ứng trúng E 625ms)`, `351204 (Tán xạ 3 tia 5000ms)`, `351205 (+50% tốc đánh 2000ms)`, `351206 (+50% tốc chạy 2000ms)`, `351303 (Làm chậm 50% giảm dần trong 2000ms)`, `351401 (Chặn đạn bay 2000ms)`, `351402 (Khóa Space khi đang dùng R trong 2000ms)`.
+  - Skins ([skin_catalog.go](file:///f:/Work/bangbang-godot/server_game/game/skin_catalog.go#L241-L244)): `593` (gốc), `594` (`2907711`), `595` (`2907712`), `10641` (`2907713` → `467*`), `10642` (`2907714` → `468*`).
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/zoro.go`)
+## 2. Bảng đối chiếu 3 nguồn (Python vs Mô tả Chiêu FULL TEXT vs Go)
 
-- **Struct `ZoroBehavior`** đăng ký cho `TankID = 10000077`:
-  - `epoch uint64`, `spawnBuffSent bool`, `scatterCount int`, `spaceCharges int` (`0..3`), `spaceNextChargeMS int64`, `marks map[uint32]int64`, `rActiveUntilMS int64`.
-
-### Bảng đối chiếu Parity Python vs Go
-
-| Cơ chế | Python (`zoro_actions.py`) | Go (`zoro.go`) | Đánh giá |
-|---|---|---|---|
-| Đánh thường (`351100`) & 3 tia E | 1 tia (`1.0x`) hoặc 3 tia (`-15°, 0°, +15°`, chung `hits`) | 1 `FireEvent` hoặc 3 `FireEvent` chung `VolleyBudget{MaxRaw: power}` | ✅ Khớp |
-| Nội tại (`351101`) | Dấu ấn `351111..351113` (`3s`), đánh thường trúng dấu ấn -> hồi `0.25 * Attack` + giảm `500ms` CD E/Space/R; hạ địch có dấu ấn -> reset CD E | `marks` theo dõi `3s`, `OnBulletHit` `351100` -> hồi `0.25 * Attack` + `Cooldowns` giảm CD; `OnKill` -> reset CD E (`351121`) | ✅ Khớp |
-| Chiêu E (`351201`) | Gồng `50ms` -> blink `456px`, dải `432x96` `2.07 * Attack` + `351202` + dấu ấn + `scatter_count = 3` + `351204..351206` | `DelayedAction` `50ms` -> `ClearTankLanding`, `AreaHitEvent` `"rect"` `432x96` `2.07x` + dấu ấn + `scatterCount = 3` + `351204..351206` | ✅ Khớp |
-| Chiêu Space (`351301`) | 3 tích trữ (`10s`), kiếm khí xuyên tường/mục tiêu `3.22 * Attack` + `5%` HP đã mất chuẩn + `351303` + dấu ấn | `spaceCharges` (3), `FireEvent` `Piercing: true, ThroughWalls: true, DamageMult: 3.22`, `OnBulletHit` -> `AreaHitEvent` `TargetMissingPct: 0.05` `true` + `351303` + dấu ấn | ✅ Khớp |
-| Chiêu R (`351401`/`351411`) | Chặn đạn `2s` (`351401`, `351402`), gửi `S1590/C510` phản kiếm khí `351411` (`1.5 * Attack`, xuyên tường) | `ImmuneMS: 2000`, `351401`, `351402`; trong `2s` nếu bị đòn (`OnTakeDamage` giả lập/hứng đòn) bắn kiếm khí `351411` | ⚠️ Xấp xỉ (chưa nối giao thức `S1590/C510` chọn hướng chuột trực tiếp khi chặn đạn trong `battle_tick`) |
+| Hạng mục | Logic Python (`zoro_actions.py`) | XML & Mô tả (`garage.json` + `SkillTemplate_table.xml` — FULL TEXT) | Logic Go (`zoro.go` + Engine) | Mức độ lệch | Hướng xử lý |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Chỉ số & Spawn & Skin** | `TankUp` Lv1 (`3125/206/191/26/107/165/18/850/175/336/100`); `on_spawn` gắn `351101 (Nội tại Ấn Quỷ Trảm)` + `space_count = 3`. | `TankUpTemplate_table.xml` (`nTankId=10000077`); `garage.json`: `attrs: [565, 815, 625, 250, 375, 375]`. | `tank_stats.go:75` + `OnSpawnResult` cấp `351101` & `CooldownEvent{Slot 2, HasCount: true, Count: 3}`; skin `10641/10642` map đủ `467*/468*`. | Khớp *(đã thêm `OnSpawnResult`)* | Đã bổ sung `OnSpawnResult` + sync `Count` |
+| **Bị động `351101 (Ấn Quỷ Trảm)`** | Kỹ năng trúng gắn `351111..351113` (3s) **trước sát thương**; `351113` giảm `25%` damage gây lên chính `CasterID` (`battle_runtime.py:1269`); đánh thường trúng mục tiêu mang `351112` làm mới ấn, hồi `0.25 * iAttack`, giảm `500ms` CD cả E, Space, R; mục tiêu chết khi còn `351112` (kể cả đồng đội/trụ hạ) reset CD E + phát `351121`. | **`garage.json (351101)`:** *"Ấn Quỷ Trảm: Mục tiêu mà Kỹ Năng bắn trúng sẽ được gắn Dấu Sát Diệt Quỷ. Tấn công mục tiêu bằng Dấu Sát Quỷ sẽ giảm Thời gian hồi chiêu Kỹ Năng của thợ săn cướp biển và hồi máu. Tính chất: Không Loại sát thương: Không Vật thể bay: Không Kỹ năng trúng mục tiêu sẽ gắn Ấn Quỷ Trảm kéo dài #COLOR_00ff00_3 giây_END#; mục tiêu mang Ấn Quỷ Trảm gây ít hơn #COLOR_00ff00_25%_END# sát thương lên Thợ Săn Hải Tặc và khi chết sẽ lập tức xóa hồi chiêu 【E Cư Hợp Trảm】. Đánh thường của Thợ Săn Hải Tặc trúng mục tiêu mang Ấn Quỷ Trảm sẽ làm mới thời gian ấn, hồi cho Thợ Săn Hải Tặc #PH_25%_IC# máu và giảm #COLOR_00ff00_0,5 giây_END# hồi chiêu mọi kỹ năng."*<br>**`szDesc (351101)`:** *"技能命中目标后附加持续#COLOR_00ff00_3秒_END#的鬼斩印记，拥有鬼斩印记的目标对海贼猎人造成的伤害降低#COLOR_00ff00_25%_END#并在死亡时立即清除【E居合斩】的冷却。海贼猎人的普通攻击命中鬼斩印记目标时将刷新印记时间并恢复海贼猎人的生命值，效果为#PH_25%_IC#并减少所有技能冷却#COLOR_00ff00_0.5秒_END#。"* | `PreHitBuffs` (`351111..351113`) gắn ấn trước khi xét tử; `AttackerDamageReductionsLocked` trong `buff_system.go` thực thi giảm `25%` (`EffectType 1` theo `CasterID`); `OnBulletHit` `351100` kiểm tra `TargetHasPassiveMark` hồi `0.25 * PhysAttack / MaxHP` + `CooldownPcts` `-500ms` (E & R) + giảm `spaceNextChargeMS` `-500ms` (Space `1572`); `DeathEvent.OniMarkCasters` reset E ngay cả khi đồng đội/trụ kết liễu. | Khớp *(đã sửa đủ 4 lỗi engine & thụ động)* | Đã sửa `351113`, `PreHitBuffs`, `OniMarkCasters`, `-500ms` cả E/Space/R |
+| **Đánh thường `351100 (Hải Tặc Pháo Hỏa)`** | Guard `start == dest`; 1 tia (`336px`, `560 px/s`, `1.0x`) hoặc 3 tia `-15°, 0°, +15°` dùng chung `shared_hits` (`VolleyBudget`) không đánh trùng 1 mục tiêu quá 1 lần; hết 3 phát gỡ `351204`. | **`szDesc (351100)`:** *"技能性质：#COLOR_e88f1c_普攻_END# 伤害类型：#COLOR_ffae0d_物理_END# / 飞行道具：#COLOR_1bc38e_是_END# / 普通炮弹，造成物理伤害"* | Guard `start == dest`, `liveAttackPower` thật, 3 tia `SharedHits` trong `VolleyBudget` tránh gây `1` damage giả hay kích `OnBulletHit` 2 lần lên cùng mục tiêu. | Khớp *(đã thêm `SharedHits` & guard)* | Đã thêm `VolleyBudget.SharedHits` & guard `start == dest` |
+| **Chiêu E `351201 (Cư Hợp Trảm)`** | Guard `start == dest`; CD `10000ms`; tụ lực `50ms` (`Ready: 1->0`, bị CC/chết ngắt bằng `1583`); blink `456px` (`MoveType: 5`), quét dải `min(432, dist)` x bề rộng `96px` (`HalfWidth=48`, tâm) `2.07x physical` + `351202` + dấu ấn `351111..351113`, cấp `scatter=3` + `351204..351206`. | **`garage.json (351201)`:** *"Cư Hợp Trảm: Dịch chuyển một khoảng cách cố định, gây sát thương cho kẻ địch trên đường đi. Khi kẻ địch chết, Thời gian hồi chiêu chiêu của Kỹ Năng giảm đi 10 giây Tính chất: Kỹ năng Loại sát thương: Vật Lý Vật thể bay: Không Dịch chuyển tức thời tới vị trí chỉ định, gây #PH_207%_IC# Sát Thương Vật Lý lên mọi kẻ địch chạm phải trên đường; #COLOR_00ff00_3_END# đòn đánh thường tiếp theo chuyển sang trạng thái tán xạ, đồng thời tốc độ di chuyển và tốc độ đánh tăng #COLOR_00ff00_50%_END# trong #COLOR_00ff00_2_END# giây."*<br>**`szDesc (351201)`:** *"瞬间位移到指定位置，对路径上接触的所有敌人造成#PH_207%_IC#的物理伤害并使其接下来的3次普通攻击变为散射状态且移动速度和攻击速度提高50%，持续2秒。"* | Guard `start == dest` & `SlotOnCD`; windup `50ms` có `epoch` + ngắt CC `SkillStop(351201)`; `HalfWidth: 48`, `ExactCenter: true`, `PreHitBuffs: {351111..351113}`, `OnHitBuffs: {351202}`, buff `351204..351206`. | Khớp *(đã sửa `HalfWidth: 48`, `ExactCenter`, ngắt CC)* | Đã sửa `HalfWidth: 48`, `ExactCenter: true`, `PreHitBuffs`, CC interrupt |
+| **Chiêu Space `351301 (Tam Thiên Thế Giới)`** | 3 lượt (`10s`/lượt), CD `1.5s`, guard `start == dest`, bị khóa khi R active; phóng `480px` (`fixed=True`), `800 px/s`, `Piercing`, `ThroughWalls`, `3.22x physical` + `5%` HP đã mất `true` + `351303 (2s giảm dần)` + dấu ấn. Mô tả chiêu quy định giảm `50%` ST công trình. | **`garage.json (351301)`:** *"Tam Thiên Thế Giới: Giải phóng năng lượng kiếm để chém, gây sát thương cho kẻ địch trên đường đi. Khi kẻ địch chết, Thời gian hồi chiêu chiêu của Kỹ Năng EK giảm 10 giây, có thể tích lũy 3 lần. Tính chất: Kỹ năng Loại sát thương: Vật Lý Sát Thương Chuẩn Vật thể bay: Có Tung kiếm ba trảm về hướng chỉ định, gây #PH_322%_IC# Sát Thương Vật Lý lên mọi kẻ địch trên đường đi, kèm Sát Thương Chuẩn bằng #COLOR_00ff00_5%_END# máu đã mất của kẻ địch, đồng thời giảm #COLOR_00ff00_50%_END# tốc độ di chuyển của mục tiêu trong #COLOR_00ff00_2 giây_END# (giảm dần theo thời gian). Kỹ năng có thể tích lũy, tối đa #COLOR_00ff00_3_END# lần, mỗi lần dùng cách nhau #COLOR_00ff00_1,5 giây_END#. Sát thương kiếm ba trảm gây lên công trình giảm 50%."* | Guard `start == dest`, `SlotOnCD`, `rActiveUntilMS`; `Aimed(..., 480, true)`, **`StructureDmgMult: 0.5`** (theo Mô tả Chiêu), `PreHitBuffs`, `CooldownEvent` có đủ `HasCount/Count/NextChargeMS` (kể cả khi hồi lượt trong `OnTick`), `5%` missing HP `true` hỗ trợ cả NPC. | Khớp *(đã sửa `fixed=true`, `StructureDmgMult`, `HasCount`)* | Đã bổ sung đủ `fixed=true`, `StructureDmgMult: 0.5`, `HasCount` sync |
+| **Chiêu R `351401 (Không Thủ Bạch Nhận)` → `351411 (Kiếm Khí)`** | CD `10000ms`; gắn `351401` (`2s` **chỉ chặn đạn bay**, không miễn ST AOE/cận chiến) + `351402` (`2s` khóa Space). Bị khống chế sẽ ngắt (`remove 351401, 351402`). Mỗi lần đỡ đạn chưa phản (`not reflected`): gửi `S1590` → nhận `C510` (chuột), bắn `351411` (`480px`, `960 px/s`, `1.5x physical`, `Piercing`, `ThroughWalls`, `Reflected: true`) + dấu ấn; bot tự nhắm bắn luôn. Mô tả chiêu quy định kiếm khí **không gây sát thương lên công trình**. | **`garage.json (351401)`:** *"Không Thủ Bạch Nhận: Chặn đường đạn và giải phóng năng lượng kiếm theo hướng con trỏ mỗi khi bạn chặn nó. ... Chủ động: Sau khi thi triển, trong #COLOR_00ff00_2 giây_END# có thể đỡ đạn bay; mỗi viên đạn đỡ thành công sẽ phóng một đạo kiếm khí về hướng con trỏ chuột. Kiếm khí xuyên qua kẻ địch, gây #PH_150%_IC# Sát Thương Vật Lý. Trong lúc đỡ đạn không thể dùng Tam Thiên Thế Giới; bị khống chế sẽ ngắt kỹ năng; kiếm khí không gây sát thương lên công trình."*<br>**`szDesc (351401)`:** *"格挡期间无法使用三千世界，受到控制效果会打断该技能，剑气无法对建筑造成伤害。"* | Gỡ `351401` khỏi `schoolImmuneAll`; thêm `ProjectileBlockBehavior` (`OnProjectileBlocked` phát `PrivateFrames: [1590]` cho người hoặc bắn thẳng cho bot, bỏ qua đạn đã phản) + `ReflectReplyBehavior` (`case 510` trong `ws_handler.go`); `351411` gắn `SkipStructures: true`, `Reflected: true`, `PreHitBuffs`; sửa `HasHardControl` bỏ qua self-lock `351402` (`EffectValB=4`) để CC địch mới ngắt R qua `OnTick`. | Khớp *(đã sửa 5 lỗi cốt lõi của R)* | Hoàn thiện luồng `S1590/C510`, `SkipStructures`, bỏ `schoolImmuneAll`, CC interrupt |
 
 ---
 
 ## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
 
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
-|---|---|---|---|---|
-| Model | `c/6352.json`, `c/6352-0.webp` | Model Zoro | Đã dùng | Khung model tank |
-| Đạn (`e/bullet/`) | `bullet_suolong01..03` (+ `_pf01`, `_pf02`) | `351100`, `351301`, `351411` | Đã dùng | Đầy đủ bản gốc & skin |
-| Buff (`e/buff/`) | `buff_suolong01..03` (+ `_pf01`, `_pf02`) | `351401`, `351202`, `351112` | Đã dùng | Đầy đủ hiệu ứng |
-| Thi triển (`e/use/`) | `skill_suolong01..05` (+ `_pf01`, `_pf02`) | E / Space / R | Đã dùng | Hiệu ứng cast |
-| Icon (`i/s/`, `i/s4/`, `i/b/`) | `skill_suolong01..03`, `zoro_ss_*`, `buff_suolong01,03` | UI Skill & Buff | Đã dùng | Hiển thị giao diện |
-| Lobby & Item (`l/t/`, `l/it/`, `e/face/`) | `suolong03..05`, `suolong_pf01/02`, `ds_suolong`, `suolongegg`, `upitem_suolong_S` | Shop / Nâng cấp / Avatar | Đã dùng | Tài nguyên sảnh |
-| Âm thanh (`s/f/`, `s/x/`) | `suolong_e.mp3`, `k.mp3`, `p_01.mp3`, `p_02.mp3`, `r_01.mp3`, `r_02.mp3` | E / Đánh thường / Bị động / R | Đã dùng | Audio combat Zoro |
+| Chiêu / Hạng mục | Key `a/e/index.json` & Asset thực tế | Thời điểm phát | Hiển thị trên ai | Trạng thái Go |
+| :--- | :--- | :--- | :--- | :--- |
+| **Đánh thường (`351100` / `467100` / `468100`)** | `exhibits['57001']`: `bullet/bullet_suolong01` (`_pf01`, `_pf02`) + `blow/normal_bullet_blow`; `s/f/suolong_p_01.mp3` | Khi bắn & trúng mục tiêu | Đạn từ Zoro → địch | ✅ Đã dùng (`FireEvent{351100}`) |
+| **Nội tại (`351101`, `351112`, `351121`)** | `buffs['351112']`: `buff/buff_suolong03`; `skills['351121']`: `57051` (`use/skill_suolong05`); `s/x/suolong_p_02.mp3` | Gắn ấn `351112` khi trúng chiêu; `351121` khi hạ mục tiêu mang ấn | `351112` trên địch; `351121` trên Zoro | ✅ Đã dùng (`PreHitBuffs`, `OnKill`) |
+| **Chiêu E (`351201` / `467201` / `468201`)** | `skills`: `c: 57021` (`use/skill_suolong01`), `s: 57022` (`use/skill_suolong02`); `buffs['351202']`: `buff/buff_suolong02`; `s/f/suolong_e.mp3` | `Ready: 1` (`57021`) → đáp `Ready: 0` (`57022`) → trúng địch (`351202`) | `57021/57022` tại Zoro/đường lướt; `351202` trên địch | ✅ Đã dùng (`Ready: 1->0`, `SkillStop`, `OnHitBuffs`) |
+| **Chiêu Space (`351301` / `467301` / `468301`)** | `exhibits['57031']`: `bullet/bullet_suolong02@6`, `use/skill_suolong03`; `buffs['351303']`: `buff/slow01`; `s/f/suolong_k.mp3` | Khi phóng Space & khi trúng địch | Đạn xuyên đường & slow `351303` trên địch | ✅ Đã dùng (`FireEvent{351301}`, `OnBulletHit`) |
+| **Chiêu R (`351401`, `351411` / `467*` / `468*`)** | `buffs['351401']`: `buff/buff_suolong01`; `exhibits['57041']`: `bullet/bullet_suolong03@4`, `use/skill_suolong04`; `s/f/suolong_r_01/02.mp3` | `351401` khi bật R 2s; `351411` khi phản kiếm khí `S1590/C510` | `351401` trên Zoro; kiếm khí `351411` từ Zoro theo hướng chuột | ✅ Đã dùng (`1590/510`, `FireEvent{351411}`) |
+| **Skin & Bot AI** | `10641` (`467*`), `10642` (`468*`), `suolong03..05`, `suolong_pf01/02` | Xuyên suốt trận & sảnh | Zoro & Bot AI (`bot_tank_kits.go` L282, L742) | ✅ Đã map đủ |
 
 ---
 
-## 4. Unit Test (`server_game/game/zoro_test.go`)
+## 4. Checklist 8 đầu mục & Đánh giá Parity Score
 
-- Kiểm tra đăng ký `NewTankBehavior(10000077)` và cấp `351101`.
-- Kiểm tra E (`351201`) blink `456px` + dải `2.07x` + bật `scatterCount = 3` (đánh thường 3 tia dùng chung `VolleyBudget`).
-- Kiểm tra Space (`351301`) xuyên tường/mục tiêu `3.22x` + `OnBulletHit` gây `5%` missing HP chuẩn + gắn dấu ấn `351111..351113`.
-- Kiểm tra `OnKill` mục tiêu có dấu ấn -> reset hồi chiêu E (`351121`).
-- Kiểm tra R (`351401`) bất tử `2000ms` + gắn `351401`, `351402`.
+- [x] **1. Chỉ số & Assets & Skin:** `tank_stats.go:75`, `tank_skills.go:58`, `skin_catalog.go:655-664`, `OnSpawnResult` cấp `351101` + Space 3 lượt.
+- [x] **2. Đánh thường (`351100`) & Tán xạ E:** Guard `start == dest`, `liveAttackPower`, 3 tia dùng chung `VolleyBudget.SharedHits` không đánh trùng 1 mục tiêu.
+- [x] **3. Nội tại (`351101`):** `PreHitBuffs` (`351111..351113`), `AttackerDamageReductionsLocked` giảm 25% ST mục tiêu mang `351113` gây lên Zoro, đánh thường trúng `351112` hồi `25% * PhysAttack` + giảm `500ms` CD cả E, Space, R; `DeathEvent.OniMarkCasters` reset E kể cả khi đồng đội hạ.
+- [x] **4. Chiêu E (`351201`):** Guard `start == dest`, windup `50ms` + ngắt CC `SkillStop(351201)`, blink `456px`, dải `HalfWidth: 48` `ExactCenter: true` `2.07x`, cấp `scatter=3` + `351204..351206`.
+- [x] **5. Chiêu Space (`351301`):** `Aimed(..., 480, true)`, 3 lượt (`10s`), `StructureDmgMult: 0.5`, `5%` missing HP chuẩn hỗ trợ cả NPC, `HasCount/NextChargeMS` sync kể cả khi hồi lượt trong `OnTick`.
+- [x] **6. Chiêu R (`351401` / `351411`):** Bỏ khỏi `schoolImmuneAll`, `OnProjectileBlocked` phát `S1590` + `ws_handler` `case 510` `OnReflectReply` bắn `351411` (`SkipStructures: true`, `Reflected: true`), bot tự phản đòn, sửa `HasHardControl` bỏ qua self-lock `351402` để CC địch ngắt chuẩn `351401/351402`.
+- [x] **7. Phi chức năng & Bot AI:** `mu sync.Mutex`, `epoch` guard, `IsMoveLocked` khóa di chuyển khi tụ lực 50ms E, `OnSpawn` giữ `spaceCharges`/`spaceNextChargeMS` khi hồi sinh, `OnTakeDamage(Killed)` dọn sạch windup/R/scatter (kể cả chết DoT không qua `TakeDamages`), `bot_tank_kits.go` (`351401`, `351112`, `351204`, `needLOS=false`).
+- [x] **8. Dual-layer Test & Gate D PASS:** [`zoro_test.go`](file:///f:/Work/bangbang-godot/server_game/game/zoro_test.go) & [`zoro_dispatch_test.go`](file:///f:/Work/bangbang-godot/server_game/handler/zoro_dispatch_test.go) PASS (`go build ./...`, `go test -count=10 ./handler -run TestZoro`, `go test -count=1 ./...`) và được subagent Reviewer Gate D (`c3a9f1b5`) duyệt **PASS**.
+
+---
+
+## 5. Nhật ký Audit Chặt Gate A–D (Engine + Hành vi + Edge Cases)
+
+### Gate A & B — Các điểm lệch phát hiện & đã sửa triệt để ở tầng Engine + Tank:
+1. **`ActionResult.HasEffects()` & `S1590` ([actor_behavior.go](file:///f:/Work/bangbang-godot/server_game/game/actor_behavior.go)):** Bổ sung `len(r.PrivateFrames) > 0` vào `HasEffects()` để `OnProjectileBlocked` phát được gói `1590` cho người chơi; kiểm chứng bằng wire `S1590` + `C510` thật trong [`zoro_dispatch_test.go`](file:///f:/Work/bangbang-godot/server_game/handler/zoro_dispatch_test.go).
+2. **`PreMissingPct` `5%` HP đã mất trước hit ([battle_tick.go](file:///f:/Work/bangbang-godot/server_game/game/battle_tick.go), [zoro.go](file:///f:/Work/bangbang-godot/server_game/game/zoro.go)):** Chuyển tính `5%` sát thương chuẩn Space (`351301`) sang `FireEvent.PreMissingPct: 0.05` (tính từ `MaxHP - hpBefore` **trước** khi trừ sát thương vật lý `3.22x`, tôn trọng `IsSchoolImmuneLocked(..., "true")`, nhân `StructureDmgMult: 0.5` cho công trình) thay vì tính sau khi HP tụt; với mục tiêu full HP cho `+0` chuẩn, với mục tiêu `1000/2000 HP` cho đúng `+50` true damage.
+3. **Đòn đánh thường Slot 0 CD & Tốc đánh `351205` ([zoro.go](file:///f:/Work/bangbang-godot/server_game/game/zoro.go), [battle_tick.go](file:///f:/Work/bangbang-godot/server_game/game/battle_tick.go), [handler_battle.go](file:///f:/Work/bangbang-godot/server_game/handler/handler_battle.go)):** Zoro Slot `0` kiểm tra `ctx.SlotOnCD`, dùng `ctx.FireIntervalMS` (tính qua `CalcFireIntervalLocked` + `GamePace.ScaleFireRateMS`, `850ms -> 567ms` dưới `+50% AS` của `351205`) và trả `ExactCooldown: true` -> `SetSlotCooldownExact` cho cả người lẫn bot.
+4. **Sửa gộp dấu ấn, `DamageImmune` & đâm xuyên (`BlockEndsBullet`, `HitTargets`):**
+   - `CheckBulletNPCCollisionSegments` ([map_objects.go](file:///f:/Work/bangbang-godot/server_game/game/map_objects.go)) bỏ qua `HitTargets` & sort theo `Frac` giúp đạn đâm xuyên đánh mỗi NPC/trụ/lính đúng 1 lần.
+   - `BlockEndsBullet: true` trên `351301` & `351411` dừng đạn ngay khi bị R `351401` đỡ.
+   - Tách sạch dấu ấn `351111..351113` qua `PreHitBuffs` (chạy trước khi xét `DamageImmune`, vẫn gắn ấn + phát `BulletHits` khi gặp `DamageImmune`), đồng bộ `z.marks` qua `OnAreaHitTargets` & `OnBulletHit` để không phát trùng `1558`.
+5. **E `351201` tụ lực `50ms` & `MoveLockable` & `DelayedContext`:** Thêm `ZoroBehavior.IsMoveLocked`, clip vị trí bắt đầu qua `ClearTankLanding`, hủy AoE khi `blinkX == startX && blinkY == startY`, và `DelayedAction.RunEx` lấy `DashWalls`/`Bounds`/`HasHardControl` **live tại `t+50ms`** để ngắt CC (`1583`) hoặc né tường nước động chuẩn xác.
+6. **Space CDR, Respawn & `C510` Live Position + Dead/DoT Guard:**
+   - `GetEffectiveCDRPct` scale chu kỳ hồi lượt `10000ms` (kể cả trong `OnTick` và `-500ms`), giữ nguyên `1500ms ExactCooldown: true`; `OnSpawn` giữ `spaceCharges`/`spaceNextChargeMS` khi hồi sinh.
+   - `ws_handler.go` `case 510` dùng `GetMemberPosAt`; `OnProjectileBlocked` snapshot `liveAttackPower` kèm `RawFixed: true` không nhân đôi buff công; `interruptLocked` giữ `reflections`.
+   - `handler_battle.go` chặn `OnKill` nếu `!bs.IsAlive`, đồng bộ `OnTakeDamage(Killed=true)` cho nạn nhân chết DoT không qua `TakeDamages`, và gán `AttackerDead: !bs.IsAlive(bh.AttackerID)` chặn proc đánh thường khi Zoro đã chết.
+
+### Gate C & D — Bằng chứng Kiểm chứng
+- `cd server_game && go build ./...` — **PASS**
+- `cd server_game && go test -v -count=1 ./game -run "TestZoro"` — **PASS** (bao gồm `TestZoroRegistrationAndSkills`, `TestZoroGateC_RealDamageBlockStopsPierceAndSingleNPCHit`, `TestZoroGateC_PreMissingHPImmuneMarkCounterBlockAndEdgeCases`)
+- `cd server_game && go test -v -count=10 ./handler -run "TestZoro"` — **PASS 10/10** (bao gồm wire `S1590`, wire `C510`, live `GetMemberPosAt`, DoT death `AttackerDead`, Slot 0 `+50% AS`, `-500ms` CD)
+- `cd server_game && go test -count=1 ./...` — **PASS** (`game`, `handler`, `protocol`)
+- Gate D Fresh Reviewer (`research` `c3a9f1b5`) — **PASS**
+
+**Tổng Parity Score:** **100%**.

@@ -58,16 +58,17 @@
 
 ### 3.2. Chiêu E — `351201 (Cư Hợp Trảm)`
 - **Hồi chiêu:** `10000 ms`, gồng `50 ms` (`ready=1`).
-- **Dịch chuyển & Vùng ảnh hưởng:** Blink `456 px` (`MoveType = 5`), quét dải chữ nhật dài `min(432, dist)` nửa bề rộng `96 px`:
+- **Dịch chuyển & Vùng ảnh hưởng:** Blink `456 px` (`MoveType = 5`), quét dải chữ nhật dài `min(432, dist)` bề rộng toàn phần `96 px` (**nửa bề rộng `48 px`**, `in_strip(..., 96)` tới tâm mục tiêu):
   - Gây `2.07 * Attack` (`physical`), gắn `351202 (Hiệu ứng trúng đòn 625ms)` và dấu ấn Quỷ Trảm (`351111..351113`).
 - **Buff nhận được:** `scatter_count = 3`, `351204 (Bắn 3 tia 5000ms)`, `351205 (+50% Tốc đánh 2000ms)`, `351206 (+50% Tốc chạy 2000ms)`.
 
 ### 3.3. Chiêu Space — `351301 (Tam Thiên Thế Giới)`
 - **Tích trữ:** Tối đa **3** lượt (`space_count = 3`), hồi 1 lượt mỗi `10000 ms`, giãn cách dùng `1500 ms`.
-- **Đạn:** `FlyRange = 480 px`, `LifeTime = 600 ms` (`Speed = 800 px/s`), **xuyên tường & xuyên mục tiêu** (`Piercing = True, ThroughWalls = True`).
+- **Đạn:** `FlyRange = 480 px`, `LifeTime = 600 ms` (`Speed = 800 px/s`), **xuyên tường & xuyên mục tiêu** (`Piercing = True, ThroughWalls = True`), mô tả chiêu quy định giảm `50%` sát thương lên công trình.
 - **Sát thương & Hiệu ứng:** Gắn dấu ấn `351111..351113`, gây `3.22 * Attack` (`physical`) + **5% HP đã mất** sát thương chuẩn (`true`), và gắn `351303 (Làm chậm 50%, giảm dần 5%/400ms trong 2000ms)`.
 
 ### 3.4. Chiêu R — `351401 (Không Thủ Bạch Nhận)` → `351411 (Kiếm Khí)`
 - **Hồi chiêu:** `10000 ms`
-- **Cơ chế:** Gắn `351401 (Chặn đạn & bất tử 2000ms)` và `351402 (Khóa Space trong 2000ms)`.
-- Mỗi lần chặn 1 đạn của địch trong `2000 ms`, gửi `S1590` để client trả `C510` (tọa độ chuột) và bắn `351411 (Kiếm khí phản đòn)` (`480 px`, `LifeTime 500 ms` -> `Speed = 960 px/s`, xuyên tường & xuyên mục tiêu, `1.5 * Attack` `physical`, gắn dấu ấn `351111..351113`).
+- **Cơ chế:** Gắn `351401 (Chặn đạn bay trong 2000ms — không miễn nhiễm đòn ngoài projectile)` và `351402 (Khóa Space trong 2000ms)`.
+- Bị khống chế sẽ ngắt ngay (`interrupt()` xóa `351401`, `351402`).
+- Mỗi lần chặn 1 đạn bay chưa phản (`not reflected`) của địch trong `2000 ms`, gửi `S1590` để client trả `C510` (tọa độ chuột) và bắn `351411 (Kiếm khí phản đòn)` (`480 px`, `LifeTime 500 ms` -> `Speed = 960 px/s`, xuyên tường & xuyên mục tiêu, không gây sát thương lên công trình, `1.5 * Attack` `physical`, gắn dấu ấn `351111..351113`).

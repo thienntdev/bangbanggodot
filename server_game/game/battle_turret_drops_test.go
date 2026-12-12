@@ -276,3 +276,168 @@ func TestBasicAttackZeroBaseCrit(t *testing.T) {
 		t.Fatalf("expected guaranteed crit when CritRateBonus==1.0")
 	}
 }
+
+func TestDropIDEncodingAndAirDropParachute1563(t *testing.T) {
+	bs := NewBattleState(180000)
+	bs.ModeType = 1
+	bs.AddMember(1, 1000, 1, 10000019, 100, 100)
+	bs.AirDrops = []AirDropPoint{{X: 500, Y: 500}}
+	now := int64(10000)
+	bs.StartTime = now
+	bs.AirDropDueAt = now + 60000
+	positions := map[uint32]*MemberPos{1: {X: 100, Y: 100}}
+
+	// 1. Crate/instant drop uses kind == 4 << 26 (Godot _draw_item checks id >> 26 == 4)
+	var crateRes TickResult
+	bs.mu.Lock()
+	bs.SpawnDropAtLocked(300, 300, 1.0, &crateRes)
+	bs.mu.Unlock()
+	if len(crateRes.AddDrops) != 1 {
+		t.Fatalf("expected 1 crate drop, got %d", len(crateRes.AddDrops))
+	}
+	if gotKind := crateRes.AddDrops[0].DropID >> 26; gotKind != 4 {
+		t.Fatalf("expected drop ID kind 4 (id>>26 == 4), got %d (id=%#x)", gotKind, crateRes.AddDrops[0].DropID)
+	}
+
+	// 2. Periodic AirDrop emits 1563 alert first, then spawns ground drop 1556 after AirDropFallDelayMS
+	var airRes TickResult
+	bs.mu.Lock()
+	bs.tickDrops(positions, now+60000, &airRes)
+	bs.mu.Unlock()
+	if len(airRes.AirDropAlerts) != 1 || airRes.AirDropAlerts[0].X != 500 || airRes.AirDropAlerts[0].Y != 500 {
+		t.Fatalf("expected 1 AirDropAlert at (500,500), got %+v", airRes.AirDropAlerts)
+	}
+	if len(airRes.AddDrops) != 0 {
+		t.Fatalf("expected drop not to land immediately while parachute falls, got %+v", airRes.AddDrops)
+	}
+	if gotKind := airRes.AirDropAlerts[0].DropID >> 26; gotKind != 4 {
+		t.Fatalf("expected alert DropID kind 4, got %d", gotKind)
+	}
+
+	// Before landing
+	var midRes TickResult
+	bs.mu.Lock()
+	bs.tickDrops(positions, now+60000+AirDropFallDelayMS-100, &midRes)
+	bs.mu.Unlock()
+	if len(midRes.AddDrops) != 0 {
+		t.Fatalf("expected no AddDrops before AirDropFallDelayMS")
+	}
+
+	// On landing
+	var landRes TickResult
+	bs.mu.Lock()
+	bs.tickDrops(positions, now+60000+AirDropFallDelayMS, &landRes)
+	bs.mu.Unlock()
+	if len(landRes.AddDrops) != 1 || landRes.AddDrops[0].DropID != airRes.AirDropAlerts[0].DropID {
+		t.Fatalf("expected landed drop matching alert ID %d, got %+v", airRes.AirDropAlerts[0].DropID, landRes.AddDrops)
+	}
+}
+
+func TestMobaExpPickup30110(t *testing.T) {
+	bs := NewBattleState(180000)
+	bs.ModeType = 1
+	bs.AddMember(1, 1000, 1, 10000019, 100, 100)
+	bs.Drops = map[uint32]*MapDrop{
+		(4 << 26) | 1: {ID: (4 << 26) | 1, Template: MobaExpPickupTemplate, X: 100, Y: 100},
+	}
+	positions := map[uint32]*MemberPos{1: {X: 100, Y: 100}}
+
+	var res TickResult
+	bs.mu.Lock()
+	bs.tickDrops(positions, 10000, &res)
+	bs.mu.Unlock()
+	if len(res.RemovedObjects) != 1 || len(res.BattleExpEvents) == 0 || bs.States[1].BattleLevel < 2 {
+		t.Fatalf("expected 30110 pickup to grant 150 EXP and level up, got lvl=%d exp=%d removed=%d events=%+v",
+			bs.States[1].BattleLevel, bs.States[1].BattleExp, len(res.RemovedObjects), res.BattleExpEvents)
+	}
+
+	// At level 20, 30110 must NOT be picked up
+	bs.States[1].BattleLevel = 20
+	bs.Drops[(4<<26)|2] = &MapDrop{ID: (4 << 26) | 2, Template: MobaExpPickupTemplate, X: 100, Y: 100}
+	var res2 TickResult
+	bs.mu.Lock()
+	bs.tickDrops(positions, 11000, &res2)
+	bs.mu.Unlock()
+	if len(res2.RemovedObjects) != 0 {
+		t.Fatalf("expected level 20 tank not to consume 30110 EXP drop")
+	}
+}
+
+func TestPickupShield30101SkillBypassAndRedStar30102Pierce(t *testing.T) {
+	bs := NewBattleState(180000)
+	bs.AddMember(1, 1000, 1, 10000019, 100, 100)
+	bs.AddMember(2, 1000, 2, 10000019, 150, 100)
+	now := int64(50000)
+	bs.Drops = map[uint32]*MapDrop{
+		(4 << 26) | 1: {ID: (4 << 26) | 1, Template: 413, X: 150, Y: 100}, // 3-hit basic shield for target 2
+		(4 << 26) | 2: {ID: (4 << 26) | 2, Template: 414, X: 100, Y: 100}, // Red Star (30102+30108+30109) for attacker 1
+	}
+	positions := map[uint32]*MemberPos{1: {X: 100, Y: 100}, 2: {X: 150, Y: 100}}
+
+	var res TickResult
+	bs.mu.Lock()
+	bs.tickDrops(positions, now, &res)
+	bs.mu.Unlock()
+
+	if bs.States[2].MapShieldHits != 3 {
+		t.Fatalf("expected 3 shield hits on target 2, got %d", bs.States[2].MapShieldHits)
+	}
+
+	// Non-basic skill must NOT be blocked by 30101
+	dmgSkill, immSkill := applyDefenseModifiersEx(nil, bs.States[2], 200, now, "physical", false)
+	if immSkill || dmgSkill != 200 || bs.States[2].MapShieldHits != 3 {
+		t.Fatalf("expected non-basic skill to bypass 30101 shield, got dmg=%d imm=%v hits=%d", dmgSkill, immSkill, bs.States[2].MapShieldHits)
+	}
+
+	// Basic attack from attacker 1 carrying 30102 (Red Star) must pierce 30101 shield
+	dmgPierce, immPierce := applyDefenseModifiersEx(bs.States[1], bs.States[2], 200, now, "physical", true)
+	if immPierce || dmgPierce != 200 || bs.States[2].MapShieldHits != 3 {
+		t.Fatalf("expected 30102 Red Star basic attack to pierce 30101 shield, got dmg=%d imm=%v hits=%d", dmgPierce, immPierce, bs.States[2].MapShieldHits)
+	}
+
+	// Basic attack from attacker without 30102 IS absorbed by 30101
+	dmgBasic, immBasic := applyDefenseModifiersEx(nil, bs.States[2], 200, now, "physical", true)
+	if !immBasic || dmgBasic != 0 || bs.States[2].MapShieldHits != 2 {
+		t.Fatalf("expected basic attack absorbed (hits=2), got dmg=%d imm=%v hits=%d", dmgBasic, immBasic, bs.States[2].MapShieldHits)
+	}
+}
+
+func TestPickupStealth30105AndBurst106(t *testing.T) {
+	bs := NewBattleState(180000)
+	bs.AddMember(1, 1000, 1, 10000019, 100, 100)
+	now := int64(50000)
+	bs.Drops = map[uint32]*MapDrop{
+		(4 << 26) | 1: {ID: (4 << 26) | 1, Template: 417, X: 100, Y: 100},
+		(4 << 26) | 2: {ID: (4 << 26) | 2, Template: 106, X: 100, Y: 100},
+	}
+	positions := map[uint32]*MemberPos{1: {X: 100, Y: 100}}
+	var res TickResult
+	bs.mu.Lock()
+	bs.tickDrops(positions, now, &res)
+	bs.mu.Unlock()
+
+	if _, ok := bs.States[1].ActiveBuffs[30105]; !ok {
+		t.Fatalf("expected buff 30105 active after 417 pickup")
+	}
+	rm, ok := bs.ConsumeStealth30105(1, now)
+	if !ok || !rm.Remove || rm.InstID != 30105 {
+		t.Fatalf("expected ConsumeStealth30105 to remove 30105, got ok=%v rm=%+v", ok, rm)
+	}
+	if _, still := bs.States[1].ActiveBuffs[30105]; still {
+		t.Fatalf("expected 30105 removed from ActiveBuffs")
+	}
+
+	imm, del, _ := bs.ConsumeMapAmmoShotEx(1, FireEvent{
+		Template: 301100, StartX: 100, StartY: 100, DestX: 500, DestY: 100, Speed: 800, Basic: true,
+	}, now)
+	if len(imm) != 0 || len(del) != 2 || !del[0].SkipMapAmmo {
+		t.Fatalf("expected 106 burst to return 2 delayed SkipMapAmmo shots, got imm=%d del=%d", len(imm), len(del))
+	}
+	// Tsubasa 386100 must skip map ammo enhancement (Python map_objects.py:366)
+	immT, delT, _ := bs.ConsumeMapAmmoShotEx(1, FireEvent{
+		Template: 386100, StartX: 100, StartY: 100, DestX: 500, DestY: 100, Speed: 800, Basic: true,
+	}, now)
+	if len(immT) != 0 || len(delT) != 0 || bs.States[1].MapAmmoRemaining != 14 {
+		t.Fatalf("expected Tsubasa 386100 not to consume map ammo, got imm=%d del=%d rem=%d", len(immT), len(delT), bs.States[1].MapAmmoRemaining)
+	}
+}

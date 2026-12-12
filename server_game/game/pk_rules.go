@@ -17,7 +17,7 @@ import (
 // --- Constants ---
 
 // BaseMaps are maps with structure damage tracking (base/turret HP).
-var BaseMaps = map[uint32]bool{12: true, 14: true, 50: true, 169: true}
+var BaseMaps = map[uint32]bool{12: true, 14: true, 50: true, 169: true, 174: true, 333: true}
 
 const (
 	MultiKillWindowMS = 8000 // 8-second window for multi-kill chains

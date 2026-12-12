@@ -91,6 +91,24 @@ func botHasAnyBuff(bot *MemberState, nowMS int64, templates ...uint32) bool {
 	return false
 }
 
+func botBuffRemainingMS(bot *MemberState, templateID uint32, nowMS int64) int64 {
+	if bot == nil || bot.ActiveBuffs == nil {
+		return 0
+	}
+	var best int64
+	for _, b := range bot.ActiveBuffs {
+		if b.TemplateID == templateID && (b.ExpiresAt == 0 || b.ExpiresAt > nowMS) {
+			if b.ExpiresAt == 0 {
+				return math.MaxInt64
+			}
+			if rem := b.ExpiresAt - nowMS; rem > best {
+				best = rem
+			}
+		}
+	}
+	return best
+}
+
 func botHasBuffEffect(bot *MemberState, effType int32, nowMS int64) bool {
 	if bot == nil || bot.ActiveBuffs == nil {
 		return false
@@ -188,8 +206,8 @@ func BotBasicRange(bs *BattleState, bot *MemberState, cfg *TankConfig, nowMS int
 		if botHasBuff(bot, 330111, nowMS) {
 			return 420
 		}
-	case 10000094: // Lac Long Quan dragon form
-		if botHasAnyBuff(bot, nowMS, 369301, 387313) {
+	case 10000094: // Lac Long Quan dragon form (Python bot_ai20: actor.form -> buff 387301 only)
+		if botHasBuff(bot, 387301, nowMS) {
 			return 480
 		}
 		return 336
@@ -255,7 +273,10 @@ func BotDesiredRange(bs *BattleState, bot *MemberState, cfg *TankConfig, nowMS i
 	case 10000035: // Pegasus
 		return 180
 	case 10000083: // Doctor Strange
-		return 300
+		if botHasBuff(bot, 357205, nowMS) {
+			return 125
+		}
+		return 320
 	case 10000057: // Dracula
 		if botHasBuff(bot, 331201, nowMS) {
 			return 110
@@ -267,7 +288,7 @@ func BotDesiredRange(bs *BattleState, bot *MemberState, cfg *TankConfig, nowMS i
 		}
 		return 320
 	case 10000094: // Lac Long Quan
-		if botHasAnyBuff(bot, nowMS, 369301, 387313) {
+		if botHasBuff(bot, 387301, nowMS) {
 			return 340
 		}
 		return 180
@@ -330,7 +351,9 @@ func botCanAttemptSlot(bs *BattleState, nav *BotNavState, botID uint32, bot *Mem
 	if nav != nil && int(slotNo) < len(nav.AttemptCD) && nowMS < nav.AttemptCD[slotNo] {
 		return false
 	}
-	if !canCastSlotLocked(bot, slotNo, nowMS) {
+	useInStun := bot.TankID == 10000063 && (slotNo == 3 || slotNo == 10) &&
+		!hasActiveBuffTemplateLocked(bot, 338106, nowMS) && canCastSlotLockedEx(bot, slotNo, true, nowMS)
+	if !useInStun && !canCastSlotLocked(bot, slotNo, nowMS) {
 		return false
 	}
 	norm := normalizeCooldownSlot(slotNo)

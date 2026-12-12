@@ -1084,6 +1084,25 @@ func EncodeSyncSceneExpiredBullet(objectID uint32) []byte {
 	return BuildFrame(MsgSyncSceneData, 0, w.Bytes())
 }
 
+// EncodeSyncSceneBlownBullet builds message 1564 with a single entry in the m_blowUpVec vector.
+// Used to hold linked projectiles (e.g. Mikasa E hook 352501) anchored on latch.
+func EncodeSyncSceneBlownBullet(bulletID uint32) []byte {
+	w := NewWriter()
+	w.PutU16(0) // 1. m_moveVec
+	w.PutU16(0) // 2. m_fireVec
+	w.PutU16(0) // 3. m_skillVec
+	w.PutU16(0) // 4. m_hpVec
+	w.PutU16(0) // 5. m_deadVec
+	w.PutU16(0) // 6. m_mpVec
+	// 7. m_blowUpVec - len = 1
+	w.PutU16(1)
+	w.PutU32(bulletID)
+	w.PutU16(0) // 8. m_delVec
+	w.PutU16(0) // 9. m_overVec
+	w.PutU16(0) // 10. m_shieldVec
+	return BuildFrame(MsgSyncSceneData, 0, w.Bytes())
+}
+
 // EncodeNotifySkillCooldown builds message 1572 (PropsInfo + m_nOwnerId) to start skill cooldown on client.
 func EncodeNotifySkillCooldown(ownerID, skillID uint32, slotNo uint8, endTimeMS uint64) []byte {
 	return EncodeNotifySkillCooldownEx(ownerID, skillID, slotNo, -1, endTimeMS, 0)
@@ -1156,57 +1175,43 @@ func EncodeNotifyBuffUpdate(instID, durationMS uint32, stacks uint8) []byte {
 	return BuildFrame(MsgNotifyBuffUpdate, 0, w.Bytes())
 }
 
-// EncodeAddObject builds message 1556 (NotifyAddObject).
-// Schema: m_nSceneId(u32) + ObjInfo{m_objId(u32), m_tplId(u32), m_x(i16), m_y(i16),
-//   m_hp(i32), m_bCamp(u8), m_maxHp(i32), m_ownerId(u32), m_shield(i32), m_buffVec(u16 len=0)}
-func EncodeAddObject(sceneID, objectID, templateID uint32, x, y int16, camp uint8, ownerID uint32) []byte {
+func encodeAddObjectRaw(sceneID, objectID, templateID uint32, x, y int16, hp int32, camp uint8, maxHP int32, ownerID uint32) []byte {
 	w := NewWriter()
 	w.PutU32(sceneID)    // m_nSceneId
 	w.PutU32(objectID)   // m_objId
 	w.PutU32(templateID) // m_tplId
 	w.PutI16(x)          // m_x
 	w.PutI16(y)          // m_y
-	w.PutI32(1)          // m_hp (must be > 0 so client Godot does not mark SceneItem as dead=true)
+	w.PutI32(hp)         // m_hp (must be > 0 so client Godot does not mark object/NPC as dead=true)
 	w.PutU8(camp)        // m_bCamp
-	w.PutI32(1)          // m_maxHp
+	w.PutI32(maxHP)      // m_maxHp
 	w.PutU32(ownerID)    // m_ownerId
 	w.PutI32(0)          // m_shield
 	w.PutU16(0)          // m_buffVec (empty array)
 	return BuildFrame(MsgNotifyAddObject, 0, w.Bytes())
 }
 
+// EncodeAddObject builds message 1556 (NotifyAddObject).
+// Schema: m_nSceneId(u32) + ObjInfo{m_objId(u32), m_tplId(u32), m_x(i16), m_y(i16),
+//   m_hp(i32), m_bCamp(u8), m_maxHp(i32), m_ownerId(u32), m_shield(i32), m_buffVec(u16 len=0)}
+func EncodeAddObject(sceneID, objectID, templateID uint32, x, y int16, camp uint8, ownerID uint32) []byte {
+	return encodeAddObjectRaw(sceneID, objectID, templateID, x, y, 1, camp, 1, ownerID)
+}
+
 // EncodeAddDrop builds message 1556 for a map pickup/drop (hp=1, maxHp=1, ownerId=1).
 func EncodeAddDrop(sceneID, dropID, templateID uint32, x, y int16) []byte {
-	w := NewWriter()
-	w.PutU32(sceneID)
-	w.PutU32(dropID)
-	w.PutU32(templateID)
-	w.PutI16(x)
-	w.PutI16(y)
-	w.PutI32(1) // m_hp
-	w.PutU8(0)  // m_bCamp
-	w.PutI32(1) // m_maxHp
-	w.PutU32(1) // m_ownerId
-	w.PutI32(0) // m_shield
-	w.PutU16(0) // m_buffVec
-	return BuildFrame(MsgNotifyAddObject, 0, w.Bytes())
+	return encodeAddObjectRaw(sceneID, dropID, templateID, x, y, 1, 0, 1, 1)
 }
 
 // EncodeAddNpc builds message 1556 for a PvE NPC/Boss with its current and max HP.
 func EncodeAddNpc(sceneID, npcID, templateID uint32, x, y int16, hp int32, camp uint8, maxHP int32) []byte {
-	w := NewWriter()
-	w.PutU32(sceneID)
-	w.PutU32(npcID)
-	w.PutU32(templateID)
-	w.PutI16(x)
-	w.PutI16(y)
-	w.PutI32(hp)
-	w.PutU8(camp)
-	w.PutI32(maxHP)
-	w.PutU32(0) // m_ownerId
-	w.PutI32(0) // m_shield
-	w.PutU16(0) // m_buffVec
-	return BuildFrame(MsgNotifyAddObject, 0, w.Bytes())
+	return encodeAddObjectRaw(sceneID, npcID, templateID, x, y, hp, camp, maxHP, 0)
+}
+
+// EncodeAddOwnedNpc builds message 1556 for a summoned/owned NPC (e.g. Strange Shadow 357201)
+// carrying real HP, MaxHP, and OwnerID.
+func EncodeAddOwnedNpc(sceneID, npcID, templateID uint32, x, y int16, hp int32, camp uint8, maxHP int32, ownerID uint32) []byte {
+	return encodeAddObjectRaw(sceneID, npcID, templateID, x, y, hp, camp, maxHP, ownerID)
 }
 
 // EncodeSyncSceneDel builds message 1564 with m_delVec entries (removed map objects/drops).
@@ -1677,6 +1682,74 @@ func EncodeNotifyOccupyScore(index, camp, gain int32) []byte {
 	w.PutI32(camp)
 	w.PutI32(gain)
 	return BuildFrame(MsgNotifyOccupyScore, 0, w.Bytes())
+}
+
+// EncodeNotifyOccupyScoreInit builds message 1731 (occupy score snapshot: red, blue).
+func EncodeNotifyOccupyScoreInit(redScore, blueScore uint32) []byte {
+	w := NewWriter()
+	w.PutU32(redScore)
+	w.PutU32(blueScore)
+	return BuildFrame(MsgNotifyOccupyScoreInit, 0, w.Bytes())
+}
+
+// PortalWire holds a portal entry for msg 1589 (SyncPortalData).
+type PortalWire struct {
+	Index int32
+	State int32 // 1=open, 2=cooldown
+}
+
+// EncodeSyncPortalData builds message 1589 (SyncPortalData).
+func EncodeSyncPortalData(portals []PortalWire) []byte {
+	w := NewWriter()
+	w.PutU16(uint16(len(portals)))
+	for _, p := range portals {
+		w.PutI32(p.Index)
+		w.PutI32(p.State)
+	}
+	return BuildFrame(MsgSyncPortalData, 0, w.Bytes())
+}
+
+// EncodeNotifyCampWinRound builds message 1733 (death mode red/blue round wins).
+func EncodeNotifyCampWinRound(redWins, blueWins uint32) []byte {
+	w := NewWriter()
+	w.PutU32(redWins)
+	w.PutU32(blueWins)
+	return BuildFrame(MsgNotifyCampWinRound, 0, w.Bytes())
+}
+
+// EncodeNotifyNewRoundStart builds message 1734 (death mode round start timestamp/index/scene).
+func EncodeNotifyNewRoundStart(startTimeSec, roundIdx, sceneID uint32) []byte {
+	w := NewWriter()
+	w.PutU32(startTimeSec)
+	w.PutU32(roundIdx)
+	w.PutU32(sceneID)
+	return BuildFrame(MsgNotifyNewRoundStart, 0, w.Bytes())
+}
+
+// EncodeNotifyCampAddWinRound builds message 1735 (death mode round winner).
+func EncodeNotifyCampAddWinRound(winCamp int32) []byte {
+	w := NewWriter()
+	w.PutI32(winCamp)
+	return BuildFrame(MsgNotifyCampAddWinRound, 0, w.Bytes())
+}
+
+// EncodeNotifyDeadModeAliveCnt builds message 1736 (death mode alive tank count per camp).
+func EncodeNotifyDeadModeAliveCnt(redAlive, blueAlive uint32) []byte {
+	w := NewWriter()
+	w.PutU32(redAlive)
+	w.PutU32(blueAlive)
+	return BuildFrame(MsgNotifyDeadModeAliveCnt, 0, w.Bytes())
+}
+
+// EncodeNotifyAirDropProp builds message 1563 (airdrop incoming notification).
+func EncodeNotifyAirDropProp(sceneID, propID uint32, x, y int16, camp uint8) []byte {
+	w := NewWriter()
+	w.PutU32(sceneID)
+	w.PutU32(propID)
+	w.PutI16(x)
+	w.PutI16(y)
+	w.PutU8(camp)
+	return BuildFrame(MsgNotifyAirDropProp, 0, w.Bytes())
 }
 
 // EncodeNotifyShowSurrenderVotation builds message 1597 (show vote panel to team).

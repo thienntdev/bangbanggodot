@@ -64,7 +64,7 @@ const OB_WIDE: float = 249.0
 const OB_RIM: Color = Color("2d85bd")
 
 
-const MAPS: Array = [1, 4, 7, 9, 10, 12, 14, 17, 18, 19, 20, 21, 30, 34, 35, 36, 37, 40, 50, 70, 169, 170, 333, 334]
+const MAPS: Array = [1, 4, 7, 9, 10, 12, 14, 17, 18, 19, 20, 21, 30, 34, 35, 36, 37, 40, 50, 70, 169, 170, 174, 333, 334]
 const RANDOM: String = "Bản đồ ngẫu nhiên"
 
 const TIP_12: String = "Tất cả người chơi sẵn sàng mới bắt đầu được"

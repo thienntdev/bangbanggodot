@@ -57,6 +57,12 @@ func TestWorldBossMapSpawnsAndRules(t *testing.T) {
 		if id == DefaultWorldBossMapID {
 			t.Fatalf("AllMapIDs should exclude World Boss map %d from random PvP map selection", DefaultWorldBossMapID)
 		}
+		if id == 101 {
+			t.Fatalf("AllMapIDs should exclude 3-kill practice map 101 from PvP matchmaking pool")
+		}
+		if r, ok := mapBattleRules[id]; ok && r.WinTarget > 0 && r.WinTarget < 10 {
+			t.Fatalf("AllMapIDs should exclude short practice map %d (WinTarget=%d) from PvP matchmaking pool", id, r.WinTarget)
+		}
 	}
 }
 

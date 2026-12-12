@@ -93,3 +93,64 @@ func TestKakashiDispatch_SubstituteBorrowAndKamui(t *testing.T) {
 		t.Fatalf("expected TakeDamages[0].Rescued=true, got %+v", hitRes.TakeDamages)
 	}
 }
+
+func TestKakashiDispatch_KamuiStagesAndRadialKnockback(t *testing.T) {
+	roomMgr := game.NewRoomManager()
+	store := game.NewStore()
+	broadcast := game.NewBroadcaster()
+	c := &WSConn{
+		roomMgr:   roomMgr,
+		store:     store,
+		broadcast: broadcast,
+		role:      "test",
+	}
+
+	room := roomMgr.CreateRoom("kakashi-stages", 1, 1, 1, 0, 101, nil)
+	roomMgr.AddMember(room.ID, 201, nil, 2)
+	roomMgr.SetMemberTank(room.ID, 101, 10000055)
+	roomMgr.SetMemberTank(room.ID, 201, 10000001)
+	roomMgr.InitMemberBehavior(room.ID, 101, 10000055)
+	roomMgr.InitMemberBehavior(room.ID, 201, 10000001)
+	roomMgr.SetMemberPos(room.ID, 101, 500, 500)
+	roomMgr.SetMemberPos(room.ID, 201, 600, 500)
+
+	bs := game.NewBattleState(180000)
+	bs.AddMember(101, 2500, 1, 10000055, 500, 500)
+	bs.AddMember(201, 3000, 2, 10000001, 600, 500)
+	bs.SetMemberMP(101, 150, 150, 0, 0)
+	bs.MapBounds = game.ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000}
+	bs.IntroUntil = 0
+	bs.StartTime = time.Now().UnixMilli() - 5000
+	room.Battle = bs
+
+	// Enemy stealth blocks E copy
+	bs.States[201].ActiveBuffs = map[uint32]game.ActiveBuff{
+		330131: {TemplateID: 330131, EffectType: game.BuffEffectStealth, Aspect: 1, ExpiresAt: time.Now().UnixMilli() + 2500},
+	}
+	if c.executeActorSkill(room, 101, 10000055, 1, 201, 600, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Kakashi E copy to reject stealthed enemy 201")
+	}
+	delete(bs.States[201].ActiveBuffs, 330131)
+
+	// R triggers radial PushDist: 72 away from impact point (600,500), pushing enemy at (600,500) -> +72px (x=672)
+	if !c.executeActorSkill(room, 101, 10000055, 10, 0, 800, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Kakashi R to execute")
+	}
+	ex, _ := roomMgr.GetMemberPos(room.ID, 201)
+	if ex != 672 {
+		t.Fatalf("expected radial 72px knockback from R impact to move enemy from 600 to 672, got x=%d", ex)
+	}
+
+	//Wait 60ms so R dash/ready finishes? Wait: R had no ready, wait 100ms for R dash on enemy impact (t=0) and cast Space Kamui
+	if !c.executeActorSkill(room, 101, 10000055, 2, 0, 500, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Space Kamui cast to start 50ms+250ms opening")
+	}
+	// At t=0 Kamui field is NOT open yet (50ms ready + 250ms pre-opening 330301)
+	if _, swapped := bs.States[101].ActiveBuffs[330307]; swapped {
+		t.Fatalf("expected Kamui 330307 swap NOT active at t=0 before 300ms opening")
+	}
+	time.Sleep(340 * time.Millisecond)
+	if _, swapped := bs.States[101].ActiveBuffs[330307]; !swapped {
+		t.Fatalf("expected Kamui 330307 swap to activate after 50ms+250ms opening")
+	}
+}

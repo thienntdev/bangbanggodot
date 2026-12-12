@@ -589,7 +589,7 @@ func _paint() -> void :
 				continue
 			_fwords(str(seg[0]), SEMI if seg[1] else REGULAR, 14.0, seg[2], "l", Vector2(c.x + 33.0 + float(seg[3]), y), WRAP + 10.0 - float(seg[3]), 1.0, pitch, false)
 		for span: Array in _spans.get(i, []):
-			_hit("who:%d" % int(span[2]), Rect2(Vector2(c.x + 33.0 + float(span[0]), y) * _f, Vector2(float(span[1]) - float(span[0]), pitch) * _f), false)
+			_hit("who:%d" % int(span[2]), Rect2(Vector2(c.x + 33.0 + float(span[0]), y) * _f, Vector2(maxf(0.0, float(span[1]) - float(span[0])), maxf(0.0, pitch)) * _f), false)
 	_lines_rect = Rect2(Vector2(c.x + 30.0, top + 34.0) * _f, Vector2(400.0, pitch * _shown_rows) * _f)
 	_draw_bar(c.x + 428.0, top + 34.0, c.y + 154.0, rows.size(), _shown_rows, first)
 	for side: Array in SIDE:

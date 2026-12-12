@@ -338,9 +338,9 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 			}
 		}
 		if !found {
-			// Fall back to nearest alive enemy NPC (turret/base)
+			// Fall back to nearest alive damageable enemy NPC (turret/base/robo/totem/bomb_cart)
 			for _, npc := range bs.NPCs {
-				if !npc.Alive || npc.Camp == bot.Camp || npc.Camp == 0 {
+				if !npc.Alive || npc.Camp == bot.Camp || npc.Camp == 0 || npc.DamageImmune || npc.Untargetable || npc.MaxHP <= 0 || bs.isBaseLockedByTurretsLocked(npc) {
 					continue
 				}
 				d := math.Hypot(float64(npc.X-bpos.X), float64(npc.Y-bpos.Y))

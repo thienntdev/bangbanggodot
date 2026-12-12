@@ -3151,15 +3151,26 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			members := c.roomMgr.GetMembers(room.ID)
 			c.broadcast.SendToAll(members, 0, rateFrame)
 			for _, mid := range members {
-				if !c.broadcast.Has(mid) {
+				if !c.broadcast.Has(mid) || (room.Battle != nil && c.roomMgr.IsMemberLoaded(room.ID, mid)) {
 					c.broadcast.SendToAll(members, 0, protocol.EncodeNotifyLoadedRate(mid, 10, 100))
 				}
 			}
 			if loaded >= 100 {
-				c.roomMgr.MarkLoaded(room.ID, tankID)
-				if c.roomMgr.AllLoaded(room.ID) && c.roomMgr.SetBattleStarted(room.ID) {
-					log.Printf("[%s] 🎯 all players loaded for room %d! Starting battle...", c.role, room.ID)
-					c.startBattle(room)
+				targetID := charID
+				if targetID == 0 {
+					targetID = tankID
+				}
+				if room.Battle != nil && !room.Battle.IsFinished() {
+					if c.roomMgr.FinishRejoinLoad(room.ID, targetID) {
+						log.Printf("[%s] 🔄 player %d finished loading for battle rejoin room %d", c.role, targetID, room.ID)
+						c.sendRejoinBattleSnapshot(room, targetID)
+					}
+				} else {
+					c.roomMgr.MarkLoaded(room.ID, tankID)
+					if c.roomMgr.AllLoaded(room.ID) && c.roomMgr.SetBattleStarted(room.ID) {
+						log.Printf("[%s] 🎯 all players loaded for room %d! Starting battle...", c.role, room.ID)
+						c.startBattle(room)
+					}
 				}
 			}
 			return nil
@@ -3319,7 +3330,43 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		if c.session == nil || c.session.Character == nil || len(body) < 12 {
 			return nil
 		}
-		// Auto-bullet sync packet from client; acknowledge without broadcasting bogus 1510 emoji frames.
+		r := protocol.NewReader(body)
+		_, _ = r.GetU32() // sceneID
+		_, _ = r.GetI16() // startX
+		_, _ = r.GetI16() // startY
+		destX, _ := r.GetI16()
+		destY, _ := r.GetI16()
+		charID := c.session.Character.CharID
+		if room := c.roomMgr.FindRoomByMember(charID); room != nil && room.Battle != nil {
+			nowMS := time.Now().UnixMilli()
+			if room.Battle.IsIntroLocked(nowMS) || !room.Battle.IsAlive(charID) || room.Battle.IsFinished() {
+				return nil
+			}
+			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
+			if beh := c.roomMgr.GetMemberBehavior(room.ID, charID, tankID); beh != nil {
+				if rb, ok := beh.(game.ReflectReplyBehavior); ok {
+					ax, ay := c.roomMgr.GetMemberPosAt(room.ID, charID, nowMS)
+					rCtx := &game.ActorContext{
+						RoomID:     room.ID,
+						ActorID:    charID,
+						TankID:     tankID,
+						Camp:       c.roomMgr.GetMemberCamp(room.ID, charID),
+						PosX:       ax,
+						PosY:       ay,
+						Config:     game.GetTankConfig(tankID),
+						Walls:      room.Battle.MoveWalls,
+						Bounds:     room.Battle.MapBounds,
+						PhysAttack: room.Battle.GetEffectivePhysAttack(charID, nowMS),
+					}
+					room.Battle.BehaviorMu.Lock()
+					rRes := rb.OnReflectReply(rCtx, destX, destY)
+					room.Battle.BehaviorMu.Unlock()
+					if rRes.HasEffects() {
+						c.dispatchActionResult(room, charID, tankID, 10, rRes)
+					}
+				}
+			}
+		}
 		return nil
 
 	case 514: // SkillMessage.RequestCacheSkillDestPos (m_sceneId u32, destX i16, destY i16)
@@ -5093,15 +5140,27 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 		}
 	}
 	if rejoinRoom := c.roomMgr.ReconnectBattleMember(p.CharID); rejoinRoom != nil {
+		c.roomID = rejoinRoom.ID
+		briefs := c.roomMgr.GetMemberBriefs(rejoinRoom.ID)
+		startRoomType := rejoinRoom.Type
+		if startRoomType >= 1 && startRoomType <= 9 {
+			startRoomType = 2
+		}
 		if rejoinRoom.Battle != nil {
-			c.rejoinBattle(rejoinRoom, p.CharID)
-		} else {
-			c.roomID = rejoinRoom.ID
-			briefs := c.roomMgr.GetMemberBriefs(rejoinRoom.ID)
-			startRoomType := rejoinRoom.Type
-			if startRoomType >= 1 && startRoomType <= 9 {
-				startRoomType = 2
+			if !rejoinRoom.Battle.IsFinished() {
+				c.roomMgr.BeginRejoinLoad(rejoinRoom.ID, p.CharID)
+				frames := [][]byte{
+					protocol.EncodeEnterRoomOk(rejoinRoom.ID, rejoinRoom.OwnerID, rejoinRoom.Name, rejoinRoom.Type, rejoinRoom.Mode, rejoinRoom.MapID, rejoinRoom.Password, briefs...),
+					protocol.EncodeNotifyStartGame(rejoinRoom.ID, rejoinRoom.MapID, startRoomType, briefs, 1),
+				}
+				for _, mid := range c.roomMgr.GetMembers(rejoinRoom.ID) {
+					if mid != p.CharID {
+						frames = append(frames, protocol.EncodeNotifyLoadedRate(mid, 10, 100))
+					}
+				}
+				_ = c.SendMulti(frames...)
 			}
+		} else {
 			_ = c.SendMulti(
 				protocol.EncodeEnterRoomOk(rejoinRoom.ID, rejoinRoom.OwnerID, rejoinRoom.Name, rejoinRoom.Type, rejoinRoom.Mode, rejoinRoom.MapID, rejoinRoom.Password, briefs...),
 				protocol.EncodeNotifyStartGame(rejoinRoom.ID, rejoinRoom.MapID, startRoomType, briefs, 0),

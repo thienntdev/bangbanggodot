@@ -289,7 +289,7 @@ static func layout(style: String, area: Rect2, ids: Array = [], gone: Array = []
 		var high: float = side * ART_EQ if pics else minf(40.0, area.size.y - 6.0)
 
 		var plain: Array = main.filter( func(row: Array) -> bool: return not arted(style, str(row[1])))
-		var wide: float = minf(high * ART_PILL if pics else 118.0, (room - gap * (n - 1.0)) / n)
+		var wide: float = maxf(0.0, minf(high * ART_PILL if pics else 118.0, (room - gap * (n - 1.0)) / n))
 		var extra: float = 0.0
 		if pics and not plain.is_empty():
 			extra = clampf((room - wide * n - gap * (n - 1.0)) / plain.size(), 0.0, wide * 0.12)

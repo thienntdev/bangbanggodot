@@ -17,6 +17,7 @@ const (
 	icBuffSlashTip   = uint32(339122) // Hất tung cuối vùng Kiếm Áp (0.25s)
 	icBuffSlashFX    = uint32(339127) // Hiệu ứng trúng Kiếm Áp (350ms)
 	icSkillE         = uint32(339201) // Quỷ Ảnh Bộ (1.25x physical)
+	icSkillESpeed    = int16(864)     // Tốc độ bay cố định của 339201 (432px / 0.5s)
 	icBuffEDR        = uint32(339204) // Giảm 25% sát thương nhận (2s)
 	icBuffESpd       = uint32(339205) // Tăng tốc chạy E (2s)
 	icBuffEFX        = uint32(339206) // Hiệu ứng E (2s)
@@ -186,11 +187,18 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	case 0:
 		if ic.empoweredUntilMS > now {
 			ic.empoweredUntilMS = 0
-			midX, midY := Aimed(ctx.PosX, ctx.PosY, destX, destY, 240, true)
 			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 408, true)
+			healAtk := ctx.PhysAttack
+			if healAtk <= 0 && ctx.Config != nil {
+				healAtk = ctx.Config.Combat.Attack
+			}
+			healMaxHP := float64(ctx.MaxHP)
+			if healMaxHP <= 0 && ctx.Config != nil {
+				healMaxHP = float64(ctx.Config.HP)
+			}
 			healPct := 0.10
-			if ctx.Config != nil && ctx.Config.HP > 0 && ctx.Config.Combat.Attack > 0 {
-				healPct = ctx.Config.Combat.Attack / float64(ctx.Config.HP)
+			if healMaxHP > 0 && healAtk > 0 {
+				healPct = healAtk / healMaxHP
 			}
 			basicID := icBasicZangetsu
 			if ic.bankaiUntilMS > now {
@@ -229,40 +237,44 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				}},
 				AreaHits: []AreaHitEvent{
 					{
-						Shape:            "rect",
-						Template:         icSkillSlash,
-						StartX:           ctx.PosX,
-						StartY:           ctx.PosY,
-						DestX:            midX,
-						DestY:            midY,
-						Radius:           240,
-						HalfWidth:        36,
-						School:           "physical",
-						DamageMult:       1.0,
-						Basic:            true,
-						SkipNPCs:         true,
-						HitSet:           slashHitSet,
-						OnHitBuffs:       []uint32{icBuffSlashFX},
-						RemoveOnHitBuffs: []uint32{icBuffEMark},
-						OnAreaHit:        onSlashHit,
+						Shape:                  "rect",
+						Template:               icSkillSlash,
+						StartX:                 ctx.PosX,
+						StartY:                 ctx.PosY,
+						DestX:                  tx,
+						DestY:                  ty,
+						Radius:                 240,
+						HalfWidth:              36,
+						School:                 "physical",
+						DamageMult:             1.0,
+						Basic:                  true,
+						ExactCenter:            true,
+						BlockedByDynamicWater:  true,
+						CountNPCHitsInCallback: true,
+						HitSet:                 slashHitSet,
+						OnHitBuffs:             []uint32{icBuffSlashFX},
+						RemoveOnHitBuffs:       []uint32{icBuffEMark},
+						OnAreaHit:              onSlashHit,
 					},
 					{
-						Shape:            "rect",
-						Template:         icSkillSlash,
-						StartX:           midX,
-						StartY:           midY,
-						DestX:            tx,
-						DestY:            ty,
-						Radius:           168,
-						HalfWidth:        36,
-						School:           "physical",
-						DamageMult:       1.5, // Distal tip +50% damage + 0.25s knockup (339122)
-						Basic:            true,
-						SkipNPCs:         true,
-						HitSet:           slashHitSet,
-						OnHitBuffs:       []uint32{icBuffSlashTip, icBuffSlashFX},
-						RemoveOnHitBuffs: []uint32{icBuffEMark},
-						OnAreaHit:        onSlashHit,
+						Shape:                  "rect",
+						Template:               icSkillSlash,
+						StartX:                 ctx.PosX,
+						StartY:                 ctx.PosY,
+						DestX:                  tx,
+						DestY:                  ty,
+						Radius:                 408,
+						HalfWidth:              36,
+						School:                 "physical",
+						DamageMult:             1.5, // Distal tip (>240..408) +50% damage + 0.25s knockup (339122)
+						Basic:                  true,
+						ExactCenter:            true,
+						BlockedByDynamicWater:  true,
+						CountNPCHitsInCallback: true,
+						HitSet:                 slashHitSet,
+						OnHitBuffs:             []uint32{icBuffSlashTip, icBuffSlashFX},
+						RemoveOnHitBuffs:       []uint32{icBuffEMark},
+						OnAreaHit:              onSlashHit,
 					},
 				},
 			}
@@ -499,6 +511,7 @@ func (ic *IchigoBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 				DamageMult:      1.0,
 				Basic:           true,
 				ExcludeTargetID: targetID,
+				ExactCenter:     true,
 			}},
 		}
 	case icSkillR:
@@ -580,22 +593,30 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			}
 		}
 		hookDist := math.Hypot(float64(stepAimX-ctx.PosX), float64(stepAimY-ctx.PosY))
-		hookSpeed := int16(math.Max(1, math.Round(hookDist*1000.0/500.0)))
+		effSpeed := float64(GetGamePace().ScaleSkillBulletSpeed(icSkillESpeed))
+		if effSpeed <= 0 {
+			effSpeed = float64(icSkillESpeed)
+		}
+		travelMS := int64(math.Round(hookDist * 1000.0 / effSpeed))
+		lifeMS := travelMS
+		if lifeMS < 50 {
+			lifeMS = 50
+		}
 		res.Fires = append(res.Fires, FireEvent{
 			Template:     icSkillE,
 			StartX:       ctx.PosX,
 			StartY:       ctx.PosY,
 			DestX:        stepAimX,
 			DestY:        stepAimY,
-			Speed:        hookSpeed,
-			LifeMS:       500,
+			Speed:        icSkillESpeed,
+			LifeMS:       lifeMS,
 			DamageMult:   0,
 			School:       "physical",
 			IgnoreActors: true,
 			ThroughWalls: true,
 		})
 		ic.stepArrivalPending = true
-		ic.stepArrivalAtMS = nowMs + 500
+		ic.stepArrivalAtMS = nowMs + travelMS
 	}
 
 	if ic.stepArrivalPending && nowMs >= ic.stepArrivalAtMS {

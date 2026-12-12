@@ -120,6 +120,26 @@ func (wb *WorldBossManager) RecordPlayerHarm(charID uint32, dmg int64) {
 	wb.playerHarm[charID] += dmg
 }
 
+// DeathRoundStartEvent triggers client 1733 + 1734 + 1736 + behavior reset on new BO3 round.
+type DeathRoundStartEvent struct {
+	Round       int
+	StartSec    uint32
+	RedWins     uint32
+	BlueWins    uint32
+	RedAlive    uint32
+	BlueAlive   uint32
+}
+
+// DeathVentState tracks a Map 40 thermal/gas vent hazard.
+type DeathVentState struct {
+	ObjID   uint32
+	X, Y    int16
+	BurstAt int64
+	EndAt   int64
+	TickAt  int64
+	Active  bool
+}
+
 // ModeState holds runtime state for Base, Death, Escort, and World Boss modes.
 type ModeState struct {
 	// Base Mode (maps 12, 14, 50, 169): periodic robot wave spawns (from map.json chunk tag 9 when available)
@@ -127,12 +147,23 @@ type ModeState struct {
 	WaveCount  int
 	WaveRules  []MapWaveRule
 
-	// Death Mode (maps 30, 40 / ModeType == 4): best-of-3 rounds + 60s collapse zone
-	Round          int
-	RoundStartAt   int64
-	CollapseTickAt int64
+	// Death Mode (maps 30, 40 / ModeType == 4): best-of-3 rounds + 60s collapse zone + Map 40 vents
+	Round                int
+	RoundStartAt         int64
+	CollapseAt           int64
+	CollapseTickAt       int64
+	CollapseWarned       bool
+	CollapseStarted      bool
+	DeathRoundPhase      string // "playing" or "result"
+	DeathRoundWinner     uint8
+	DeathRoundResetAt    int64
+	DeathZoneObjID       uint32
+	DeathResultLocks     [][2]uint32 // [charID, instID]
+	DeathVentDueAt       int64
+	DeathVents           []DeathVentState
+	DeathRadSteps        map[uint32]int
 
-	// Escort Mode (map 70): payload cart progress 0..100 + 7500 HP (90% damage reduction)
+	// Escort Mode (map 70): runtime BombCart progress cache (primary truth in BombCart MapNPCs)
 	EscortX        float64
 	EscortY        float64
 	EscortProgress float64
@@ -162,8 +193,8 @@ type ModeState struct {
 	PveState       *PveBattleState     // full per-map PvE state (stages, zones, escorts, scoring)
 
 	// Bot AI — elite teamwork plans (populated by bot_teamwork.go)
-	TeamPlans   map[uint8]*TeamPlan        // camp → cached team plan
-	EliteStates map[uint32]*EliteBotState  // botID → elite AI state
+	TeamPlans   map[uint8]*TeamPlan       // camp → cached team plan
+	EliteStates map[uint32]*EliteBotState // botID → elite AI state
 }
 
 // InitModeAndMapFeatures initializes mode-specific and map-specific runtime states.
@@ -174,7 +205,21 @@ func (bs *BattleState) InitModeAndMapFeatures(nowMS int64) {
 	bs.Mode.NextWaveAt = nowMS + 15000
 	bs.Mode.Round = 1
 	bs.Mode.RoundStartAt = nowMS
-	bs.Mode.CollapseTickAt = nowMS + 1000
+	bs.Mode.CollapseAt = nowMS + 60000
+	bs.Mode.CollapseTickAt = nowMS + 60500
+	bs.Mode.CollapseWarned = false
+	bs.Mode.CollapseStarted = false
+	bs.Mode.DeathRoundPhase = "playing"
+	bs.Mode.DeathRoundWinner = 0
+	bs.Mode.DeathRoundResetAt = 0
+	bs.Mode.DeathZoneObjID = 0
+	bs.Mode.DeathVentDueAt = nowMS + 30000
+	bs.Mode.DeathVents = nil
+	bs.Mode.DeathRadSteps = make(map[uint32]int)
+	if bs.MapID == 40 {
+		bs.Mode.CollapseTickAt = bs.Mode.CollapseAt + 1000
+	}
+
 	if len(bs.Mode.EscortPath) == 0 {
 		bs.Mode.EscortX = 400
 		bs.Mode.EscortY = 600
@@ -207,208 +252,125 @@ func (bs *BattleState) InitModeAndMapFeatures(nowMS int64) {
 	bs.initMapFeaturesLocked(nowMS)
 }
 
-func (bs *BattleState) tickModesLocked(positions map[uint32]*MemberPos, now int64, result *TickResult) {
-	// 1. Base Mode (maps 12, 14, 50, 169): periodic robot minion wave spawns
-	if bs.MapID == 12 || bs.MapID == 14 || bs.MapID == 50 || bs.MapID == 169 {
-		if now >= bs.Mode.NextWaveAt {
-			bs.Mode.NextWaveAt = now + 30000
-			bs.Mode.WaveCount++
-			if bs.NPCs == nil {
-				bs.NPCs = make(map[uint32]*MapNPC)
-			}
-			for _, camp := range []uint8{1, 2} {
-				npcID := uint32(800000 + bs.Mode.WaveCount*10 + int(camp))
-				sx, sy := int16(350), int16(600)
-				if camp == 2 {
-					sx, sy = 1750, 600
-				}
-				bs.NPCs[npcID] = &MapNPC{
-					ID:             npcID,
-					Type:           4,
-					Camp:           camp,
-					X:              sx,
-					Y:              sy,
-					HP:             800,
-					MaxHP:          800,
-					Width:          72,
-					Height:         72,
-					Alive:          true,
-					Attack:         80,
-					FireIntervalMS: 1200,
-					AlertRange:     380,
-				}
-			}
-			result.ModeAnnouncements = append(result.ModeAnnouncements, fmt.Sprintf("🤖 Đợt Robot thứ %d đã xuất trận!", bs.Mode.WaveCount))
-		}
+func deathZoneCenter(mapID uint32) (int16, int16) {
+	if mapID == 40 {
+		return 1092, 840
 	}
+	return 1092, 852
+}
 
-	// 2. Death Mode (maps 30, 40 / ModeType == 4): no respawn during round, best of 3 + 60s shrinking zone
+func (bs *BattleState) tickModesLocked(positions map[uint32]*MemberPos, now int64, result *TickResult) {
+	// 1. Death Mode (maps 30, 40 / ModeType == 4): best of 3, no respawn during round, 5s round freeze, full round reset + 60s zone
 	if bs.ModeType == 4 {
-		// Suppress auto-respawn while round is active
 		for _, s := range bs.States {
 			if !s.Alive {
 				s.RespawnAt = 0
 			}
 		}
-		alive1, alive2 := 0, 0
-		total1, total2 := 0, 0
+		if bs.Mode.DeathRoundPhase == "" {
+			bs.Mode.DeathRoundPhase = "playing"
+		}
+		if bs.Mode.DeathRoundPhase == "result" {
+			if now >= bs.Mode.DeathRoundResetAt {
+				if bs.Scores[1] >= 2 || bs.Scores[2] >= 2 {
+					winner := uint8(1)
+					if bs.Scores[2] > bs.Scores[1] {
+						winner = 2
+					}
+					bs.Finished = true
+					bs.Winner = winner
+					result.GameOver = true
+					result.Winner = winner
+					result.Scores = bs.Scores
+					result.ElapsedMS = int32(now - bs.StartTime)
+					return
+				}
+				bs.resetDeathRoundLocked(positions, now, result)
+			}
+			return
+		}
+
+		// Sync round clock with intro_until on round start
+		if bs.IntroUntil > 0 && bs.Mode.RoundStartAt < bs.IntroUntil {
+			bs.Mode.RoundStartAt = bs.IntroUntil
+			bs.Mode.CollapseAt = bs.IntroUntil + 60000
+			bs.Mode.DeathVentDueAt = bs.IntroUntil + 30000
+			if bs.MapID == 40 {
+				bs.Mode.CollapseTickAt = bs.Mode.CollapseAt + 1000
+			} else {
+				bs.Mode.CollapseTickAt = bs.Mode.CollapseAt + 500
+			}
+		}
+		if bs.IntroUntil > 0 && now < bs.IntroUntil {
+			return
+		}
+
+		// Environmental hazards (Map 30 mine collapse OR Map 40 Death City vents + escalating radiation)
+		if bs.MapID == 40 {
+			bs.tickDeathCityLocked(positions, now, result)
+		} else {
+			bs.tickDeathMineCollapseLocked(positions, now, result)
+		}
+
+		var alive1, alive2, total1, total2 int
+		var hpPct1, hpPct2 float64
 		for _, s := range bs.States {
 			if s.Camp == 1 {
 				total1++
 				if s.Alive {
 					alive1++
+					if s.MaxHP > 0 {
+						hpPct1 += float64(s.HP) / float64(s.MaxHP)
+					}
 				}
 			} else if s.Camp == 2 {
 				total2++
 				if s.Alive {
 					alive2++
-				}
-			}
-		}
-		// 60s collapse zone: after 60s, shrink safe radius around center (1050, 650)
-		roundElapsed := now - bs.Mode.RoundStartAt
-		if roundElapsed >= 60000 && now >= bs.Mode.CollapseTickAt {
-			bs.Mode.CollapseTickAt = now + 1000
-			shrink := float64((roundElapsed-60000)/1000) * 18.0
-			safeR := 900.0 - shrink
-			if safeR < 160 {
-				safeR = 160
-			}
-			for id, s := range bs.States {
-				if !s.Alive {
-					continue
-				}
-				p := positions[id]
-				if p == nil {
-					continue
-				}
-				if math.Hypot(float64(p.X)-1050.0, float64(p.Y)-650.0) > safeR {
-					dmg := int32(float64(s.MaxHP) * 0.05)
-					if dmg < 30 {
-						dmg = 30
-					}
-					s.HP -= dmg
-					if s.HP < 0 {
-						s.HP = 0
-					}
-					result.HpChanges = append(result.HpChanges, HpChangeEvent{ObjID: id, HP: s.HP})
-					result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: id, Delta: -dmg, CasterID: id})
-					if s.HP == 0 {
-						s.Alive = false
-						s.Deaths++
-						assistIDs := bs.resolveAssistsLocked(0, id, now)
-						result.Deaths = append(result.Deaths, DeathEvent{VictimID: id, X: p.X, Y: p.Y, AssistIDs: assistIDs})
+					if s.MaxHP > 0 {
+						hpPct2 += float64(s.HP) / float64(s.MaxHP)
 					}
 				}
 			}
 		}
-		// Check round winner
+		if (total1 == 0 && total2 == 0) || (alive1 > 0 && alive2 > 0 && now-bs.Mode.RoundStartAt < 150000) {
+			return
+		}
 		var roundWinner uint8
-		if total1 > 0 && alive1 == 0 && alive2 > 0 {
-			roundWinner = 2
-		} else if total2 > 0 && alive2 == 0 && alive1 > 0 {
+		if alive1 > alive2 || (alive1 == alive2 && hpPct1 > hpPct2+1e-9) {
 			roundWinner = 1
+		} else if alive2 > alive1 || (alive2 == alive1 && hpPct2 > hpPct1+1e-9) {
+			roundWinner = 2
 		}
+
+		bs.Mode.DeathRoundPhase = "result"
+		bs.Mode.DeathRoundWinner = roundWinner
+		bs.Mode.DeathRoundResetAt = now + 5000
 		if roundWinner != 0 {
 			bs.Scores[roundWinner]++
-			if bs.Scores[roundWinner] >= 2 {
-				bs.Finished = true
-				bs.Winner = roundWinner
-				result.GameOver = true
-				result.Winner = roundWinner
-				result.Scores = bs.Scores
-				result.ElapsedMS = int32(now - bs.StartTime)
-				return
-			}
-			bs.Mode.Round++
-			bs.Mode.RoundStartAt = now
-			bs.AssistContributors = make(map[uint32]map[uint32]int64)
-			for id, s := range bs.States {
-				s.Alive = true
-				s.HP = s.MaxHP
-				s.MP = s.MaxMP
-				s.RespawnAt = 0
-				result.Respawns = append(result.Respawns, RespawnEvent{CharID: id, X: s.SpawnX, Y: s.SpawnY})
-			}
-			result.ModeAnnouncements = append(result.ModeAnnouncements, fmt.Sprintf("🏆 Phe %d thắng Hiệp %d! Bắt đầu Hiệp %d!", roundWinner, bs.Mode.Round-1, bs.Mode.Round))
-		}
-	}
-
-	// 3. Escort Mode (map 70): payload (7500 HP, 90% dmg reduction) advances when Camp 1 nearby & uncontested
-	if bs.MapID == 70 && now >= bs.Mode.EscortTickAt {
-		bs.Mode.EscortTickAt = now + 500
-		if bs.Mode.EscortHP <= 0 {
-			if bs.Mode.EscortRepairAt == 0 {
-				bs.Mode.EscortRepairAt = now + 8000
-				result.ModeAnnouncements = append(result.ModeAnnouncements, "🔧 Xe hộ tống bị hỏng! Đang sửa chữa trong 8 giây...")
-			} else if now >= bs.Mode.EscortRepairAt {
-				bs.Mode.EscortHP = bs.Mode.EscortMaxHP
-				bs.Mode.EscortRepairAt = 0
-				result.ModeAnnouncements = append(result.ModeAnnouncements, "🚚 Xe hộ tống đã sửa xong và tiếp tục di chuyển!")
-			}
+			result.DeathRoundWin = int32(roundWinner)
 		} else {
-			c1Near, c2Near := 0, 0
-			for id, s := range bs.States {
-				if !s.Alive {
-					continue
-				}
-				p := positions[id]
-				if p == nil {
-					continue
-				}
-				if math.Hypot(float64(p.X)-bs.Mode.EscortX, float64(p.Y)-bs.Mode.EscortY) <= 220 {
-					if s.Camp == 1 {
-						c1Near++
-					} else if s.Camp == 2 {
-						c2Near++
-					}
-				}
-			}
-			// Enemy bullets hitting near cart apply 90% reduced damage
-			for _, b := range bs.Bullets {
-				if b.Camp == 2 {
-					bx, by := b.BulletPos(now)
-					if math.Hypot(bx-bs.Mode.EscortX, by-bs.Mode.EscortY) <= 65 {
-						dmg := int32(math.Round(b.Power * 0.10)) // 90% damage reduction
-						if dmg < 1 {
-							dmg = 1
-						}
-						bs.Mode.EscortHP -= dmg
-						if bs.Mode.EscortHP < 0 {
-							bs.Mode.EscortHP = 0
-						}
-					}
-				}
-			}
-			if c1Near > 0 && c2Near == 0 {
-				gain := float64(c1Near) * 1.2
-				if gain > 4.0 {
-					gain = 4.0
-				}
-				bs.Mode.EscortProgress += gain
-				if len(bs.Mode.EscortPath) > 1 {
-					idx := int(bs.Mode.EscortProgress / 100.0 * float64(len(bs.Mode.EscortPath)-1))
-					if idx >= len(bs.Mode.EscortPath) {
-						idx = len(bs.Mode.EscortPath) - 1
-					}
-					bs.Mode.EscortX = float64(bs.Mode.EscortPath[idx].X)
-					bs.Mode.EscortY = float64(bs.Mode.EscortPath[idx].Y)
-				} else {
-					bs.Mode.EscortX += gain * 14.0
-				}
-				if bs.Mode.EscortProgress >= 100 {
-					bs.Mode.EscortProgress = 100
-					bs.Scores[1] = 100
-					bs.Finished = true
-					bs.Winner = 1
-					result.GameOver = true
-					result.Winner = 1
-					result.Scores = bs.Scores
-					result.ElapsedMS = int32(now - bs.StartTime)
-					result.ModeAnnouncements = append(result.ModeAnnouncements, "🚚 Xe hộ tống đã về đích! Phe 1 chiến thắng!")
-				}
-			}
+			result.ModeAnnouncements = append(result.ModeAnnouncements, "Hòa vòng — không cộng cúp. Vòng này sẽ đấu lại sau 5 giây.")
 		}
+		aliveCounts := [2]uint32{uint32(alive1), uint32(alive2)}
+		result.DeathAliveCounts = &aliveCounts
+
+		// Freeze tanks for the 5-second inter-round result screen
+		bs.Mode.DeathResultLocks = nil
+		for id, s := range bs.States {
+			if p := positions[id]; p != nil {
+				result.Moves = append(result.Moves, MoveEvent{TargetID: id, DestX: p.X, DestY: p.Y, Speed: 0, MoveType: 0})
+			}
+			for _, tpl := range []uint32{50353, 336302, 4083} {
+				inst := tpl*1000 + 500 + id%400
+				bf := BuffEvent{TargetID: id, TemplateID: tpl, InstID: inst, Stacks: 1, DurationMS: 5000}
+				bs.applyBuffLocked(bf, id, now)
+				result.Buffs = append(result.Buffs, bf)
+				bs.Mode.DeathResultLocks = append(bs.Mode.DeathResultLocks, [2]uint32{id, inst})
+			}
+			_ = s
+		}
+		return
 	}
 
 	// 4. World Boss (map 40002): 8-level energy system, Bear adds & Boss Laser Beam

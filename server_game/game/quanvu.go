@@ -23,6 +23,24 @@ const (
 	qvBuffSpSpeed = uint32(331304) // Tăng 60% tốc chạy (2s)
 )
 
+type qvDashState struct {
+	actorID uint32
+	camp    uint8
+	gen     uint64
+	dashEp  uint64
+	startX  int16
+	startY  int16
+	destX   int16
+	destY   int16
+	prevX   int16
+	prevY   int16
+	startAt int64
+	prevAt  int64
+	endAt   int64
+	walls   []WallRect
+	bounds  ArenaBounds
+}
+
 // QuanVuBehavior implements TankID 10000056 (Quan Vũ / QuanVuActions).
 type QuanVuBehavior struct {
 	DefaultBehavior
@@ -34,6 +52,8 @@ type QuanVuBehavior struct {
 	rNextChargeMS  int64
 	spaceKillWinMS int64
 	lifeGen        uint64
+	dashEpoch      uint64
+	dash           *qvDashState
 }
 
 func init() {
@@ -47,6 +67,8 @@ func (q *QuanVuBehavior) OnSpawn(ctx *ActorContext) {
 	defer q.mu.Unlock()
 
 	q.lifeGen++
+	q.dashEpoch++
+	q.dash = nil
 	q.eSecondUntilMS = 0
 	q.eCoolEndMS = 0
 	q.rCount = 3
@@ -99,6 +121,8 @@ func (q *QuanVuBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 	}
 
 	q.lifeGen++
+	q.dashEpoch++
+	q.dash = nil
 	q.eSecondUntilMS = 0
 	q.eCoolEndMS = 0
 	q.spaceKillWinMS = 0
@@ -154,8 +178,9 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	case 1:
 		if q.eSecondUntilMS > now {
 			aimX, aimY := destX, destY
-			if a, ok := quanVuFindActor(ctx, targetID); ok {
-				if !a.Alive || a.Camp == ctx.Camp {
+			if len(ctx.Actors) > 0 {
+				a, ok := quanVuFindActor(ctx, targetID)
+				if !ok || !a.Alive || a.Camp == ctx.Camp || a.Untargetable {
 					return ActionResult{}
 				}
 				if math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) > 216 {
@@ -163,6 +188,9 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				}
 				aimX, aimY = a.X, a.Y
 			}
+			// Cancel an unfinished E1 dash if E2 interrupts it (quanvu_actions.py:152).
+			q.dashEpoch++
+			q.dash = nil
 			q.eSecondUntilMS = 0
 			tx, ty := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 216, false)
 			lx, ly := ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
@@ -199,6 +227,7 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 								DestY:          ly,
 								Radius:         96,
 								School:         "physical",
+								Periodic:       true,
 								DamageMult:     0.5,
 								LowHPThreshold: 0.50,
 								LowHPBonusMult: 1.25,
@@ -220,6 +249,12 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					SlotNo:     1,
 					SkillID:    qvSkillE1,
 					CooldownMS: remCD,
+				}},
+				Buffs: []BuffEvent{{
+					Remove:     true,
+					TargetID:   ctx.ActorID,
+					TemplateID: qvBuffEDash,
+					InstID:     qvBuffEDash,
 				}},
 				Moves: []MoveEvent{{
 					TargetID: 0,
@@ -255,44 +290,44 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}
 		}
 
-		// E1 (331201): 480px dash (crosses walls per Python), stops if colliding with an enemy along the path.
+		// E1 (331201): 480px wall-crossing dash; steps every 20ms against live tank/NPC positions
+		// and stops + hits + roots (331204) ONLY on the first struck target (quanvu_actions.py:167-186).
 		// IMPORTANT: Do NOT attach Cooldowns to E1 because Msg 1572 would overwrite Msg 1579 SlotSwap on client!
 		if q.eCoolEndMS > now || (destX == ctx.PosX && destY == ctx.PosY) {
 			return ActionResult{}
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		tx, ty = ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
-		if len(ctx.Actors) > 0 {
-			sx, sy := float64(ctx.PosX), float64(ctx.PosY)
-			dx, dy := float64(tx)-sx, float64(ty)-sy
-			dashLen := math.Hypot(dx, dy)
-			if dashLen > 0 {
-				bestAlong := dashLen + 1
-				var hitX, hitY int16
-				for _, a := range ctx.Actors {
-					if !a.Alive || a.ID == ctx.ActorID || a.Camp == ctx.Camp {
-						continue
-					}
-					ax, ay := float64(a.X)-sx, float64(a.Y)-sy
-					along := (ax*dx + ay*dy) / dashLen
-					if along < 0 || along > dashLen {
-						continue
-					}
-					side := math.Abs((-ax*dy + ay*dx) / dashLen)
-					if side <= 72 && along < bestAlong {
-						bestAlong = along
-						hitX = int16(math.Round(sx + dx*(along/dashLen)))
-						hitY = int16(math.Round(sy + dy*(along/dashLen)))
-					}
-				}
-				if bestAlong <= dashLen {
-					tx, ty = ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, hitX, hitY, ctx.Bounds)
-				}
-			}
-		}
 		dist := math.Hypot(float64(tx-ctx.PosX), float64(ty-ctx.PosY))
+		scaledSpeed := GetGamePace().ScaleDashSpeed(960)
+		if scaledSpeed <= 0 {
+			scaledSpeed = 960
+		}
+		durMS := int64(math.Round(dist * 1000.0 / float64(scaledSpeed)))
+		if durMS < 1 {
+			durMS = 1
+		}
 		q.eSecondUntilMS = now + 3000
 		q.eCoolEndMS = now + 8000
+		q.dashEpoch++
+		d := &qvDashState{
+			actorID: ctx.ActorID,
+			camp:    ctx.Camp,
+			gen:     q.lifeGen,
+			dashEp:  q.dashEpoch,
+			startX:  ctx.PosX,
+			startY:  ctx.PosY,
+			destX:   tx,
+			destY:   ty,
+			prevX:   ctx.PosX,
+			prevY:   ctx.PosY,
+			startAt: now,
+			prevAt:  now,
+			endAt:   now + durMS,
+			walls:   ctx.Walls,
+			bounds:  ctx.Bounds,
+		}
+		q.dash = d
 		return ActionResult{
 			BypassMPCost: true,
 			SlotSwaps: []SlotSwapEvent{{
@@ -311,28 +346,14 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				{TargetID: ctx.ActorID, TemplateID: qvBuffEUnstop, Stacks: 1, DurationMS: 2000},
 			},
 			Skills: []SkillEvent{{
-				Template: qvSkillEHit,
+				Template: qvSkillE1,
 				TargetID: ctx.ActorID,
 				StartX:   ctx.PosX,
 				StartY:   ctx.PosY,
 				DestX:    tx,
 				DestY:    ty,
 			}},
-			AreaHits: []AreaHitEvent{{
-				Shape:          "rect",
-				Template:       qvSkillE1,
-				StartX:         ctx.PosX,
-				StartY:         ctx.PosY,
-				DestX:          tx,
-				DestY:          ty,
-				Radius:         dist,
-				HalfWidth:      48,
-				School:         "physical",
-				DamageMult:     1.5, // In-game text: "gây 150% Sát Thương Vật Lý"
-				LowHPThreshold: 0.50,
-				LowHPBonusMult: 1.25,
-				OnHitBuffs:     []uint32{qvBuffERoot},
-			}},
+			Delayed: []DelayedAction{q.newDashStepAction(d, now)},
 		}
 
 	case 2:
@@ -557,4 +578,168 @@ func (q *QuanVuBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	}
 
 	return res
+}
+
+func (q *QuanVuBehavior) newDashStepAction(d *qvDashState, prevTime int64) DelayedAction {
+	nextAt := prevTime + 20
+	if nextAt > d.endAt {
+		nextAt = d.endAt
+	}
+	delay := int(nextAt - prevTime)
+	if delay < 1 {
+		delay = 1
+	}
+	return DelayedAction{
+		DelayMS: delay,
+		Run: func() ActionResult {
+			return q.runDashStep(d, nextAt, nil)
+		},
+		RunEx: func(live *DelayedContext) ActionResult {
+			return q.runDashStep(d, time.Now().UnixMilli(), live)
+		},
+	}
+}
+
+func (q *QuanVuBehavior) runDashStep(d *qvDashState, stepAt int64, live *DelayedContext) ActionResult {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if d == nil || q.dash != d || q.lifeGen != d.gen || q.dashEpoch != d.dashEp {
+		return ActionResult{}
+	}
+
+	walls := d.walls
+	if live != nil && live.DashWalls != nil {
+		walls = live.DashWalls
+	}
+	bounds := d.bounds
+	if live != nil && live.Bounds.Right > live.Bounds.Left {
+		bounds = live.Bounds
+	}
+
+	var curX, curY int16
+	if live != nil {
+		if live.Controlled {
+			stopX, stopY := ClearTankLanding(walls, d.startX, d.startY, live.PosX, live.PosY, bounds)
+			q.dash = nil
+			q.dashEpoch++
+			return ActionResult{
+				Moves: []MoveEvent{{TargetID: 0, DestX: stopX, DestY: stopY, Speed: 0, MoveType: 5}},
+				Buffs: []BuffEvent{{Remove: true, TargetID: d.actorID, TemplateID: qvBuffEDash, InstID: qvBuffEDash}},
+			}
+		}
+		curX, curY = live.PosX, live.PosY
+	} else {
+		ratio := 1.0
+		if d.endAt > d.startAt {
+			ratio = float64(stepAt-d.startAt) / float64(d.endAt-d.startAt)
+			if ratio > 1.0 {
+				ratio = 1.0
+			} else if ratio < 0 {
+				ratio = 0
+			}
+		}
+		curX = int16(math.Round(float64(d.startX) + float64(d.destX-d.startX)*ratio))
+		curY = int16(math.Round(float64(d.startY) + float64(d.destY-d.startY)*ratio))
+	}
+
+	bestFrac := 2.0
+	var hitID uint32
+	var hitX, hitY int16
+	if live != nil {
+		for _, a := range live.Actors {
+			if !a.Alive || a.ID == d.actorID || a.Camp == d.camp || a.Untargetable {
+				continue
+			}
+			if hit, frac := SegmentCircleContact(float64(d.prevX), float64(d.prevY), float64(curX), float64(curY), float64(a.X), float64(a.Y), HitboxRadius); hit && frac < bestFrac {
+				bestFrac = frac
+				hitID = a.ID
+				hitX, hitY = a.X, a.Y
+			}
+		}
+		for _, n := range live.NPCs {
+			if !n.Alive || n.Untargetable || n.Camp == d.camp || (n.Camp == 0 && n.IsStructure) {
+				continue
+			}
+			if hit, frac := SegmentCircleContact(float64(d.prevX), float64(d.prevY), float64(curX), float64(curY), float64(n.X), float64(n.Y), HitboxRadius); hit && frac < bestFrac {
+				bestFrac = frac
+				hitID = n.ID
+				hitX, hitY = n.X, n.Y
+			}
+		}
+	}
+
+	if hitID != 0 && bestFrac <= 1.0 {
+		ix := int16(math.Round(float64(d.prevX) + float64(curX-d.prevX)*bestFrac))
+		iy := int16(math.Round(float64(d.prevY) + float64(curY-d.prevY)*bestFrac))
+		stopX, stopY := ClearTankLanding(walls, d.startX, d.startY, ix, iy, bounds)
+		q.dash = nil
+		q.dashEpoch++
+		return ActionResult{
+			Moves: []MoveEvent{{
+				TargetID: 0,
+				DestX:    stopX,
+				DestY:    stopY,
+				Speed:    0,
+				MoveType: 5,
+			}},
+			Buffs: []BuffEvent{{
+				Remove:     true,
+				TargetID:   d.actorID,
+				TemplateID: qvBuffEDash,
+				InstID:     qvBuffEDash,
+			}},
+			Skills: []SkillEvent{{
+				Template: qvSkillEHit,
+				TargetID: hitID,
+				StartX:   stopX,
+				StartY:   stopY,
+				DestX:    hitX,
+				DestY:    hitY,
+			}},
+			AreaHits: []AreaHitEvent{{
+				Shape:          "circle",
+				Template:       qvSkillE1,
+				TargetID:       hitID,
+				StartX:         stopX,
+				StartY:         stopY,
+				DestX:          hitX,
+				DestY:          hitY,
+				Radius:         1200,
+				School:         "physical",
+				DamageMult:     1.5,
+				LowHPThreshold: 0.50,
+				LowHPBonusMult: 1.25,
+				OnHitBuffs:     []uint32{qvBuffERoot},
+			}},
+		}
+	}
+
+	d.prevX, d.prevY = curX, curY
+	d.prevAt = stepAt
+	if stepAt >= d.endAt {
+		q.dash = nil
+		q.dashEpoch++
+		landX, landY := ClearTankLanding(walls, d.startX, d.startY, curX, curY, bounds)
+		out := ActionResult{
+			Buffs: []BuffEvent{{
+				Remove:     true,
+				TargetID:   d.actorID,
+				TemplateID: qvBuffEDash,
+				InstID:     qvBuffEDash,
+			}},
+		}
+		if landX != curX || landY != curY {
+			out.Moves = []MoveEvent{{
+				TargetID: 0,
+				DestX:    landX,
+				DestY:    landY,
+				Speed:    0,
+				MoveType: 5,
+			}}
+		}
+		return out
+	}
+	return ActionResult{
+		Delayed: []DelayedAction{q.newDashStepAction(d, stepAt)},
+	}
 }

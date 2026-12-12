@@ -60,8 +60,7 @@ var schoolImmunePhysical = map[uint32]bool{332205: true} // immune physical only
 var schoolImmuneEnergy = map[uint32]bool{333301: true}   // immune energy only
 var schoolImmuneTrue = map[uint32]bool{330305: true}     // immune true only
 var schoolImmuneAll = map[uint32]bool{                   // immune all damage
-	382121: true, 334212: true, 341401: true, 318402: true,
-	351401: true, // Saitama block
+	382121: true, 334212: true, 341401: true, 318402: true, 371111: true, 367303: true, 357402: true, 338103: true,
 }
 
 // ----- Projectile Block/Reflect Buff Templates -----
@@ -143,8 +142,8 @@ func WoundReductionsLocked(s *MemberState, nowMS int64) []float64 {
 		if b.ExpiresAt > 0 && nowMS >= b.ExpiresAt {
 			continue
 		}
-		if b.EffectType == BuffEffectPeriodic && b.EffectValA < 0 {
-			// Active DoT → 30% heal reduction
+		if (b.EffectType == BuffEffectPeriodic && b.EffectValA < 0) || b.TemplateID == 368102 || b.TemplateID == 368311 {
+			// Active DoT / Amaterasu burn → 30% heal reduction
 			wounds = append(wounds, 0.30)
 		}
 	}
@@ -173,6 +172,7 @@ type ActiveBuff struct {
 	StartedAt      int64
 	NextTickAt     int64
 	ExpiresAt      int64 // 0 = permanent until removed
+	RemainingHits  int32 // remaining hit charges for hit-count wards (e.g. Sasuke 368414)
 }
 
 // AttrChangeEvent represents a synced attribute change (msg 1560) to send to clients.
@@ -213,7 +213,7 @@ func isCCImmuneLocked(s *MemberState, nowMS int64) bool {
 		return true
 	}
 	for _, b := range s.ActiveBuffs {
-		if (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) && (b.EffectType == BuffEffectUnstoppable || b.EffectType == 21 || b.TemplateID == 352601) {
+		if (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) && (b.EffectType == BuffEffectUnstoppable || b.EffectType == 21 || b.TemplateID == 352601 || b.TemplateID == 474601 || b.TemplateID == 475601 || b.TemplateID == 371306 || b.TemplateID == 371401 || b.TemplateID == 367303 || b.TemplateID == 357402) {
 			return true
 		}
 	}
@@ -314,6 +314,85 @@ func (bs *BattleState) ApplyBuff(ev BuffEvent, casterID uint32, nowMS int64) (bo
 	return bs.applyBuffLocked(ev, casterID, nowMS)
 }
 
+// applyBuffModifiersLocked checks target immunities/bans against casterCamp and adjusts harmful CC duration.
+// Returns (allowed, adjustedDurationMS).
+func applyBuffModifiersLocked(s *MemberState, casterCamp uint8, templateID uint32, tpl BuffTemplateData, hasTpl bool, baseDur int64, nowMS int64) (bool, int64) {
+	dur := baseDur
+	if !hasTpl {
+		return true, dur
+	}
+	if isTempDefenseBuffLocked(tpl) {
+		for _, b := range s.ActiveBuffs {
+			if (b.TemplateID == 416323 || b.TemplateID == 606323) && (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) {
+				return false, 0
+			}
+		}
+	}
+	if casterCamp != 0 && casterCamp != s.Camp {
+		if hasActiveBuffTemplateLocked(s, 371306, nowMS) || hasActiveBuffTemplateLocked(s, 371401, nowMS) || hasActiveBuffTemplateLocked(s, 367303, nowMS) || hasActiveBuffTemplateLocked(s, 357402, nowMS) {
+			return false, 0
+		}
+		// Doctor Strange passive 357103: immune to enemy silence / skill bans (31, 35, 66).
+		if (tpl.EffectType == BuffEffectSilence || tpl.EffectType == BuffEffectBanSkills || tpl.EffectType == BuffEffectBanActions) && hasActiveBuffTemplateLocked(s, 357103, nowMS) {
+			return false, 0
+		}
+		if isHardCCLocked(templateID, tpl) && hasActiveEffectLocked(s, BuffEffectUnstoppable, nowMS) {
+			return false, 0
+		}
+		if dur > 0 && isCCForResistLocked(templateID, tpl) {
+			if rb, ok := s.ActiveBuffs[357103]; ok && (rb.ExpiresAt == 0 || nowMS < rb.ExpiresAt) {
+				dur = int64(math.Round(float64(dur) * 1.25))
+				if dur < 1 {
+					dur = 1
+				}
+			}
+			if rb, ok := s.ActiveBuffs[323402]; ok && (rb.ExpiresAt == 0 || nowMS < rb.ExpiresAt) {
+				dur = int64(math.Round(float64(dur) * 0.5))
+				if dur < 1 {
+					dur = 1
+				}
+			}
+			if rb, ok := s.ActiveBuffs[367407]; ok && (rb.ExpiresAt == 0 || nowMS < rb.ExpiresAt) {
+				dur = int64(math.Round(float64(dur) * 0.5))
+				if dur < 1 {
+					dur = 1
+				}
+			}
+		}
+	}
+	return true, dur
+}
+
+// PreviewBuffDuration returns the effective CC-adjusted duration (ms) for applying templateID from casterID to targetID at nowMS.
+func (bs *BattleState) PreviewBuffDuration(targetID, casterID, templateID uint32, baseMS uint32, nowMS int64) uint32 {
+	if bs == nil {
+		return baseMS
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s := bs.States[targetID]
+	if s == nil {
+		return baseMS
+	}
+	tpl, hasTpl := GetBuffTemplate(templateID)
+	dur := int64(baseMS)
+	if hasTpl && dur <= 0 && tpl.PersistTime > 0 {
+		dur = int64(tpl.PersistTime)
+	}
+	var casterCamp uint8
+	if caster := bs.States[casterID]; caster != nil {
+		casterCamp = caster.Camp
+	}
+	allowed, adj := applyBuffModifiersLocked(s, casterCamp, templateID, tpl, hasTpl, dur, nowMS)
+	if !allowed {
+		return 0
+	}
+	if adj <= 0 {
+		return baseMS
+	}
+	return uint32(adj)
+}
+
 func (bs *BattleState) applyBuffLocked(ev BuffEvent, casterID uint32, nowMS int64) (bool, uint32, uint8) {
 	s, ok := bs.States[ev.TargetID]
 	if !ok {
@@ -346,35 +425,15 @@ func (bs *BattleState) applyBuffLocked(ev BuffEvent, casterID uint32, nowMS int6
 		dur = int64(tpl.PersistTime)
 	}
 
-	// Groot Space (416323 / skin 606323) prevents enemies inside the field from gaining temporary defense / damage-reduction buffs.
-	if hasTpl && isTempDefenseBuffLocked(tpl) {
-		for _, b := range s.ActiveBuffs {
-			if (b.TemplateID == 416323 || b.TemplateID == 606323) && (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) {
-				return false, 0, 0
-			}
-		}
+	var casterCamp uint8
+	if caster, ok := bs.States[casterID]; ok {
+		casterCamp = caster.Camp
 	}
-
-	// Check Unstoppable (EffectType 54) against harmful hard CC and Captain R (323402 -50% CC duration).
-	if hasTpl {
-		var casterCamp uint8
-		if caster, ok := bs.States[casterID]; ok {
-			casterCamp = caster.Camp
-		}
-		if casterCamp != 0 && casterCamp != s.Camp {
-			if isHardCCLocked(ev.TemplateID, tpl) && hasActiveEffectLocked(s, BuffEffectUnstoppable, nowMS) {
-				return false, 0, 0
-			}
-			if dur > 0 && isCCForResistLocked(ev.TemplateID, tpl) {
-				if rb, ok := s.ActiveBuffs[323402]; ok && (rb.ExpiresAt == 0 || nowMS < rb.ExpiresAt) {
-					dur = int64(math.Round(float64(dur) * 0.5))
-					if dur < 1 {
-						dur = 1
-					}
-				}
-			}
-		}
+	allowed, adjDur := applyBuffModifiersLocked(s, casterCamp, ev.TemplateID, tpl, hasTpl, dur, nowMS)
+	if !allowed {
+		return false, 0, 0
 	}
+	dur = adjDur
 
 	var expiresAt int64
 	if dur > 0 {
@@ -409,6 +468,10 @@ func (bs *BattleState) applyBuffLocked(ev BuffEvent, casterID uint32, nowMS int6
 	if hasTpl && (tpl.EffectType == BuffEffectPeriodic || tpl.EffectType == BuffEffectMPRecover) && tpl.CoolTime > 0 {
 		nextTickAt = nowMS + int64(tpl.CoolTime)
 	}
+	var remainingHits int32
+	if ev.TemplateID == 368414 && hasTpl && tpl.EffectType == 22 && tpl.EffectValA > 0 {
+		remainingHits = int32(math.Round(tpl.EffectValA))
+	}
 
 	s.ActiveBuffs[key] = ActiveBuff{
 		TemplateID:     ev.TemplateID,
@@ -431,6 +494,7 @@ func (bs *BattleState) applyBuffLocked(ev BuffEvent, casterID uint32, nowMS int6
 		StartedAt:      nowMS,
 		NextTickAt:     nextTickAt,
 		ExpiresAt:      expiresAt,
+		RemainingHits:  remainingHits,
 	}
 
 	var actualDur uint32
@@ -446,6 +510,21 @@ func hasActiveEffectLocked(s *MemberState, effectType int32, nowMS int64) bool {
 			continue // expired — skip but don't delete; tickBuffs handles removal + client notification
 		}
 		if b.EffectType == effectType {
+			return true
+		}
+	}
+	return false
+}
+
+func hasActiveBuffTemplateLocked(s *MemberState, templateID uint32, nowMS int64) bool {
+	if s == nil || s.ActiveBuffs == nil {
+		return false
+	}
+	for _, b := range s.ActiveBuffs {
+		if b.ExpiresAt > 0 && nowMS >= b.ExpiresAt {
+			continue
+		}
+		if b.TemplateID == templateID {
 			return true
 		}
 	}
@@ -468,7 +547,7 @@ func (bs *BattleState) canMoveLocked(charID uint32, nowMS int64) bool {
 		if b.ExpiresAt > 0 && nowMS >= b.ExpiresAt {
 			continue // expired — skip but don't delete; tickBuffs handles removal + client notification
 		}
-		if b.EffectType == BuffEffectStun || b.EffectType == BuffEffectRoot {
+		if b.EffectType == BuffEffectStun || b.EffectType == BuffEffectRoot || b.TemplateID == 371306 || b.TemplateID == 371401 || b.TemplateID == 367303 || b.TemplateID == 357402 {
 			return false
 		}
 	}
@@ -482,7 +561,19 @@ func (bs *BattleState) CanCastSlot(charID uint32, slotNo uint8, nowMS int64) boo
 	return canCastSlotLocked(bs.States[charID], slotNo, nowMS)
 }
 
+// CanCastSlotUseInStun returns true for iUseInStun=1 skills (e.g. Thach Sanh R 338101):
+// ignores BuffEffectStun (30), while still blocking exile/stasis (357402, 367303) and skill/action seals (35, 66).
+func (bs *BattleState) CanCastSlotUseInStun(charID uint32, slotNo uint8, nowMS int64) bool {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	return canCastSlotLockedEx(bs.States[charID], slotNo, true, nowMS)
+}
+
 func canCastSlotLocked(s *MemberState, slotNo uint8, nowMS int64) bool {
+	return canCastSlotLockedEx(s, slotNo, false, nowMS)
+}
+
+func canCastSlotLockedEx(s *MemberState, slotNo uint8, allowStun bool, nowMS int64) bool {
 	if s == nil || s.ActiveBuffs == nil {
 		return true
 	}
@@ -494,7 +585,7 @@ func canCastSlotLocked(s *MemberState, slotNo uint8, nowMS int64) bool {
 		mask = 2
 	case 2:
 		mask = 4
-	case 10:
+	case 3, 10:
 		mask = 8
 	case 4:
 		mask = 16
@@ -503,9 +594,14 @@ func canCastSlotLocked(s *MemberState, slotNo uint8, nowMS int64) bool {
 		if b.ExpiresAt > 0 && nowMS >= b.ExpiresAt {
 			continue // expired — skip but don't delete; tickBuffs handles removal + client notification
 		}
+		if b.TemplateID == 367303 || b.TemplateID == 357402 {
+			return false
+		}
 		switch b.EffectType {
 		case BuffEffectStun:
-			return false
+			if !allowStun {
+				return false
+			}
 		case BuffEffectBanSkills:
 			slotMask := int32(b.EffectValB)
 			if slotMask == 0 {
@@ -538,6 +634,10 @@ func (bs *BattleState) IsSilenced(charID uint32, nowMS int64) bool {
 }
 
 // Cleanse removes all harmful debuffs (Aspect == -1) from charID and returns removal events.
+// For Mikasa (10000078), matches mikasa_actions.py cleanse() by also removing enemy CC debuffs
+// (EffectType 30, 35, 36, 39, 62, 66) even if BuffTemplate sets iAspect != -1.
+// For Thach Sanh (10000063), matches thachsanh_actions.py:165-172 by clearing only Aspect == -1
+// crowd control & move-speed slows (30, 31, 35, 36, 66, 201/AttrMoveSpeed<0), keeping unrelated marks/DoTs.
 func (bs *BattleState) Cleanse(charID uint32, nowMS int64) []BuffEvent {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
@@ -547,7 +647,26 @@ func (bs *BattleState) Cleanse(charID uint32, nowMS int64) []BuffEvent {
 	}
 	var removed []BuffEvent
 	for id, b := range s.ActiveBuffs {
-		if b.Aspect == -1 {
+		var shouldRemove bool
+		if s.TankID == 10000063 {
+			shouldRemove = b.Aspect == -1 && (b.EffectType == BuffEffectStun ||
+				b.EffectType == BuffEffectSilence ||
+				b.EffectType == BuffEffectBanSkills ||
+				b.EffectType == BuffEffectRoot ||
+				b.EffectType == BuffEffectBanActions ||
+				(b.EffectType == BuffEffectAttrMod && b.TypeParam == AttrMoveSpeed && b.EffectValA < 0))
+		} else {
+			shouldRemove = b.Aspect == -1 || ((b.TemplateID == 368305 || b.TemplateID == 368405) && b.CasterID != charID)
+			if !shouldRemove && s.TankID == mkTankID && b.CasterID != 0 && b.CasterID != charID {
+				if caster, ok := bs.States[b.CasterID]; ok && caster.Camp != 0 && caster.Camp != s.Camp {
+					switch b.EffectType {
+					case BuffEffectStun, BuffEffectBanSkills, BuffEffectRoot, BuffEffectConfuse, BuffEffectCharm, BuffEffectBanActions:
+						shouldRemove = true
+					}
+				}
+			}
+		}
+		if shouldRemove {
 			delete(s.ActiveBuffs, id)
 			removed = append(removed, BuffEvent{
 				Remove:   true,
@@ -628,6 +747,8 @@ func ClearBuffsOnDeathLocked(s *MemberState, memberID uint32, result *TickResult
 	s.MapAmmoTemplate = 0
 	s.MapAmmoRemaining = 0
 	s.MapShieldHits = 0
+	s.Shield = 0
+	s.ShieldBuckets = nil
 	if s.ActiveBuffs == nil {
 		return
 	}
@@ -675,11 +796,27 @@ func AttrBonusLocked(s *MemberState, nowMS int64, params ...int32) float64 {
 			continue
 		}
 		matched := false
+		hasEnergyParam := false
 		for _, p := range params {
+			if p == AttrEnergyAtk {
+				hasEnergyParam = true
+			}
 			if b.TypeParam == p {
 				matched = true
-				break
 			}
+		}
+		// Python LacLongQuanActions.attr_bonus: 387313 boosts physical attack only, not energy attack.
+		if b.TemplateID == 387313 && hasEnergyParam {
+			continue
+		}
+		// Python crystal_combat.vamp / HadesActions.attr_bonus:
+		// 367402 lifesteal is passed explicitly on Hades melee basic AreaHitEvent (no double-dip).
+		// 367603 attack speed bonus applies in melee form (367401) only.
+		if b.TemplateID == 367402 && b.TypeParam == AttrLifesteal {
+			continue
+		}
+		if b.TemplateID == 367603 && b.TypeParam == AttrAttackSpeed && !hasActiveBuffTemplateLocked(s, 367401, nowMS) {
+			continue
 		}
 		if !matched {
 			continue
@@ -706,11 +843,27 @@ func AttrFlatBonusLocked(s *MemberState, nowMS int64, params ...int32) float64 {
 			continue
 		}
 		matched := false
+		hasEnergyParam := false
 		for _, p := range params {
+			if p == AttrEnergyAtk {
+				hasEnergyParam = true
+			}
 			if b.TypeParam == p {
 				matched = true
-				break
 			}
+		}
+		// Python LacLongQuanActions.attr_bonus: 387313 boosts physical attack only, not energy attack.
+		if b.TemplateID == 387313 && hasEnergyParam {
+			continue
+		}
+		// Python crystal_combat.vamp / HadesActions.attr_bonus:
+		// 367402 lifesteal is passed explicitly on Hades melee basic AreaHitEvent (no double-dip).
+		// 367603 attack speed bonus applies in melee form (367401) only.
+		if b.TemplateID == 367402 && b.TypeParam == AttrLifesteal {
+			continue
+		}
+		if b.TemplateID == 367603 && b.TypeParam == AttrAttackSpeed && !hasActiveBuffTemplateLocked(s, 367401, nowMS) {
+			continue
 		}
 		if !matched {
 			continue
@@ -733,7 +886,10 @@ func (bs *BattleState) GetMemberMaxHP(charID uint32) int32 {
 	return 0
 }
 
-// HasHardControl returns true if charID currently has an active Stun (30), BanSkills (35), or BanActions (66) buff.
+// HasHardControl returns true if charID currently has an active Stun (30), Silence (31),
+// full BanSkills (35), or non-self-partial BanActions (66) buff.
+// Self-applied partial locks (e.g. Zoro 351402 EffectValB=4 or Mikasa 352407 EffectValB=8)
+// are excluded so they do not interrupt the caster's own active channel.
 func (bs *BattleState) HasHardControl(charID uint32, nowMS int64) bool {
 	if bs == nil {
 		return false
@@ -744,9 +900,68 @@ func (bs *BattleState) HasHardControl(charID uint32, nowMS int64) bool {
 	if s == nil {
 		return false
 	}
-	return hasActiveEffectLocked(s, BuffEffectStun, nowMS) ||
-		hasActiveEffectLocked(s, BuffEffectBanSkills, nowMS) ||
-		hasActiveEffectLocked(s, BuffEffectBanActions, nowMS)
+	for _, b := range s.ActiveBuffs {
+		if b.ExpiresAt > 0 && nowMS >= b.ExpiresAt {
+			continue
+		}
+		switch b.EffectType {
+		case BuffEffectStun, BuffEffectSilence:
+			return true
+		case BuffEffectBanSkills, BuffEffectBanActions:
+			slotMask := int32(b.EffectValB)
+			if slotMask == 0 {
+				slotMask = int32(b.EffectValA)
+			}
+			if slotMask == 0 || b.CasterID != charID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AttackerDamageReductionsLocked collects outgoing damage reduction fractions on attacker
+// targeting targetID (e.g. BuffTemplate 351113 EffectType=1 EffectValA=-0.25 scoped to CasterID==targetID).
+func AttackerDamageReductionsLocked(attacker *MemberState, targetID uint32, nowMS int64) []float64 {
+	if attacker == nil || attacker.ActiveBuffs == nil || targetID == 0 {
+		return nil
+	}
+	var out []float64
+	for _, b := range attacker.ActiveBuffs {
+		if b.ExpiresAt > 0 && nowMS >= b.ExpiresAt {
+			continue
+		}
+		if b.EffectType == 1 && b.CasterID == targetID {
+			v := buffEffectiveVal(b, nowMS)
+			if v < 0 {
+				r := -v
+				if r > 1 {
+					r = 1
+				}
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+// HasBuffFromCaster returns true if charID currently has an active buff templateID placed by casterID.
+func (bs *BattleState) HasBuffFromCaster(charID uint32, templateID uint32, casterID uint32, nowMS int64) bool {
+	if bs == nil {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s := bs.States[charID]
+	if s == nil || s.ActiveBuffs == nil {
+		return false
+	}
+	for _, b := range s.ActiveBuffs {
+		if b.TemplateID == templateID && (casterID == 0 || b.CasterID == casterID) && (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) {
+			return true
+		}
+	}
+	return false
 }
 
 // CalcMoveSpeedLocked computes current move speed after roots, speed buffs, and strongest slow.
@@ -860,6 +1075,59 @@ func (bs *BattleState) tickBuffs(now int64, result *TickResult) {
 						TargetID: memberID,
 						InstID:   b.InstID,
 					})
+					if len(state.ShieldBuckets) > 0 {
+						prevNamed := sumShieldBuckets(state.ShieldBuckets)
+						unnamed := state.Shield - prevNamed
+						if unnamed < 0 {
+							unnamed = 0
+						}
+						kept := state.ShieldBuckets[:0]
+						removedBucket := false
+						for _, sb := range state.ShieldBuckets {
+							if sb.TemplateID == b.TemplateID {
+								removedBucket = true
+								continue
+							}
+							kept = append(kept, sb)
+						}
+						if removedBucket {
+							state.ShieldBuckets = kept
+							state.Shield = unnamed + sumShieldBuckets(kept)
+							result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{ObjID: memberID, Shield: state.Shield})
+						}
+					}
+					if b.TemplateID == 387313 {
+						for vis := uint32(387351); vis <= 387354; vis++ {
+							if bv, ok := state.ActiveBuffs[vis]; ok {
+								delete(state.ActiveBuffs, vis)
+								result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: memberID, TemplateID: vis, InstID: bv.InstID})
+							}
+						}
+					}
+					if b.TemplateID == 371121 {
+						if b22, ok := state.ActiveBuffs[371122]; ok {
+							delete(state.ActiveBuffs, 371122)
+							result.Buffs = append(result.Buffs, BuffEvent{
+								Remove:     true,
+								TargetID:   memberID,
+								TemplateID: 371122,
+								InstID:     b22.InstID,
+							})
+						}
+					} else if b.TemplateID == 371111 && state.Alive {
+						if rem := (b.ExpiresAt + 28500) - now; rem > 0 {
+							if applied, dur, stacks := bs.applyBuffLocked(BuffEvent{TargetID: memberID, CasterID: memberID, TemplateID: 371114, InstID: 371114, Stacks: 1, DurationMS: uint32(rem)}, memberID, now); applied {
+								result.Buffs = append(result.Buffs, BuffEvent{
+									TargetID:   memberID,
+									CasterID:   memberID,
+									TemplateID: 371114,
+									InstID:     371114,
+									Stacks:     stacks,
+									DurationMS: dur,
+								})
+							}
+						}
+					}
 					continue
 				}
 				// Periodic DoT / HoT (EffectType == 27)
@@ -998,21 +1266,12 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 	if immune || dmg <= 0 {
 		return
 	}
+	if tryKiritoPreLethalRescueLocked(state, memberID, b.CasterID, "true", true, dmg, false, now, result) {
+		return
+	}
 
 	hpBefore := state.HP
-	shieldAbsorbed := int32(0)
-	if state.Shield > 0 {
-		if state.Shield >= dmg {
-			state.Shield -= dmg
-			shieldAbsorbed = dmg
-			dmg = 0
-		} else {
-			shieldAbsorbed = state.Shield
-			dmg -= state.Shield
-			state.Shield = 0
-		}
-		result.ShieldChanges = append(result.ShieldChanges, ShieldChangeEvent{ObjID: memberID, Shield: state.Shield})
-	}
+	shieldAbsorbed, brokenIDs := absorbShieldLocked(state, memberID, &dmg, now, result)
 	state.HP -= dmg
 	if state.HP < 0 {
 		state.HP = 0
@@ -1031,20 +1290,162 @@ func (bs *BattleState) applyPeriodicBuffTickLocked(memberID uint32, state *Membe
 	if delta != 0 {
 		result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: memberID, Delta: delta, CasterID: b.CasterID})
 	}
+	if len(brokenIDs) > 0 && state.HP > 0 {
+		result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+			TargetID:        memberID,
+			AttackerID:      b.CasterID,
+			Damage:          shieldAbsorbed + hpLoss,
+			School:          "true",
+			IsSkill:         true,
+			ShieldBroken:    state.Shield == 0,
+			BrokenShieldIDs: brokenIDs,
+		})
+	}
 
-	if state.HP <= 0 && !checkDeathRescueLocked(state, memberID, now, result) {
-		bs.handlePlayerKillDeathLocked(memberID, b.CasterID, b.TemplateID, 0, 0, now, false, result)
+	if state.HP <= 0 {
+		if checkDeathRescueExLocked(state, memberID, hpBefore, now, result) {
+			result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+				TargetID:   memberID,
+				AttackerID: b.CasterID,
+				Damage:     hpLoss,
+				School:     "true",
+				IsSkill:    true,
+				Rescued:    true,
+			})
+		} else {
+			bs.handlePlayerKillDeathLocked(memberID, b.CasterID, b.TemplateID, 0, 0, now, false, result)
+		}
 	}
 }
 
-// checkDeathRescueLocked prevents lethal damage when an active BuffEffectRescue (58) buff is present.
-// It clamps HP to 1, consumes the rescue buff, and suppresses death/kill attribution.
+// CheckDeathRescue prevents lethal damage when an active BuffEffectRescue (58) buff is present.
+func (bs *BattleState) HealFlat(charID uint32, rawHeal int32, nowMS int64) (int32, int32, bool) {
+	if bs == nil || rawHeal <= 0 {
+		return 0, 0, false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s, ok := bs.States[charID]
+	if !ok || !s.Alive {
+		return 0, 0, false
+	}
+	actual := bs.ApplyHealLocked(charID, rawHeal, charID, nowMS, nil)
+	return s.HP, actual, actual > 0
+}
+
+// checkPreDamageBlockLocked handles pre-damage hit blocks before shield/HP loss:
+//   - Sasuke R1 (368401): blocks the next basic attack completely and emits removal + TakeDamageEvent to trigger counter/stealth/clone.
+//   - Sasuke R2 ward (368414): blocks 1 non-periodic direct hit per stack (3 stacks max).
+func (bs *BattleState) checkPreDamageBlockLocked(state *MemberState, memberID, attackerID uint32, isBasic, isPeriodic bool, school string, damage int32, now int64, result *TickResult) bool {
+	if state == nil || !state.Alive || state.ActiveBuffs == nil || damage <= 0 {
+		return false
+	}
+	if _, attackerIsTank := bs.States[attackerID]; attackerIsTank && isBasic && !isPeriodic && attackerID != 0 && attackerID != memberID {
+		if b, ok := state.ActiveBuffs[368401]; ok && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
+			delete(state.ActiveBuffs, 368401)
+			result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: memberID, TemplateID: 368401, InstID: b.InstID})
+			if b6, ok6 := state.ActiveBuffs[368406]; ok6 {
+				delete(state.ActiveBuffs, 368406)
+				result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: memberID, TemplateID: 368406, InstID: b6.InstID})
+			}
+			result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+				TargetID:   memberID,
+				AttackerID: attackerID,
+				Damage:     damage,
+				School:     school,
+				IsSkill:    false,
+			})
+			return true
+		}
+	}
+	if !isPeriodic {
+		if b, ok := state.ActiveBuffs[368414]; ok && (b.ExpiresAt == 0 || now < b.ExpiresAt) && b.RemainingHits > 0 {
+			b.RemainingHits--
+			if b.RemainingHits <= 0 {
+				delete(state.ActiveBuffs, 368414)
+				result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: memberID, TemplateID: 368414, InstID: b.InstID})
+			} else {
+				state.ActiveBuffs[368414] = b
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// tryKiritoPreLethalRescueLocked negates a lethal hit on Kirito (371101 Bất Khuất) before shields, HP,
+// damage credit, or attacker lifesteal are applied (matching Python prevent_lethal_hit).
+func tryKiritoPreLethalRescueLocked(state *MemberState, memberID, attackerID uint32, school string, isSkill bool, incomingDmg int32, bypassShield bool, now int64, result *TickResult) bool {
+	if state == nil || !state.Alive || incomingDmg <= 0 || state.ActiveBuffs == nil {
+		return false
+	}
+	if state.KiritoRescueNextAt > now || !hasActiveBuffTemplateLocked(state, 371101, now) || hasActiveBuffTemplateLocked(state, 371111, now) || hasActiveBuffTemplateLocked(state, 371114, now) {
+		return false
+	}
+	hpDmg := incomingDmg
+	if !bypassShield && state.Shield > 0 {
+		if state.Shield >= incomingDmg {
+			return false
+		}
+		hpDmg -= state.Shield
+	}
+	if state.HP > hpDmg {
+		return false
+	}
+	state.KiritoRescueNextAt = now + 30000
+	if now+1500 > state.DamageImmuneUntil {
+		state.DamageImmuneUntil = now + 1500
+	}
+	tpl, _ := GetBuffTemplate(371111)
+	state.ActiveBuffs[371111] = ActiveBuff{
+		TemplateID: 371111,
+		InstID:     371111,
+		CasterID:   memberID,
+		EffectType: tpl.EffectType,
+		Stacks:     1,
+		MaxStacks:  1,
+		Aspect:     tpl.Aspect,
+		StartedAt:  now,
+		ExpiresAt:  now + 1500,
+	}
+	if result != nil {
+		result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+			TargetID:   memberID,
+			AttackerID: attackerID,
+			Damage:     incomingDmg,
+			School:     school,
+			IsSkill:    isSkill,
+			Rescued:    true,
+		})
+		result.Buffs = append(result.Buffs, BuffEvent{
+			TargetID:   memberID,
+			CasterID:   memberID,
+			TemplateID: 371111,
+			InstID:     371111,
+			Stacks:     1,
+			DurationMS: 1500,
+		})
+		result.HpChanges = append(result.HpChanges, HpChangeEvent{
+			ObjID: memberID,
+			HP:    state.HP,
+		})
+	}
+	return true
+}
+
+// checkDeathRescueLocked prevents lethal damage when an active BuffEffectRescue (58) or passive rescue buff is present.
+// It clamps HP to 1 (or preserves hpBefore for Kirito 371101 lethal-hit negation), consumes/triggers the rescue buff, and suppresses death/kill attribution.
 func checkDeathRescueLocked(state *MemberState, memberID uint32, now int64, result *TickResult) bool {
+	return checkDeathRescueExLocked(state, memberID, 1, now, result)
+}
+
+func checkDeathRescueExLocked(state *MemberState, memberID uint32, hpBefore int32, now int64, result *TickResult) bool {
 	if state == nil || state.ActiveBuffs == nil {
 		return false
 	}
 	hasIceCD := false
 	hasKakashiCD := false
+	hasKiritoCD := state.KiritoRescueNextAt > now
 	for _, b := range state.ActiveBuffs {
 		if b.ExpiresAt == 0 || now < b.ExpiresAt {
 			if b.TemplateID == 353124 {
@@ -1053,16 +1454,58 @@ func checkDeathRescueLocked(state *MemberState, memberID uint32, now int64, resu
 			if b.TemplateID == 330105 {
 				hasKakashiCD = true
 			}
+			if b.TemplateID == 371111 || b.TemplateID == 371114 {
+				hasKiritoCD = true
+			}
 		}
 	}
 	for id, b := range state.ActiveBuffs {
 		isPassiveIce := b.TemplateID == 353111 && !hasIceCD
 		isPassiveKakashi := b.TemplateID == 330103 && !hasKakashiCD
-		if b.EffectType != BuffEffectRescue && !isPassiveIce && !isPassiveKakashi {
+		isPassiveKirito := b.TemplateID == 371101 && !hasKiritoCD
+		if b.EffectType != BuffEffectRescue && !isPassiveIce && !isPassiveKakashi && !isPassiveKirito {
 			continue
 		}
 		if b.ExpiresAt > 0 && now >= b.ExpiresAt {
 			continue
+		}
+		if isPassiveKirito {
+			state.KiritoRescueNextAt = now + 30000
+			if now+1500 > state.DamageImmuneUntil {
+				state.DamageImmuneUntil = now + 1500
+			}
+			tpl371111, _ := GetBuffTemplate(371111)
+			state.ActiveBuffs[371111] = ActiveBuff{
+				TemplateID: 371111,
+				InstID:     371111,
+				CasterID:   memberID,
+				EffectType: tpl371111.EffectType,
+				Stacks:     1,
+				MaxStacks:  1,
+				Aspect:     tpl371111.Aspect,
+				StartedAt:  now,
+				ExpiresAt:  now + 1500,
+			}
+			restoredHP := hpBefore
+			if restoredHP <= 0 {
+				restoredHP = 1
+			}
+			state.HP = restoredHP
+			if result != nil {
+				result.Buffs = append(result.Buffs, BuffEvent{
+					TargetID:   memberID,
+					CasterID:   memberID,
+					TemplateID: 371111,
+					InstID:     371111,
+					Stacks:     1,
+					DurationMS: 1500,
+				})
+				result.HpChanges = append(result.HpChanges, HpChangeEvent{
+					ObjID: memberID,
+					HP:    restoredHP,
+				})
+			}
+			return true
 		}
 		if isPassiveKakashi {
 			state.ActiveBuffs[330105] = ActiveBuff{

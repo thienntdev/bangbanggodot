@@ -247,7 +247,7 @@ type RequestCreateRoom struct {
 
 func DecodeRequestCreateRoom(body []byte) (*RequestCreateRoom, error) {
 	if len(body) < 10 {
-		return &RequestCreateRoom{BType: 1, BMode: 1, MapID: 101, Name: "Phòng 5v5"}, nil
+		return &RequestCreateRoom{BType: 1, BMode: 1, MapID: 0, Name: "Phòng 5v5"}, nil
 	}
 	r := NewReader(body)
 	bType, _ := r.GetU8()
@@ -261,9 +261,6 @@ func DecodeRequestCreateRoom(body []byte) (*RequestCreateRoom, error) {
 	}
 	if name == "" {
 		name = "Phòng 5v5"
-	}
-	if mapID == 0 {
-		mapID = 101
 	}
 	return &RequestCreateRoom{
 		BType:    bType,

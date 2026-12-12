@@ -171,6 +171,9 @@ func (h *AuthHandler) issueResumeToken(username string) string {
 		expiresAt: now.Add(resumeTokenTTL),
 	}
 	h.mu.Unlock()
+	if h.Store != nil {
+		h.Store.SaveResumeToken(token, username, now.Add(resumeTokenTTL))
+	}
 	return token
 }
 
@@ -183,6 +186,17 @@ func (h *AuthHandler) lookupResumeToken(token string) (string, bool) {
 	entry, ok := h.resumeTokens[token]
 	h.mu.RUnlock()
 	if !ok {
+		if h.Store != nil {
+			if username, exp, found := h.Store.LookupResumeToken(token); found {
+				h.mu.Lock()
+				if h.resumeTokens == nil {
+					h.resumeTokens = make(map[string]resumeEntry)
+				}
+				h.resumeTokens[token] = resumeEntry{username: username, expiresAt: exp}
+				h.mu.Unlock()
+				return username, true
+			}
+		}
 		return "", false
 	}
 	if now.After(entry.expiresAt) {

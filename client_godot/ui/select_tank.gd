@@ -1304,7 +1304,7 @@ const MAP_MINI: Array = [1201, 1202]
 
 
 
-const MAP_STRIPS: Array = [1, 4, 7, 9, 10, 12, 14, 17, 18, 19, 20, 21, 30, 34, 35, 36, 37, 40, 50, 70, 130, 169, 170, 333, 334, 1201, 1202]
+const MAP_STRIPS: Array = [1, 4, 7, 9, 10, 12, 14, 17, 18, 19, 20, 21, 30, 34, 35, 36, 37, 40, 50, 70, 130, 169, 170, 174, 333, 334, 1201, 1202]
 
 static func map_strip_path(map: int) -> String:
 	return "l/map/m%d.webp" % map if MAP_STRIPS.has(map) else ""

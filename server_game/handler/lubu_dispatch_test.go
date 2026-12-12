@@ -57,4 +57,22 @@ func TestLuBuDispatch_MoveType5AndSkillFlow(t *testing.T) {
 			t.Fatalf("unexpected Lu Bu R bullet flags: %+v", b)
 		}
 	}
+
+	// Verify enhanced basic bullet (349121) unlocked by casting R carries ForceCrit=true, CritMultiplier=1.5, StructureDmgMult=0.5 even at 0% base crit
+	roomMgr.SetMemberPos(room.ID, 101, 500, 500)
+	if !c.executeActorSkill(room, 101, 10000075, 0, 0, 700, 500, nowMS+10) {
+		t.Fatalf("expected Lu Bu enhanced basic (slot 0) to fire")
+	}
+	var foundEnh bool
+	for _, b := range bs.Bullets {
+		if b.Template == 349121 {
+			foundEnh = true
+			if !b.ForceCrit || b.CritMultiplier != 1.5 || b.StructureDmgMult != 0.5 || b.DamageMult != 1.0 {
+				t.Fatalf("expected 349121 bullet ForceCrit=true CritMultiplier=1.5 StructureDmgMult=0.5 DamageMult=1.0, got %+v", b)
+			}
+		}
+	}
+	if !foundEnh {
+		t.Fatalf("expected enhanced basic bullet 349121 to be spawned after skill cast")
+	}
 }

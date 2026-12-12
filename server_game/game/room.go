@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"math/rand"
 	"sync"
 	"time"
@@ -28,12 +29,16 @@ type Room struct {
 	MemberReady map[uint32]bool
 	// MemberPositions tracks current (X, Y) of members in battle.
 	MemberPositions map[uint32]*MemberPos
+	// MemberMotions tracks active forced motions (e.g. dashes/pulls) for live server interpolation.
+	MemberMotions map[uint32]*MemberMotion
 	// NextBullet tracks next bullet ID.
 	NextBullet uint32
 	// NextObject tracks next scene-object serial for add_object IDs.
 	NextObject uint32
 	// LoadedMembers tracks which members reported 100% loaded.
 	LoadedMembers map[uint32]bool
+	// PendingRejoin tracks reconnecting members still on the battle_loading screen awaiting 605 loaded=100.
+	PendingRejoin map[uint32]bool
 	// MemberSkills tracks skill templates [SkillE, SkillSpace, Passive, SkillR] for each member.
 	MemberSkills map[uint32][4]uint32
 	// MemberTankIDs tracks active TankID for each member in battle.
@@ -60,6 +65,13 @@ type Room struct {
 type MemberPos struct {
 	X int16
 	Y int16
+}
+
+// MemberMotion tracks an active linear displacement for live position interpolation.
+type MemberMotion struct {
+	StartX, StartY int16
+	DestX, DestY   int16
+	StartAt, EndAt int64
 }
 
 // RoomManager holds all active rooms in memory.
@@ -108,6 +120,7 @@ func (m *RoomManager) CreateRoom(name string, roomType uint8, mode uint32, mapID
 		MemberCamps:     map[uint32]uint8{ownerID: 1},
 		MemberReady:     map[uint32]bool{ownerID: true},
 		MemberPositions: make(map[uint32]*MemberPos),
+		MemberMotions:   make(map[uint32]*MemberMotion),
 		NextBullet:      1000,
 		LoadedMembers:   make(map[uint32]bool),
 	}
@@ -238,7 +251,7 @@ func (m *RoomManager) SetMemberReady(roomID uint32, charID uint32, ready bool) {
 	}
 }
 
-// SetMemberPos sets the battle position of a member.
+// SetMemberPos sets the battle position of a member and clears any active motion.
 func (m *RoomManager) SetMemberPos(roomID uint32, charID uint32, x, y int16) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -248,7 +261,81 @@ func (m *RoomManager) SetMemberPos(roomID uint32, charID uint32, x, y int16) {
 			r.MemberPositions = make(map[uint32]*MemberPos)
 		}
 		r.MemberPositions[charID] = &MemberPos{X: x, Y: y}
+		if r.MemberMotions != nil {
+			delete(r.MemberMotions, charID)
+		}
 	}
+}
+
+// SetMemberMotion records an active timed displacement from (startX,startY) to (destX,destY)
+// while committing the destination in MemberPositions.
+func (m *RoomManager) SetMemberMotion(roomID uint32, charID uint32, startX, startY, destX, destY int16, startAtMS, durationMS int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rooms[roomID]
+	if !ok {
+		return
+	}
+	if r.MemberPositions == nil {
+		r.MemberPositions = make(map[uint32]*MemberPos)
+	}
+	r.MemberPositions[charID] = &MemberPos{X: destX, Y: destY}
+	if durationMS > 0 && (startX != destX || startY != destY) {
+		if r.MemberMotions == nil {
+			r.MemberMotions = make(map[uint32]*MemberMotion)
+		}
+		r.MemberMotions[charID] = &MemberMotion{
+			StartX:  startX,
+			StartY:  startY,
+			DestX:   destX,
+			DestY:   destY,
+			StartAt: startAtMS,
+			EndAt:   startAtMS + durationMS,
+		}
+	} else if r.MemberMotions != nil {
+		delete(r.MemberMotions, charID)
+	}
+}
+
+// HasActiveMotion reports whether a member is currently mid-displacement at nowMS.
+func (m *RoomManager) HasActiveMotion(roomID uint32, charID uint32, nowMS int64) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.rooms[roomID]
+	if !ok || r.MemberMotions == nil {
+		return false
+	}
+	mot := r.MemberMotions[charID]
+	return mot != nil && mot.EndAt > mot.StartAt && nowMS < mot.EndAt
+}
+
+// GetMemberPosAt returns the live interpolated position of a member during an active dash/pull,
+// or the static position if no motion is active.
+func (m *RoomManager) GetMemberPosAt(roomID uint32, charID uint32, nowMS int64) (int16, int16) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.rooms[roomID]
+	if ok {
+		if r.MemberMotions != nil {
+			if mot := r.MemberMotions[charID]; mot != nil && mot.EndAt > mot.StartAt && nowMS < mot.EndAt {
+				frac := float64(nowMS-mot.StartAt) / float64(mot.EndAt-mot.StartAt)
+				if frac < 0 {
+					frac = 0
+				} else if frac > 1 {
+					frac = 1
+				}
+				ix := int16(math.Round(float64(mot.StartX) + float64(mot.DestX-mot.StartX)*frac))
+				iy := int16(math.Round(float64(mot.StartY) + float64(mot.DestY-mot.StartY)*frac))
+				return ix, iy
+			}
+		}
+		if r.MemberPositions != nil {
+			if pos, has := r.MemberPositions[charID]; has {
+				return pos.X, pos.Y
+			}
+		}
+	}
+	return 250, 350
 }
 
 // GetMemberPos returns the battle position of a member.
@@ -325,8 +412,77 @@ func (m *RoomManager) ResetLoaded(roomID uint32) {
 	r, ok := m.rooms[roomID]
 	if ok {
 		r.LoadedMembers = make(map[uint32]bool)
+		r.PendingRejoin = make(map[uint32]bool)
 		r.BattleStarted = false
 	}
+}
+
+// IsMemberLoaded reports whether charID has finished loading for the current match.
+func (m *RoomManager) IsMemberLoaded(roomID, charID uint32) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.rooms[roomID]
+	if !ok || r.LoadedMembers == nil {
+		return false
+	}
+	return r.LoadedMembers[charID] && (r.PendingRejoin == nil || !r.PendingRejoin[charID])
+}
+
+// BeginRejoinLoad marks a reconnecting member as loading battle assets before entering the live arena.
+func (m *RoomManager) BeginRejoinLoad(roomID, charID uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rooms[roomID]
+	if !ok {
+		return
+	}
+	if r.PendingRejoin == nil {
+		r.PendingRejoin = make(map[uint32]bool)
+	}
+	if r.LoadedMembers == nil {
+		r.LoadedMembers = make(map[uint32]bool)
+	}
+	r.PendingRejoin[charID] = true
+	r.LoadedMembers[charID] = false
+}
+
+// FinishRejoinLoad clears PendingRejoin for charID and marks them loaded.
+// Returns true if charID was actively waiting for a rejoin snapshot.
+func (m *RoomManager) FinishRejoinLoad(roomID, charID uint32) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rooms[roomID]
+	if !ok || r.PendingRejoin == nil || !r.PendingRejoin[charID] {
+		return false
+	}
+	delete(r.PendingRejoin, charID)
+	if r.LoadedMembers == nil {
+		r.LoadedMembers = make(map[uint32]bool)
+	}
+	r.LoadedMembers[charID] = true
+	return true
+}
+
+// ActiveBattleRecipients returns room members excluding those still loading for battle rejoin.
+func (m *RoomManager) ActiveBattleRecipients(roomID uint32) []uint32 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.rooms[roomID]
+	if !ok {
+		return nil
+	}
+	if len(r.PendingRejoin) == 0 {
+		res := make([]uint32, len(r.Members))
+		copy(res, r.Members)
+		return res
+	}
+	res := make([]uint32, 0, len(r.Members))
+	for _, mid := range r.Members {
+		if !r.PendingRejoin[mid] {
+			res = append(res, mid)
+		}
+	}
+	return res
 }
 
 // SetBattleStarted atomically checks and marks the battle as started. Returns true if this call changed it from false to true.
@@ -662,7 +818,9 @@ func (m *RoomManager) RemoveMemberWithTransfer(charID uint32) (uint32, uint32) {
 				delete(r.MemberCamps, charID)
 				delete(r.MemberReady, charID)
 				delete(r.MemberPositions, charID)
+				delete(r.MemberMotions, charID)
 				delete(r.LoadedMembers, charID)
+				delete(r.PendingRejoin, charID)
 				delete(r.MemberSkills, charID)
 				delete(r.MemberTankIDs, charID)
 				delete(r.MemberBehaviors, charID)
@@ -742,6 +900,7 @@ func (m *RoomManager) PruneOpposingBots(roomID, charID uint32) []uint32 {
 			delete(r.MemberCamps, mid)
 			delete(r.MemberReady, mid)
 			delete(r.MemberPositions, mid)
+			delete(r.MemberMotions, mid)
 			delete(r.LoadedMembers, mid)
 			delete(r.MemberSkills, mid)
 			delete(r.MemberTankIDs, mid)
@@ -774,66 +933,112 @@ func hasOnlineMemberLocked(r *Room, excludeCharID uint32) bool {
 // BattleDisconnectGrace is how long a disconnected player's battle slot is held for rejoin.
 const BattleDisconnectGrace = 120 * time.Second
 
+type battleCandidate struct {
+	roomID uint32
+	battle *BattleState
+}
+
+func containsMemberLocked(r *Room, charID uint32) bool {
+	for _, mid := range r.Members {
+		if mid == charID {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *RoomManager) battleCandidates(charID uint32) []battleCandidate {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var cands []battleCandidate
+	for _, r := range m.rooms {
+		if r.State != 1 || !containsMemberLocked(r, charID) {
+			continue
+		}
+		cands = append(cands, battleCandidate{roomID: r.ID, battle: r.Battle})
+	}
+	return cands
+}
+
+// activeBattleRoom finds a non-finished State==1 room for charID without holding m.mu across bs.IsFinished().
+func (m *RoomManager) activeBattleRoom(charID uint32) (uint32, *BattleState) {
+	for _, cand := range m.battleCandidates(charID) {
+		if cand.battle != nil && cand.battle.IsFinished() {
+			continue
+		}
+		return cand.roomID, cand.battle
+	}
+	return 0, nil
+}
+
 // MarkBattleDisconnected holds a player's slot in an active battle or battle_loading (State == 1).
 // For PvE rooms, the slot is only held if at least one other online player remains in the room;
 // otherwise the PvE match is cancelled and the room is removed so the player returns to lobby.
 // If still in battle_loading (Battle == nil), marks them loaded so remaining players are not blocked.
 func (m *RoomManager) MarkBattleDisconnected(charID uint32) (*Room, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, r := range m.rooms {
-		if r.State != 1 || (r.Battle != nil && r.Battle.IsFinished()) {
+	for {
+		rid, expectedBattle := m.activeBattleRoom(charID)
+		if rid == 0 {
+			return nil, false
+		}
+		m.mu.Lock()
+		r := m.rooms[rid]
+		if r == nil || r.State != 1 || r.Battle != expectedBattle || !containsMemberLocked(r, charID) {
+			m.mu.Unlock()
 			continue
 		}
-		for _, mid := range r.Members {
-			if mid == charID {
-				if IsPveRoom(r) && !hasOnlineMemberLocked(r, charID) {
-					if r.Battle != nil {
-						r.Battle.Stop()
-					}
-					delete(m.rooms, r.ID)
-					return nil, false
-				}
-				if r.DisconnectedAt == nil {
-					r.DisconnectedAt = make(map[uint32]time.Time)
-				}
-				r.DisconnectedAt[charID] = time.Now()
-				if r.Battle == nil {
-					if r.LoadedMembers == nil {
-						r.LoadedMembers = make(map[uint32]bool)
-					}
-					r.LoadedMembers[charID] = true
-				}
-				return r, true
+		if IsPveRoom(r) && !hasOnlineMemberLocked(r, charID) {
+			if r.Battle != nil {
+				r.Battle.Stop()
 			}
+			delete(m.rooms, r.ID)
+			m.mu.Unlock()
+			return nil, false
 		}
+		if r.DisconnectedAt == nil {
+			r.DisconnectedAt = make(map[uint32]time.Time)
+		}
+		r.DisconnectedAt[charID] = time.Now()
+		if r.Battle == nil {
+			if r.LoadedMembers == nil {
+				r.LoadedMembers = make(map[uint32]bool)
+			}
+			r.LoadedMembers[charID] = true
+		} else {
+			delete(r.PendingRejoin, charID)
+		}
+		m.mu.Unlock()
+		return r, true
 	}
-	return nil, false
 }
 
 // ReconnectBattleMember finds an active battle or loading room containing charID and accumulates disconnect time.
 func (m *RoomManager) ReconnectBattleMember(charID uint32) *Room {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := time.Now()
-	for _, r := range m.rooms {
-		if r.State != 1 || (r.Battle != nil && r.Battle.IsFinished()) {
+	for {
+		rid, expectedBattle := m.activeBattleRoom(charID)
+		if rid == 0 {
+			return nil
+		}
+		m.mu.Lock()
+		r := m.rooms[rid]
+		if r == nil || r.State != 1 || r.Battle != expectedBattle || !containsMemberLocked(r, charID) {
+			m.mu.Unlock()
 			continue
 		}
-		for _, mid := range r.Members {
-			if mid == charID {
-				if discAt, ok := r.DisconnectedAt[charID]; ok {
-					if r.TotalDisconnectedMS == nil {
-						r.TotalDisconnectedMS = make(map[uint32]int64)
-					}
-					r.TotalDisconnectedMS[charID] += now.Sub(discAt).Milliseconds()
-					delete(r.DisconnectedAt, charID)
-				}
-				return r
+		if discAt, ok := r.DisconnectedAt[charID]; ok {
+			if r.TotalDisconnectedMS == nil {
+				r.TotalDisconnectedMS = make(map[uint32]int64)
 			}
+			r.TotalDisconnectedMS[charID] += now.Sub(discAt).Milliseconds()
+			delete(r.DisconnectedAt, charID)
 		}
+		if r.Battle == nil && !r.BattleStarted && r.LoadedMembers != nil {
+			r.LoadedMembers[charID] = false
+		}
+		m.mu.Unlock()
+		return r
 	}
-	return nil
 }
 
 // IsAFK returns true if charID was disconnected for more than 50% of the match duration (elapsedMS).

@@ -372,7 +372,7 @@ func _draw_chat() -> void :
 		var bottom: float = chat_dock.position.y / _f
 		if bottom - top.y > 40.0:
 			var room: float = minf(448.0, floorf(_fw + 0.01) - top.x - 10.0)
-			chat_glass = Rect2((top + Vector2(2, 2)) * _f, Vector2(room + 8.0, bottom - top.y - 2.0) * _f)
+			chat_glass = Rect2((top + Vector2(2, 2)) * _f, Vector2(maxf(0.0, room + 8.0), maxf(0.0, bottom - top.y - 2.0)) * _f)
 			var fade: float = 1.0 if chat_lit else CHAT_IDLE
 			var fill: Color = Color(CHAT_GLASS, CHAT_GLASS.a * fade)
 			var edge: Color = Color(CHAT_EDGE, CHAT_EDGE.a * fade)

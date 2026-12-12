@@ -146,7 +146,11 @@ func (c *botKitCtx) tryOnActor(slot uint8, targetID uint32, tx, ty int16, bypass
 }
 
 func (c *botKitCtx) tryMobility(slot uint8, length float64, fixed, blink, retreat bool) (BotActionChoice, bool) {
-	if !botCanAttemptSlot(c.bs, c.nav, c.botID, c.bot, c.cfg, slot, false, c.nowMS) {
+	return c.tryMobilityEx(slot, length, fixed, blink, false, retreat)
+}
+
+func (c *botKitCtx) tryMobilityEx(slot uint8, length float64, fixed, blink, bypassCD, retreat bool) (BotActionChoice, bool) {
+	if !botCanAttemptSlot(c.bs, c.nav, c.botID, c.bot, c.cfg, slot, bypassCD, c.nowMS) {
 		return BotActionChoice{}, false
 	}
 	dx, dy, ok := botMobilityDest(c.bs, c.positions, c.botID, c.bot,
@@ -157,6 +161,77 @@ func (c *botKitCtx) tryMobility(slot uint8, length float64, fixed, blink, retrea
 	}
 	c.markAttempt(slot)
 	return BotActionChoice{SlotNo: slot, TargetID: c.targetID, DestX: dx, DestY: dy, Valid: true}, true
+}
+
+// tryStrangeShadowReturn mirrors Python bot_ai16.py shadow_return: recasts E2 (bypassing E1's 8s CD)
+// toward our live Shadow NPC position when >= 1s has elapsed and returning improves safety or goal distance.
+func (c *botKitCtx) tryStrangeShadowReturn() (BotActionChoice, bool) {
+	if c.bs == nil || c.bot == nil || c.bpos == nil || !botHasBuff(c.bot, 357205, c.nowMS) {
+		return BotActionChoice{}, false
+	}
+	if b, ok := c.bot.ActiveBuffs[357205]; ok && b.ExpiresAt > c.nowMS+4050 {
+		return BotActionChoice{}, false
+	}
+	if !botCanAttemptSlot(c.bs, c.nav, c.botID, c.bot, c.cfg, 1, true, c.nowMS) {
+		return BotActionChoice{}, false
+	}
+	var shNPC *MapNPC
+	for _, npc := range c.bs.NPCs {
+		if npc != nil && npc.Alive && npc.HP > 0 && npc.PvpKind == "shadow" && npc.Camp == c.bot.Camp && (npc.OwnerID == 0 || npc.OwnerID == c.botID) {
+			shNPC = npc
+			break
+		}
+	}
+	if shNPC == nil {
+		return BotActionChoice{}, false
+	}
+	bx, by := float64(c.bpos.X), float64(c.bpos.Y)
+	endX, endY := ClearTankLanding(c.bs.MoveWalls, c.bpos.X, c.bpos.Y, shNPC.X, shNPC.Y, c.bs.MapBounds)
+	if math.Hypot(float64(endX)-bx, float64(endY)-by) < 72 {
+		return BotActionChoice{}, false
+	}
+	enemiesEnd := botCountNearbyEnemies(c.positions, c.bs, c.bot.Camp, float64(endX), float64(endY), 360)
+	friendsEnd := botCountNearbyAllies(c.positions, c.bs, c.bot.Camp, c.botID, float64(endX), float64(endY), 360)
+	if enemiesEnd > friendsEnd+1 {
+		return BotActionChoice{}, false
+	}
+	closer := false
+	if c.goalX != 0 || c.goalY != 0 {
+		goalCur := math.Hypot(bx-c.goalX, by-c.goalY)
+		goalEnd := math.Hypot(float64(endX)-c.goalX, float64(endY)-c.goalY)
+		closer = goalEnd <= goalCur-72
+	}
+
+	minCur := math.MaxFloat64
+	minEnd := math.MaxFloat64
+	hasEnemy := false
+	for eid, es := range c.bs.States {
+		if !es.Alive || es.Camp == c.bot.Camp {
+			continue
+		}
+		ep := c.positions[eid]
+		if ep == nil {
+			continue
+		}
+		hasEnemy = true
+		if dc := math.Hypot(float64(ep.X)-bx, float64(ep.Y)-by); dc < minCur {
+			minCur = dc
+		}
+		if de := math.Hypot(float64(ep.X)-float64(endX), float64(ep.Y)-float64(endY)); de < minEnd {
+			minEnd = de
+		}
+	}
+	safer := hasEnemy && minEnd >= minCur+96
+	if !closer && !safer {
+		return BotActionChoice{}, false
+	}
+	nearCur := botCountNearbyEnemies(c.positions, c.bs, c.bot.Camp, bx, by, 300)
+	nearEnd := botCountNearbyEnemies(c.positions, c.bs, c.bot.Camp, float64(endX), float64(endY), 300)
+	if nearEnd > nearCur {
+		return BotActionChoice{}, false
+	}
+	c.markAttempt(1)
+	return BotActionChoice{SlotNo: 1, TargetID: shNPC.ID, DestX: endX, DestY: endY, Valid: true}, true
 }
 
 func (c *botKitCtx) lowestAlly(maxRange, maxHPFrac float64, includeSelf bool) (uint32, int16, int16, float64, bool) {
@@ -232,7 +307,15 @@ func chooseBotSupportAction(c *botKitCtx) (BotActionChoice, bool) {
 		if _, _, _, _, ok := c.lowestAlly(600, 0.78, false); ok {
 			return c.trySelf(1, false)
 		}
-	case 10000063: // Thạch Sanh Space shield
+	case 10000063: // Thạch Sanh: skip during roll (338106); R cleanses control; Space heal < 55% HP
+		if botHasBuff(c.bot, 338106, c.nowMS) {
+			return BotActionChoice{}, false
+		}
+		if control && c.targetID != 0 {
+			if a, ok := c.tryMobility(10, 264, true, false, true); ok {
+				return a, true
+			}
+		}
 		if c.hpRatio < 0.55 && !botHasBuff(c.bot, 338302, c.nowMS) {
 			return c.trySelf(2, false)
 		}
@@ -327,6 +410,14 @@ func chooseBotSupportAction(c *botKitCtx) (BotActionChoice, bool) {
 	case 10000093: // Sasuke R stealth defense
 		if !botHasBuff(c.bot, 368403, c.nowMS) && !botHasBuff(c.bot, 368401, c.nowMS) && c.nearbySelf > 0 && c.hpRatio < 0.70 {
 			return c.trySelf(10, false)
+		}
+	case 10000092: // Hades: Python bot_ai12 low HP switches out of melee into ranged form
+		if !botHasBuff(c.bot, 367303, c.nowMS) && botHasAnyBuff(c.bot, c.nowMS, 367113, 367124, 367401) && c.hpRatio < 0.28 {
+			return c.trySelf(10, false)
+		}
+	case 10000083: // Doctor Strange: Python bot_ai16 returns via E2 when shadow active & hp < 0.40
+		if c.hpRatio < 0.40 || c.retreat {
+			return c.tryStrangeShadowReturn()
 		}
 	case 10000090: // Natsu Space aura
 		if c.hpRatio < 0.50 {
@@ -524,19 +615,25 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 		}
 		return c.trySkill(1, 600, true, false)
 	case 10000063: // Thach Sanh
-		if c.retreat || c.dist < 250 {
+		if botHasBuff(c.bot, 338106, c.nowMS) {
+			return BotActionChoice{}, false
+		}
+		if c.retreat || c.dist < 250 || !c.bs.canMoveLocked(c.botID, c.nowMS) || !canCastSlotLocked(c.bot, 0, c.nowMS) {
 			if a, ok := c.tryMobility(10, 264, true, false, true); ok {
 				return a, true
 			}
 		}
-		if !c.retreat || c.hpRatio < 0.75 {
+		if (!c.retreat || c.hpRatio < 0.75) && c.dist <= BotBasicRange(c.bs, c.bot, c.cfg, c.nowMS) {
 			if !botHasBuff(c.bot, 338302, c.nowMS) {
 				if a, ok := c.trySelf(2, false); ok {
 					return a, true
 				}
 			}
 		}
-		return c.trySkill(1, 600, true, false)
+		if a, ok := c.trySkill(1, 600, true, false); ok {
+			return a, true
+		}
+		return BotActionChoice{}, false
 
 	// --- AI02 ---
 	case 10000002: // Groot
@@ -740,7 +837,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 		}
 		return c.trySkill(10, 480, true, false)
 	case 10000077: // Zoro
-		if c.hasMark(351112) && c.dist <= 330 && c.clearShot {
+		if (c.hasMark(351112) || botHasBuff(c.bot, 351204, c.nowMS)) && c.dist <= 330 && c.clearShot {
 			if a, ok := c.trySkill(0, basicRange, true, false); ok {
 				return a, true
 			}
@@ -750,7 +847,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 				return a, true
 			}
 		}
-		return c.trySkill(2, 480, true, false)
+		return c.trySkill(2, 480, false, false)
 	case 10000081: // Sword God
 		if (c.retreat && c.dist < 450) || c.dist < 196 {
 			if a, ok := c.trySelf(10, false); ok {
@@ -1193,7 +1290,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 				}
 			}
 		}
-		if !c.retreat && c.dist > 180 && c.dist <= 480 && (c.hasMark(367203, 367204, 367205, 367206) || c.cluster >= 2 || c.targetHP < 0.50) {
+		if !c.retreat && !c.targetIsObj && c.dist > 180 && c.dist <= 480 && (c.hasMark(367203, 367204, 367205, 367206) || c.cluster >= 2 || c.targetHP < 0.50) {
 			return c.trySkill(2, 480, false, false)
 		}
 	case 10000044: // Naruto
@@ -1213,6 +1310,20 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 		}
 	case 10000093: // Sasuke
 		if botHasBuff(c.bot, 368404, c.nowMS) && !c.retreat {
+			for eid, es := range c.bs.States {
+				if !es.Alive || es.Camp == c.bot.Camp {
+					continue
+				}
+				epos := c.positions[eid]
+				if epos == nil || math.Hypot(float64(epos.X-c.bpos.X), float64(epos.Y-c.bpos.Y)) > 720 {
+					continue
+				}
+				if c.bs.HasBuffFromCaster(eid, 368405, c.botID, c.nowMS) {
+					if a, ok := c.tryOnActor(10, eid, epos.X, epos.Y, true); ok {
+						return a, true
+					}
+				}
+			}
 			if a, ok := c.trySkill(10, 720, false, true); ok {
 				return a, true
 			}
@@ -1437,19 +1548,28 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 		}
 	case 10000083: // Doctor Strange
 		if c.hasMark(357404) && botHasBuff(c.bot, 357406, c.nowMS) && c.dist <= 600 && c.clearShot {
-			if a, ok := c.trySkill(0, 600, true, false); ok {
+			if a, ok := c.trySkill(0, 480, true, false); ok {
 				return a, true
 			}
 		}
-		if a, ok := c.tryMobility(1, 600, false, true, c.retreat); ok {
-			return a, true
+		if !botHasBuff(c.bot, 357205, c.nowMS) {
+			if a, ok := c.tryMobility(1, 600, false, true, c.retreat); ok {
+				return a, true
+			}
+		} else if c.retreat {
+			if a, ok := c.tryStrangeShadowReturn(); ok {
+				return a, true
+			}
 		}
 		if !c.retreat {
 			if a, ok := c.trySkill(2, 600, false, false); ok {
 				return a, true
 			}
 		}
-		return c.trySkill(10, 600, false, false)
+		if a, ok := c.trySkill(10, 600, false, false); ok {
+			return a, true
+		}
+		return BotActionChoice{}, false
 	case 10000080: // Doraemon
 		if c.hasMark(354208) {
 			if a, ok := c.trySkill(2, 480, false, false); ok {
@@ -1560,9 +1680,9 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 		}
 
 	// --- AI20 ---
-	case 10000094: // Lac Long Quan
-		if botHasAnyBuff(c.bot, c.nowMS, 369301, 387313) {
-			if botBuffStacks(c.bot, 387313, c.nowMS) >= 4 || c.targetHP < 0.25 {
+	case 10000094: // Lac Long Quan (Python bot_ai20)
+		if botHasBuff(c.bot, 387301, c.nowMS) {
+			if botBuffStacks(c.bot, 387313, c.nowMS) >= 4 || botBuffRemainingMS(c.bot, 387301, c.nowMS) < 1800 || c.targetHP < 0.20 {
 				if a, ok := c.trySkill(2, 600, false, true); ok {
 					return a, true
 				}
@@ -1577,8 +1697,13 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 				return a, true
 			}
 		}
-		if c.dist > 180 || c.retreat {
-			return c.tryMobility(1, 240, false, false, c.retreat)
+		second := botHasBuff(c.bot, 387202, c.nowMS)
+		if c.dist > 180 || c.retreat || second {
+			dashRange := 192.0
+			if second {
+				dashRange = 240.0
+			}
+			return c.tryMobilityEx(1, dashRange, false, false, second, c.retreat)
 		}
 	case 10000097: // Magneto
 		if !botHasBuff(c.bot, 372301, c.nowMS) && (c.cluster >= 2 || c.targetHP < 0.50 || c.dist <= 360) {

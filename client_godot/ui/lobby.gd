@@ -440,11 +440,14 @@ func _face(font: Font) -> Font:
 
 
 func _hit(id: String, rect: Rect2, _feedback: bool = true) -> void :
+	if not rect.has_area():
+		return
 	_hits.append([id, rect])
 
 func _hit_at(point: Vector2) -> String:
 	for i in range(_hits.size() - 1, -1, -1):
-		if (_hits[i][1] as Rect2).has_point(point) and (_hits[i].size() < 3 or _isle_hit(int(_hits[i][2]), point)):
+		var rect: Rect2 = _hits[i][1]
+		if rect.has_area() and rect.has_point(point) and (_hits[i].size() < 3 or _isle_hit(int(_hits[i][2]), point)):
 			return str(_hits[i][0])
 	return ""
 

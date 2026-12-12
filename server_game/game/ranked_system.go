@@ -301,7 +301,7 @@ func GetMatchDuration(mapID uint32) int {
 	switch {
 	case mapID == 30 || mapID == 40:
 		return 150
-	case mapID == 12 || mapID == 14 || mapID == 50 || mapID == 70 || mapID == 169:
+	case mapID == 12 || mapID == 14 || mapID == 50 || mapID == 70 || mapID == 169 || mapID == 174 || mapID == 333:
 		return 900
 	case mapID == 7 || mapID == 9 || mapID == 10 || mapID == 37 || mapID == 170:
 		return 600

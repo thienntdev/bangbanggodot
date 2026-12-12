@@ -65,6 +65,16 @@ func TestAuthHandler_LoginAndResumeToken(t *testing.T) {
 	if badResp.OK || badResp.Code != "RESUME" {
 		t.Fatalf("expected RESUME error, got %+v", badResp)
 	}
+
+	// 4. Resume token survives simulated server restart (fresh AuthHandler backed by Store)
+	hRestarted := &AuthHandler{Store: store}
+	restartBody, _ := json.Marshal(map[string]string{"resume": resumeResp.ResumeToken})
+	req4 := httptest.NewRequest(http.MethodPost, "/api/auth", bytes.NewReader(restartBody))
+	rec4 := httptest.NewRecorder()
+	hRestarted.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("restarted resume status = %d, want 200", rec4.Code)
+	}
 }
 
 func TestStore_ProtectPwdAndGMCommands(t *testing.T) {

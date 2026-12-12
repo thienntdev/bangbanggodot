@@ -197,6 +197,15 @@
 "type": 1,
 "win": 1000
 },
+"174": {
+"goal": "Phá hủy Bệ Pháo trước mới được tấn công cứ địa",
+"mode": "Căn Cứ Giao Chiến",
+"modeType": 1,
+"name": "Chiến trường MOBA [Căn cứ]",
+"rounds": 0,
+"type": 1,
+"win": 0
+},
 "175": {
 "goal": "Chiếm cứ điểm, kiếm điểm giành chiến thắng!",
 "mode": "Đoạt chiếm cứ điểm",

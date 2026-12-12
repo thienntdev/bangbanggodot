@@ -147,30 +147,54 @@ func TestLuBuPassiveEmpowerAndEnhancedBasic(t *testing.T) {
 		t.Fatalf("expected slot 0 swap to 349121, got %+v", rRes.SlotSwaps)
 	}
 
-	// Enhanced basic fire: 1.0x base * 1.5x ForceCrit = 1.5x crit (in-game text parity)
+	// Enhanced basic fire: guaranteed 1.5x crit (ForceCrit=true, CritMultiplier=1.5, StructureDmgMult=0.5)
 	bEnh := lb.OnUseSkill(ctx, 0, 0, 900, 500)
 	if len(bEnh.Fires) != 1 {
 		t.Fatalf("expected 1 enhanced basic fire, got %d", len(bEnh.Fires))
 	}
 	f := bEnh.Fires[0]
-	if f.Template != 349121 || math.Abs(f.DamageMult-1.0) > 1e-6 || !f.ForceCrit || math.Abs(f.CritMultiplier-1.5) > 1e-6 || !f.Basic || f.School != "physical" {
+	if f.Template != 349121 || math.Abs(f.DamageMult-1.0) > 1e-6 || !f.ForceCrit || math.Abs(f.CritMultiplier-1.5) > 1e-6 || math.Abs(f.StructureDmgMult-0.5) > 1e-6 || !f.Basic || f.School != "physical" {
 		t.Fatalf("unexpected enhanced basic fire: %+v", f)
 	}
 
-	// Normal basic hit: 96px splash excluding primary target, +5 MP
+	// Normal basic hit: 96px ExactCenter splash around impact center HitX/HitY (excluding primary target), +5 MP
 	ctx.TargetX, ctx.TargetY = 700, 500
+	ctx.HitX, ctx.HitY = 660, 500
 	hNorm := lb.OnBulletHit(ctx, 349100, 2001)
-	if hNorm.MPGain != 5 || len(hNorm.AreaHits) != 1 || hNorm.AreaHits[0].Radius != 96 || hNorm.AreaHits[0].ExcludeTargetID != 2001 {
+	if hNorm.MPGain != 5 || len(hNorm.AreaHits) != 1 || hNorm.AreaHits[0].Radius != 96 || !hNorm.AreaHits[0].ExactCenter || hNorm.AreaHits[0].StartX != 660 || hNorm.AreaHits[0].ExcludeTargetID != 2001 {
 		t.Fatalf("unexpected normal basic hit: %+v", hNorm)
 	}
 
-	// Enhanced basic hit: 120px splash 1.0x * 1.5x ForceCrit excluding primary target, +10 MP, flat -1000ms CD on slots 1,2,10
+	// Enhanced basic hit: 120px ExactCenter guaranteed 1.5x crit splash (-50% structures) around HitX/HitY excluding primary target, +15 MP, flat -1000ms CD on slots 1,2,10
 	hEnh := lb.OnBulletHit(ctx, 349121, 2001)
-	if hEnh.MPGain != 10 || len(hEnh.AreaHits) != 1 || hEnh.AreaHits[0].Radius != 120 || math.Abs(hEnh.AreaHits[0].DamageMult-1.0) > 1e-6 || !hEnh.AreaHits[0].ForceCrit || math.Abs(hEnh.AreaHits[0].CritMultiplier-1.5) > 1e-6 || hEnh.AreaHits[0].ExcludeTargetID != 2001 {
+	if hEnh.MPGain != 15 || len(hEnh.AreaHits) != 1 || hEnh.AreaHits[0].Radius != 120 || math.Abs(hEnh.AreaHits[0].DamageMult-1.0) > 1e-6 || !hEnh.AreaHits[0].ForceCrit || math.Abs(hEnh.AreaHits[0].CritMultiplier-1.5) > 1e-6 || math.Abs(hEnh.AreaHits[0].StructureDmgMult-0.5) > 1e-6 || !hEnh.AreaHits[0].ExactCenter || hEnh.AreaHits[0].StartX != 660 || hEnh.AreaHits[0].ExcludeTargetID != 2001 {
 		t.Fatalf("unexpected enhanced basic hit: %+v", hEnh)
 	}
 	if len(hEnh.CooldownPcts) != 3 || hEnh.CooldownPcts[0].ReduceMS != 1000 || hEnh.CooldownPcts[1].ReduceMS != 1000 || hEnh.CooldownPcts[2].ReduceMS != 1000 {
 		t.Fatalf("expected flat 1000ms CD reduction on slots 1,2,10, got %+v", hEnh.CooldownPcts)
+	}
+
+	// Verify ExactCenter 96px splash skips target center at 100px (would hit under +40px pad) and hits at 95px
+	bsSplash := NewBattleState(10)
+	bsSplash.AddMember(1075, 3000, 1, 10000075, 500, 500)
+	bsSplash.AddMember(2001, 3000, 2, 10000001, 700, 500)
+	bsSplash.AddMember(2002, 3000, 2, 10000001, 660+95, 500)
+	bsSplash.AddMember(2003, 3000, 2, 10000001, 660+100, 500)
+	posSplash := map[uint32]*MemberPos{
+		1075: {X: 500, Y: 500},
+		2001: {X: 700, Y: 500},
+		2002: {X: 660 + 95, Y: 500},
+		2003: {X: 660 + 100, Y: 500},
+	}
+	_, hitSplash := bsSplash.ApplyAreaHit(1075, 1, hNorm.AreaHits[0], posSplash, 1000)
+	if len(hitSplash) != 1 || hitSplash[0] != 2002 {
+		t.Fatalf("expected ExactCenter 96px splash around (660,500) to hit only 2002 (95px) and exclude 2003 (100px), got %+v", hitSplash)
+	}
+
+	// Verify enhanced 349121 splash ALWAYS crits even with 0% base crit rate (CritRateBonus == 0)
+	enhRes, enhHit := bsSplash.ApplyAreaHit(1075, 1, hEnh.AreaHits[0], posSplash, 1000)
+	if len(enhHit) != 2 || len(enhRes.HpDeltas) != 2 || !enhRes.HpDeltas[0].Crit || !enhRes.HpDeltas[1].Crit {
+		t.Fatalf("expected 349121 ForceCrit splash to emit Crit=true even at 0%% crit chance, hit=%+v deltas=%+v", enhHit, enhRes.HpDeltas)
 	}
 
 	// Verify BattleState.ReduceSlotCooldown subtracts exact flat 1000ms

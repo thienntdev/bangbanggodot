@@ -56,19 +56,39 @@ func TestKakashiRegistrationAndSkills(t *testing.T) {
 	if len(eRes.Cooldowns) != 1 || eRes.Cooldowns[0].CooldownMS != 10000 {
 		t.Fatalf("unexpected E cooldown: %+v", eRes.Cooldowns)
 	}
-	thRes := b.OnUseSkill(ctx, 0, 0, 750, 500)
-	if len(thRes.Moves) != 1 || thRes.ImmuneMS != 500 {
-		t.Fatalf("expected empowered thunder blink, got %+v", thRes)
+	thReady := b.OnUseSkill(ctx, 0, 0, 750, 500)
+	if len(thReady.Delayed) != 1 || thReady.Delayed[0].DelayMS != 50 || len(thReady.Skills) != 1 || thReady.Skills[0].Ready != 1 {
+		t.Fatalf("expected empowered thunder 50ms Ready:1 windup, got %+v", thReady)
 	}
-	thHit := b.OnTick(ctx, time.Now().UnixMilli()+550)
+	// Blocked while in 50ms ready
+	if blocked := b.OnUseSkill(ctx, 2, 0, 500, 500); blocked.HasEffects() {
+		t.Fatalf("expected Space to be blocked during 50ms ready windup, got %+v", blocked)
+	}
+	thExec := thReady.Delayed[0].Run()
+	if len(thExec.Moves) != 1 || thExec.ImmuneMS != 500 || len(thExec.Skills) != 1 || thExec.Skills[0].Ready != 0 {
+		t.Fatalf("expected empowered thunder blink at +50ms (Ready:0, ImmuneMS:500), got %+v", thExec)
+	}
+	// Blocked while vanished for 500ms
+	if blocked := b.OnUseSkill(ctx, 10, 0, 800, 500); blocked.HasEffects() {
+		t.Fatalf("expected R to be blocked during 500ms vanish, got %+v", blocked)
+	}
+	thHit := b.OnTick(ctx, time.Now().UnixMilli()+600)
 	if len(thHit.AreaHits) != 1 || thHit.AreaHits[0].Template != kkSkillThunder || thHit.AreaHits[0].School != "true" {
-		t.Fatalf("expected thunder 120px true-dmg AOE after 500ms, got %+v", thHit.AreaHits)
+		t.Fatalf("expected thunder 120px true-dmg AOE after 500ms vanish, got %+v", thHit.AreaHits)
 	}
 
-	// Space Kamui field -> 250ms ticks apply OnHitBuffs + AllyBuffs, ends at +3000ms with 3.39x energy + 0.50x true
-	spRes := b.OnUseSkill(ctx, 2, 0, 500, 500)
-	if len(spRes.SlotSwaps) != 2 || spRes.SlotSwaps[1].SkillID != kkSkillSpClose {
-		t.Fatalf("expected Kamui slot swap to %d, got %+v", kkSkillSpClose, spRes.SlotSwaps)
+	// Space Kamui: 50ms Ready:1 -> 250ms pre-obj (330301) -> open field (330302/330303 + swap 330311) -> 250ms ticks + 3.39x blast
+	spReady := b.OnUseSkill(ctx, 2, 0, 500, 500)
+	if len(spReady.Delayed) != 1 || spReady.Delayed[0].DelayMS != 50 || len(spReady.Skills) != 1 || spReady.Skills[0].Ready != 1 {
+		t.Fatalf("expected Kamui 50ms Ready:1 windup, got %+v", spReady)
+	}
+	spPre := spReady.Delayed[0].Run()
+	if len(spPre.Objects) != 1 || spPre.Objects[0].Template != kkSkillSpace || len(spPre.Delayed) != 1 || spPre.Delayed[0].DelayMS != 250 {
+		t.Fatalf("expected Kamui 250ms pre-opening object 330301, got %+v", spPre)
+	}
+	spOpen := spPre.Delayed[0].Run()
+	if len(spOpen.SlotSwaps) != 1 || spOpen.SlotSwaps[0].SkillID != kkSkillSpClose || !spOpen.SlotSwaps[0].KeepServerCooldown {
+		t.Fatalf("expected Kamui slot swap to %d with KeepServerCooldown, got %+v", kkSkillSpClose, spOpen.SlotSwaps)
 	}
 	now := time.Now().UnixMilli()
 	spTick := b.OnTick(ctx, now+300)
@@ -110,6 +130,9 @@ func TestKakashiRegistrationAndSkills(t *testing.T) {
 	}
 	if len(rRes.AreaHits) != 2 || rRes.AreaHits[0].DamageMult != 1.75 || rRes.AreaHits[1].DamageMult != 0.50 || rRes.AreaHits[1].School != "true" {
 		t.Fatalf("expected R 1.75x energy + 0.50x true AOE, got %+v", rRes.AreaHits)
+	}
+	if hitRes := rRes.AreaHits[0].OnAreaHit(3); hitRes.MPGain != 30 || len(hitRes.Buffs) != 3 {
+		t.Fatalf("expected 3 enemy hits -> +30 MP and 3 Kamui mark stacks, got %+v", hitRes)
 	}
 	sub := b.OnTakeDamage(ctx, 205, 100, true)
 	if sub.ImmuneMS != 500 || len(sub.Objects) != 1 || sub.Objects[0].Template != kkObjWood {
@@ -162,5 +185,81 @@ func TestKakashiBorrowEAndEarlyCloseKamui(t *testing.T) {
 	}
 	if !restoredE {
 		t.Fatalf("expected slot 1 to restore to 330201 with remaining cooldown, got %+v", castBorrowed.SlotSwaps)
+	}
+}
+
+func TestKakashiParityFixes_GuardsBorrowStage2DashImpactAndKamuiCleanup(t *testing.T) {
+	b := NewTankBehavior(10000055).(*KakashiBehavior)
+	ctx := newKakashiTestCtx()
+	ctx.Actors = []ActorPosSnapshot{
+		{ID: 105, TankID: 10000055, Camp: 1, X: 500, Y: 500, Alive: true},
+		{ID: 205, TankID: 10000035, Camp: 2, X: 700, Y: 500, Alive: true}, // Pegasus (2-stage E: 309201 -> 309211)
+		{ID: 206, TankID: 10000001, Camp: 2, X: 650, Y: 500, Alive: true, Untargetable: true},
+	}
+	b.OnSpawn(ctx)
+
+	// 1. start == dest guard on slots 0, 10
+	for _, slot := range []uint8{0, 10} {
+		if r := b.OnUseSkill(ctx, slot, 0, 500, 500); r.HasEffects() {
+			t.Fatalf("expected slot %d to reject start == dest, got %+v", slot, r)
+		}
+	}
+
+	// 2. E cannot copy Untargetable (stealth/vanish) enemy
+	if c := b.OnUseSkill(ctx, 1, 206, 650, 500); c.HasEffects() {
+		t.Fatalf("expected E copy to reject untargetable enemy 206, got %+v", c)
+	}
+
+	// 3. Multi-stage E borrow: copying Pegasus (10000035) allows E1 (309201 -> 309211) -> E2 -> restore 330201
+	copyPeg := b.OnUseSkill(ctx, 1, 205, 700, 500)
+	if !copyPeg.HasEffects() || b.borrowedTankID != 10000035 {
+		t.Fatalf("expected copying Pegasus E to succeed, got %+v", copyPeg)
+	}
+	e1 := b.OnUseSkill(ctx, 1, 205, 800, 500)
+	if !e1.HasEffects() || b.borrowedUsed {
+		t.Fatalf("expected Pegasus E1 cast to keep borrowedUsed=false for stage 2, e1=%+v borrowedUsed=%v", e1, b.borrowedUsed)
+	}
+	time.Sleep(1010 * time.Millisecond)
+	e2 := b.OnUseSkill(ctx, 1, 205, 800, 500)
+	if !e2.HasEffects() || !b.borrowedUsed {
+		t.Fatalf("expected Pegasus E2 cast to finish borrowed chain, e2=%+v borrowedUsed=%v", e2, b.borrowedUsed)
+	}
+
+	// 4. R without t=0 contact registers DashImpact instead of phantom t=0 rect AOE
+	b.OnSpawn(ctx)
+	noEnemyCtx := newKakashiTestCtx()
+	rMiss := b.OnUseSkill(noEnemyCtx, 10, 0, 950, 500)
+	if len(rMiss.AreaHits) != 0 || len(rMiss.DashImpacts) != 1 || rMiss.DashImpacts[0].RequireBuff != kkBuffRDash {
+		t.Fatalf("expected R with no t=0 contact to register DashImpact without t=0 AOE, got areas=%+v impacts=%+v", rMiss.AreaHits, rMiss.DashImpacts)
+	}
+	impactRes := rMiss.DashImpacts[0].OnImpact(720, 500, 720, 500)
+	if len(impactRes.AreaHits) != 2 || impactRes.AreaHits[0].PushDist != 72 || len(impactRes.Moves) != 1 || impactRes.Moves[0].MoveType != 5 {
+		t.Fatalf("expected R DashImpact OnImpact to stop dash + explode radially 72px push, got %+v", impactRes)
+	}
+
+	// 5. Real death during Kamui cleans up Kamui objects + frozen targets + restores slot 2
+	b.OnSpawn(ctx)
+	sp := b.OnUseSkill(ctx, 2, 0, 500, 500)
+	pre := sp.Delayed[0].Run()
+	pre.Objects[0].OnSpawned(11)
+	open := pre.Delayed[0].Run()
+	open.Objects[1].OnSpawned(22)
+	open.Objects[2].OnSpawned(33)
+	b.OnTick(ctx, time.Now().UnixMilli()+50)
+	killedCtx := newKakashiTestCtx()
+	killedCtx.Killed = true
+	b.passiveCDUntilMS = time.Now().UnixMilli() + 30000 // force real death instead of rescue
+	deathRes := b.OnTakeDamage(killedCtx, 205, 9999, true)
+	if len(deathRes.Objects) < 2 {
+		t.Fatalf("expected Kamui objects cleanup on death, got %+v", deathRes.Objects)
+	}
+	foundFreezeClear := false
+	for _, bf := range deathRes.Buffs {
+		if bf.Remove && bf.InstID == kkBuffKmStop && bf.TargetID == 205 {
+			foundFreezeClear = true
+		}
+	}
+	if !foundFreezeClear {
+		t.Fatalf("expected Kamui target freeze cleanup (330304 on 205) on Kakashi death, got %+v", deathRes.Buffs)
 	}
 }

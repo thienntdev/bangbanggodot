@@ -269,6 +269,8 @@ func _knob_hit(id: String, rect: Rect2, value: float, most: float, travel: float
 
 
 func _hit(id: String, rect: Rect2, feedback: bool = true) -> void :
+	if not rect.has_area():
+		return
 	_hits.append([id, rect])
 	if not feedback:
 		return
@@ -281,7 +283,8 @@ func _hit(id: String, rect: Rect2, feedback: bool = true) -> void :
 
 func _hit_at(point: Vector2) -> String:
 	for i in range(_hits.size() - 1, -1, -1):
-		if (_hits[i][1] as Rect2).has_point(point):
+		var rect: Rect2 = _hits[i][1]
+		if rect.has_area() and rect.has_point(point):
 			return tap_pick(_hits, point, i) if _mobile else str(_hits[i][0])
 	return tap_pick(_hits, point, -1) if _mobile else ""
 

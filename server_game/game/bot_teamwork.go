@@ -28,13 +28,13 @@ const (
 
 var teamPKMaps = map[uint32]bool{
 	1: true, 4: true, 17: true, 18: true, 19: true,
-	20: true, 21: true, 34: true, 35: true, 36: true,
+	20: true, 21: true, 34: true, 35: true, 36: true, 334: true,
 }
 var teamFlagMaps = map[uint32]bool{
 	7: true, 9: true, 10: true, 37: true, 170: true,
 }
 var teamBaseMaps = map[uint32]bool{
-	12: true, 14: true, 50: true, 169: true,
+	12: true, 14: true, 50: true, 169: true, 174: true, 333: true,
 }
 var teamDeathMaps = map[uint32]bool{
 	30: true, 40: true,
@@ -785,9 +785,11 @@ func basePlan(bs *BattleState, camp uint8, members, bots []*TeamMember,
 		return result
 	}
 
-	// Find home and enemy bases from NPCs
+	// Find home and enemy push target (unlocked base, or nearest alive turret when base is turret-locked)
 	var homeX, homeY, enemyX, enemyY float64
 	homeFound, enemyFound := false, false
+	var lockedEnemyX, lockedEnemyY float64
+	lockedEnemyFound := false
 	for _, npc := range bs.NPCs {
 		if !npc.Alive {
 			continue
@@ -797,9 +799,33 @@ func basePlan(bs *BattleState, camp uint8, members, bots []*TeamMember,
 				homeX, homeY = float64(npc.X), float64(npc.Y)
 				homeFound = true
 			} else if npc.Camp != 0 {
+				if bs.isBaseLockedByTurretsLocked(npc) {
+					lockedEnemyX, lockedEnemyY = float64(npc.X), float64(npc.Y)
+					lockedEnemyFound = true
+				} else {
+					enemyX, enemyY = float64(npc.X), float64(npc.Y)
+					enemyFound = true
+				}
+			}
+		}
+	}
+	if !enemyFound && lockedEnemyFound {
+		// Base is locked by turrets (e.g. Map 333): target the nearest alive enemy turret first
+		bestTurretD := math.MaxFloat64
+		for _, npc := range bs.NPCs {
+			if !npc.Alive || npc.Camp == camp || npc.Camp == 0 || npc.Type != 4 {
+				continue
+			}
+			d := teamDist(homeX, homeY, float64(npc.X), float64(npc.Y))
+			if d < bestTurretD {
+				bestTurretD = d
 				enemyX, enemyY = float64(npc.X), float64(npc.Y)
 				enemyFound = true
 			}
+		}
+		if !enemyFound {
+			enemyX, enemyY = lockedEnemyX, lockedEnemyY
+			enemyFound = true
 		}
 	}
 	if !homeFound || !enemyFound {
@@ -879,6 +905,45 @@ func basePlan(bs *BattleState, camp uint8, members, bots []*TeamMember,
 	return result
 }
 
+// cowPlan assigns bots to herd the opposing cow/mine-cart toward our barn (maps 20, 36).
+func cowPlan(bs *BattleState, camp uint8, bots []*TeamMember, nowMS int64) map[uint32]*TeamOrder {
+	result := make(map[uint32]*TeamOrder)
+	if len(bots) == 0 {
+		return result
+	}
+	var offCow, defCow *MapNPC
+	for _, npc := range bs.NPCs {
+		if npc != nil && npc.Alive && npc.PvpKind == "cow" {
+			if npc.Camp != camp {
+				offCow = npc
+			} else {
+				defCow = npc
+			}
+		}
+	}
+	for i, member := range bots {
+		target := offCow
+		task := "cow:escort"
+		if i%2 == 1 && defCow != nil {
+			target = defCow
+			task = "cow:defend"
+		}
+		if target == nil {
+			continue
+		}
+		result[member.ID] = &TeamOrder{
+			Task:         task,
+			GoalX:        float64(target.X),
+			GoalY:        float64(target.Y),
+			Role:         member.Role,
+			Stance:       "hold",
+			Group:        task,
+			TargetRadius: 240,
+		}
+	}
+	return result
+}
+
 // escortPlan builds team orders for escort/bomb-cart mode (map 70).
 func escortPlan(bs *BattleState, camp uint8, members, bots []*TeamMember,
 	contacts []*EnemyContact, nowMS int64) map[uint32]*TeamOrder {
@@ -892,7 +957,7 @@ func escortPlan(bs *BattleState, camp uint8, members, bots []*TeamMember,
 	var ownX, ownY, enemyCartX, enemyCartY float64
 	ownFound, enemyCartFound := false, false
 	for _, npc := range bs.NPCs {
-		if !npc.Alive || npc.Type != 7 { // 7 = bomb cart (approximation)
+		if !npc.Alive || (npc.Type != 7 && npc.PvpKind != "bomb_cart") {
 			continue
 		}
 		if npc.Camp == camp {
@@ -1141,9 +1206,9 @@ func (bs *BattleState) PlanTeamOrders(positions map[uint32]*MemberPos, camp uint
 			ObservedAt: nowMS - TeamReactionMS, // simulated delay
 		})
 	}
-	// Also add enemy NPCs (turrets/bases)
+	// Also add damageable enemy NPCs (turrets/bases/bomb carts/robos/totems/mascots)
 	for npcID, npc := range bs.NPCs {
-		if !npc.Alive || npc.Camp == camp || npc.Camp == 0 {
+		if !npc.Alive || npc.Camp == camp || npc.Camp == 0 || npc.DamageImmune || npc.Untargetable || npc.MaxHP <= 0 {
 			continue
 		}
 		contacts = append(contacts, &EnemyContact{
@@ -1153,8 +1218,8 @@ func (bs *BattleState) PlanTeamOrders(positions map[uint32]*MemberPos, camp uint
 			HP:         float64(npc.HP) / float64(max(1, npc.MaxHP)),
 			ObservedAt: nowMS - TeamReactionMS,
 			Objective:  true,
-			Structure:  npc.Type == 4,  // 4 = turret
-			BombCart:   npc.Type == 7,  // 7 = bomb cart
+			Structure:  npc.Type == 4 || npc.PvpKind == "totem" || npc.PvpKind == "energy_tower",
+			BombCart:   npc.Type == 7 || npc.PvpKind == "bomb_cart",
 		})
 	}
 
@@ -1176,6 +1241,8 @@ func (bs *BattleState) PlanTeamOrders(positions map[uint32]*MemberPos, camp uint
 		orders = basePlan(bs, camp, members, bots, contacts, nowMS)
 	case bs.MapID == 70:
 		orders = escortPlan(bs, camp, members, bots, contacts, nowMS)
+	case bs.MapID == 20 || bs.MapID == 36:
+		orders = cowPlan(bs, camp, bots, nowMS)
 	case teamDeathMaps[bs.MapID]:
 		orders = survivalPlan(bs, camp, members, bots, contacts, nowMS)
 	default:
