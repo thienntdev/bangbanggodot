@@ -36,6 +36,12 @@ type WukongBehavior struct {
 	counterUntil   int64
 }
 
+func (w *WukongBehavior) IsMoveLocked(nowMs int64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return nowMs < w.lockedUntil || nowMs < w.readyUntil
+}
+
 func (w *WukongBehavior) OnSpawn(ctx *ActorContext) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -54,6 +60,9 @@ func (w *WukongBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 		Buffs: []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: wukongBuffPassive, InstID: wukongBuffPassive, Stacks: 1},
 		},
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 0, SkillID: 310100, PreserveCooldown: true},
+		},
 	}
 }
 
@@ -66,7 +75,7 @@ func (w *WukongBehavior) empowerLocked(actorID uint32, epoch uint64) ([]BuffEven
 		{TargetID: actorID, TemplateID: wukongBuffEmpowerGlow, InstID: 9002, Stacks: 1, DurationMS: 3000},
 	}
 	swaps := []SlotSwapEvent{
-		{SlotNo: 0, SkillID: 310121},
+		{SlotNo: 0, SkillID: 310121, PreserveCooldown: true},
 	}
 	delayed := []DelayedAction{
 		{
@@ -93,7 +102,7 @@ func (w *WukongBehavior) consumeEmpowerLocked(actorID uint32) ([]BuffEvent, []Sl
 		{Remove: true, TargetID: actorID, InstID: 9002},
 	}
 	swaps := []SlotSwapEvent{
-		{SlotNo: 0, SkillID: 310100},
+		{SlotNo: 0, SkillID: 310100, PreserveCooldown: true},
 	}
 	return buffs, swaps
 }
@@ -103,8 +112,8 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	defer w.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if now < w.lockedUntil {
-		return ActionResult{} // locked during Space vanish or R/empowered windup
+	if ctx.SlotOnCD || now < w.lockedUntil {
+		return ActionResult{} // blocked by cooldown or Space vanish / R / empowered windup
 	}
 	if (slotNo == 0 || slotNo == 1 || slotNo == 2) && destX == ctx.PosX && destY == ctx.PosY {
 		return ActionResult{} // Python: if slot in (0,1,2) and start==dest: return []
@@ -125,13 +134,7 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			sweepX, sweepY := ProjectDest(startX, startY, destX, destY, 192)
 			buffs, swaps := w.consumeEmpowerLocked(ctx.ActorID)
 			buffs = append(preBuffs, buffs...)
-			fireCD := ctx.FireIntervalMS
-			if fireCD == 0 && ctx.Config != nil && ctx.Config.FireRateMS > 0 {
-				fireCD = uint32(ctx.Config.FireRateMS)
-			}
-			if fireCD == 0 {
-				fireCD = 500
-			}
+			fireCD := BasicFireCooldownMS(ctx)
 			w.lockedUntil = now + 10
 			w.readySkill = 310121
 			w.readyUntil = now + 10
@@ -153,7 +156,7 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				Buffs:     buffs,
 				SlotSwaps: swaps,
 				Cooldowns: []CooldownEvent{
-					{SlotNo: 0, SkillID: 310121, CooldownMS: fireCD, ExactCooldown: true},
+					{SlotNo: 0, SkillID: 310100, CooldownMS: fireCD, ExactCooldown: true},
 				},
 				Delayed: []DelayedAction{
 					{
@@ -211,7 +214,7 @@ func (w *WukongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			BypassMPCost: true,
 			Buffs:        preBuffs,
 			Cooldowns: []CooldownEvent{
-				{SlotNo: 0, SkillID: 310100, CooldownMS: ctx.FireIntervalMS, ExactCooldown: true},
+				{SlotNo: 0, SkillID: 310100, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true},
 			},
 			Fires: []FireEvent{{
 				Template:   310100,
@@ -460,6 +463,7 @@ func (w *WukongBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 	now := time.Now().UnixMilli()
 	if ctx.Killed {
 		readySk := w.readySkill
+		wasEmp := w.empowered
 		w.epoch++
 		w.empowered = false
 		w.empoweredUntil = 0
@@ -471,6 +475,13 @@ func (w *WukongBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 		var res ActionResult
 		if readySk != 0 {
 			res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: readySk}}
+		}
+		if wasEmp {
+			res.Buffs = append(res.Buffs,
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: 9001},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: 9002},
+			)
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: 310100, PreserveCooldown: true})
 		}
 		return res
 	}

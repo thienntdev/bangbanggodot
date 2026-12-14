@@ -36,6 +36,13 @@ func TestLuffyRegistrationAndConfig(t *testing.T) {
 	if cfg.Combat.Attack != 274 || cfg.Combat.Pierce != 29 || cfg.HP != 3328 {
 		t.Fatalf("unexpected Luffy stats: %+v", cfg)
 	}
+	wantSkills := [4]uint32{320301, 320201, 320101, 0}
+	if got := cfg.SkillArray(); got != wantSkills {
+		t.Fatalf("unexpected Luffy SkillArray: got %v, want %v", got, wantSkills)
+	}
+	if got := GetTankConfigWithUpgrade(10000046, 6, 0).SkillArray(); got != wantSkills {
+		t.Fatalf("unexpected upgraded Luffy SkillArray: got %v, want %v", got, wantSkills)
+	}
 }
 
 func TestLuffyBasicEPushWallSlamSpace5PunchesAndPassiveImmune(t *testing.T) {

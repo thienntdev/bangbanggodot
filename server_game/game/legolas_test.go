@@ -150,3 +150,57 @@ func TestLegolasMarksE3ChargesSpaceRootAndRRain(t *testing.T) {
 		}
 	}
 }
+
+func TestLegolasThroughWallsFullRangeAndBotClearShot(t *testing.T) {
+	ctx := newLegolasTestCtx()
+	beh := NewTankBehavior(10000041).(*LegolasBehavior)
+	beh.OnSpawn(ctx)
+
+	// Close aim (50px, before a wall) must extend full 580px (basic) and 600px (E/Space) so arrows cross walls.
+	b := beh.OnUseSkill(ctx, 0, 0, 550, 500)
+	if len(b.Fires) != 1 || b.Fires[0].DestX != 1080 || b.Fires[0].DestY != 500 || !b.Fires[0].ThroughWalls {
+		t.Fatalf("expected close-aim basic shot to extend full 580px ThroughWalls, got %+v", b.Fires)
+	}
+	e1 := beh.OnUseSkill(ctx, 1, 0, 550, 500)
+	if len(e1.Fires) != 1 || e1.Fires[0].DestX != 1100 || !e1.Fires[0].ThroughWalls {
+		t.Fatalf("expected close-aim E to extend full 600px ThroughWalls, got %+v", e1.Fires)
+	}
+	sp := beh.OnUseSkill(ctx, 2, 0, 550, 500)
+	if len(sp.Fires) != 1 || sp.Fires[0].DestX != 1100 || !sp.Fires[0].ThroughWalls {
+		t.Fatalf("expected close-aim Space to extend full 600px ThroughWalls, got %+v", sp.Fires)
+	}
+	if zero := beh.OnUseSkill(ctx, 0, 0, 500, 500); len(zero.Fires) != 0 {
+		t.Fatalf("expected exact self-pos aim to return no fire, got %+v", zero)
+	}
+
+	// Bot Legolas fires basic attack through a solid wall instead of being blocked by BotHasClearShot.
+	bs := NewBattleState(180000)
+	botID := BotIDMin + 1
+	bs.AddMember(botID, 2275, 1, 10000041, 500, 500)
+	bs.AddMember(201, 3000, 2, 10000001, 750, 500)
+	bs.Walls = []WallRect{{Left: 560, Top: 440, Right: 600, Bottom: 560}}
+	bs.MoveWalls = bs.Walls
+	bs.MapBounds = ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000}
+	bs.IntroUntil = 0
+	bs.StartTime = 1000
+	now := int64(5000)
+	bs.SetSlotCooldown(botID, 1, 6000, now)
+	bs.SetSlotCooldown(botID, 2, 25000, now)
+	bs.SetSlotCooldown(botID, 10, 10000, now)
+
+	positions := map[uint32]*MemberPos{
+		botID: {X: 500, Y: 500},
+		201:   {X: 750, Y: 500},
+	}
+	var seq uint32 = 1000
+	_, _, skills := bs.TickBots(positions, now, func() uint32 { seq++; return seq }, func(uint32, int16, int16) {})
+	var firedBasic bool
+	for _, sk := range skills {
+		if sk.BotID == botID && sk.SlotNo == 0 {
+			firedBasic = true
+		}
+	}
+	if !firedBasic {
+		t.Fatalf("expected Legolas bot to fire slot 0 basic attack through wall, got skills=%+v", skills)
+	}
+}

@@ -56,13 +56,13 @@ func TestHuluPassiveEShieldConvertSpaceAndRTurret(t *testing.T) {
 		t.Fatalf("unexpected E shield cast: %+v", eRes)
 	}
 
-	// E conversion tick after 1200ms: converts 0.45 * 227 = 102 shield to heal via AreaHitEvent
+	// E conversion tick after 1200ms: converts 0.45 * 227 = 102 shield to flat HP via ShieldEvent ConvertToHP (no EnergyAtk double-scaling)
 	beh.mu.Lock()
 	tConv := beh.eNextConvertMS
 	beh.mu.Unlock()
 	tkConv := beh.OnTick(ctx, tConv)
-	if len(tkConv.Shields) != 1 || tkConv.Shields[0].Amount != -102 || len(tkConv.AreaHits) != 1 || tkConv.AreaHits[0].AllyHealMult <= 0 {
-		t.Fatalf("expected E shield conversion tick, got %+v", tkConv)
+	if len(tkConv.Shields) != 1 || tkConv.Shields[0].TemplateID != huluSkillE || !tkConv.Shields[0].ConvertToHP || tkConv.Shields[0].Amount != 102 || len(tkConv.AreaHits) != 0 {
+		t.Fatalf("expected E shield conversion tick via ConvertToHP=true (102), got %+v", tkConv)
 	}
 
 	// 2. Space (311301): places 4000ms SceneItem + immediate AreaHit AllyBuffs (311312, 311313)
@@ -78,17 +78,42 @@ func TestHuluPassiveEShieldConvertSpaceAndRTurret(t *testing.T) {
 		t.Fatalf("expected Space heal & DR/CC-immune refresh AreaHit on tick, got %+v", tkSp)
 	}
 
-	// 3. R (311401): places 10000ms turret object & fires 0.5x energy ray on tick
+	// 3. R (311401): summons 10000ms AINpc turret 20017 (100% HP, 2%/s decay, initBuff 311421)
+	// + immediate 480px stealth reveal AreaHit -> fires 0.5x energy ray with ShooterID=turretID on tick
 	rRes := beh.OnUseSkill(ctx, 10, 0, 700, 500)
-	if !rRes.BypassMPCost || len(rRes.Objects) != 1 || rRes.Objects[0].Template != huluSkillR || rRes.Objects[0].LifeMS != 10000 {
+	if !rRes.BypassMPCost || len(rRes.Objects) != 1 || rRes.Objects[0].Template != huluTurretNPC ||
+		rRes.Objects[0].ObjectKind != 5 || !rRes.Objects[0].RegisterNPC ||
+		rRes.Objects[0].SpawnHP != int32(ctx.Config.HP) || rRes.Objects[0].SpawnDecayPct != 0.02 ||
+		len(rRes.Objects[0].InitBuffs) != 1 || rRes.Objects[0].InitBuffs[0] != huluBuffRReveal ||
+		rRes.Objects[0].LifeMS != 10000 || len(rRes.Buffs) != 0 ||
+		len(rRes.AreaHits) != 1 || rRes.AreaHits[0].Template != huluBuffRReveal ||
+		rRes.AreaHits[0].Radius != 480 || !rRes.AreaHits[0].NoDamage ||
+		len(rRes.AreaHits[0].ConditionalBuffs) != 1 || rRes.AreaHits[0].ConditionalBuffs[0].TemplateID != huluBuffRevealed {
 		t.Fatalf("unexpected R turret placement: %+v", rRes)
 	}
+	rRes.Objects[0].OnSpawned(55501)
+
 	beh.mu.Lock()
+	tRev := beh.turretRevealNextMS
 	tTurret := beh.turretNextTickMS
 	beh.mu.Unlock()
+	tkRev := beh.OnTick(ctx, tRev)
+	if len(tkRev.AreaHits) != 1 || tkRev.AreaHits[0].Radius != 480 || tkRev.AreaHits[0].ConditionalBuffs[0].TemplateID != huluBuffRevealed {
+		t.Fatalf("expected 480px stealth reveal AreaHit pulse on 250ms tick, got %+v", tkRev)
+	}
 	tkTurret := beh.OnTick(ctx, tTurret)
-	if len(tkTurret.Fires) != 1 || tkTurret.Fires[0].Template != huluTurretRay || tkTurret.Fires[0].DamageMult != 0.5 || tkTurret.Fires[0].School != "energy" {
-		t.Fatalf("expected R turret fire on tick, got %+v", tkTurret)
+	if len(tkTurret.Fires) != 1 || tkTurret.Fires[0].ShooterID != 55501 ||
+		tkTurret.Fires[0].Template != huluTurretRay || tkTurret.Fires[0].DamageMult != 0.5 || tkTurret.Fires[0].School != "energy" {
+		t.Fatalf("expected R turret fire from ShooterID=55501 on tick, got %+v", tkTurret)
+	}
+
+	// Premature turret death (seen alive in ctx.NPCs, then removed -> empty NPCs) cancels turret pulses/shots
+	ctxAlive := *ctx
+	ctxAlive.NPCs = []ActorPosSnapshot{{ID: 55501, Camp: 1, Alive: true}}
+	beh.OnTick(&ctxAlive, tTurret+100)
+	tkDead := beh.OnTick(ctx, tTurret+300)
+	if len(tkDead.AreaHits) != 0 || len(tkDead.Fires) != 0 {
+		t.Fatalf("expected destroyed turret to cancel reveal pulses & fires, got %+v", tkDead)
 	}
 
 	// Turret hit applies stackable slow 311412 (Stacks: 0)

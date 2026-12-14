@@ -37,7 +37,7 @@ var tankBaseStatsTable = map[uint32]TankBaseStats{
 	10000039: {HP: 2375, Armor: 153, Attack: 107, Pierce: 18, EnergyDef: 176, EnergyAtk: 241, EnergyPen: 34, FireRateMS: 1000, MoveSpeed: 170, MP: 100, Range: 480},
 	10000040: {HP: 4275, Armor: 320, Attack: 204, Pierce: 26, EnergyDef: 269, EnergyAtk: 107, EnergyPen: 18, FireRateMS: 950, MoveSpeed: 160, MP: 100, Range: 336},
 	10000041: {HP: 2275, Armor: 132, Attack: 266, Pierce: 27, EnergyDef: 108, EnergyAtk: 107, EnergyPen: 18, FireRateMS: 500, MoveSpeed: 175, MP: 100, Range: 552},
-	10000042: {HP: 3203, Armor: 194, Attack: 107, Pierce: 18, EnergyDef: 194, EnergyAtk: 247, EnergyPen: 38, FireRateMS: 900, MoveSpeed: 165, MP: 100, Range: 336},
+	10000042: {HP: 3203, Armor: 194, Attack: 107, Pierce: 18, EnergyDef: 194, EnergyAtk: 247, EnergyPen: 38, FireRateMS: 900, MoveSpeed: 165, MP: 100, Range: 436},
 	10000043: {HP: 2425, Armor: 147, Attack: 261, Pierce: 32, EnergyDef: 140, EnergyAtk: 107, EnergyPen: 18, FireRateMS: 500, MoveSpeed: 155, MP: 100, Range: 552},
 	10000044: {HP: 2575, Armor: 165, Attack: 239, Pierce: 47, EnergyDef: 135, EnergyAtk: 107, EnergyPen: 18, FireRateMS: 850, MoveSpeed: 160, MP: 100, Range: 480},
 	10000045: {HP: 4250, Armor: 275, Attack: 107, Pierce: 28, EnergyDef: 310, EnergyAtk: 201, EnergyPen: 34, FireRateMS: 1000, MoveSpeed: 155, MP: 100, Range: 336},
@@ -112,6 +112,11 @@ var tankBaseStatsTable = map[uint32]TankBaseStats{
 	10000114: {HP: 2258, Armor: 153, Attack: 245, Pierce: 47, EnergyDef: 158, EnergyAtk: 112, EnergyPen: 18, FireRateMS: 800, MoveSpeed: 170, MP: 100, Range: 408},
 	10000115: {HP: 3071, Armor: 207, Attack: 240, Pierce: 40, EnergyDef: 192, EnergyAtk: 107, EnergyPen: 18, FireRateMS: 1000, MoveSpeed: 170, MP: 100, Range: 336},
 	10000116: {HP: 1852, Armor: 153, Attack: 200, Pierce: 32, EnergyDef: 138, EnergyAtk: 81, EnergyPen: 18, FireRateMS: 750, MoveSpeed: 165, MP: 150, Range: 480},
+}
+
+// StartsZeroMP reports whether tankID begins a match/respawn/round at 0 resource (e.g. Optimus Rage) rather than MaxMP.
+func StartsZeroMP(tankID uint32) bool {
+	return tankID == 10000062
 }
 
 // GetTankBaseStats returns base stats for a tankID from TankUpTemplate_table.xml.

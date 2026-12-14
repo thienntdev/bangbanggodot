@@ -88,3 +88,87 @@ func TestSaitamaDispatch_EMissNoBoom_Space158xSkipStruct_AndRCCInterrupt(t *test
 		t.Fatalf("expected stunned R windup NOT to deal damage")
 	}
 }
+
+func TestSaitamaDispatch_WireSlotSwapSlot0CDAndDeathRevert(t *testing.T) {
+	roomMgr := game.NewRoomManager()
+	store := game.NewStore()
+	broadcast := game.NewBroadcaster()
+	cap := &captureSender{}
+	broadcast.Register(101, cap)
+	c := &WSConn{
+		roomMgr:   roomMgr,
+		store:     store,
+		broadcast: broadcast,
+		role:      "test",
+	}
+
+	room := roomMgr.CreateRoom("saitama-cd", 1, 1, 1, 0, 101, nil)
+	roomMgr.AddMember(room.ID, 202, nil, 2)
+	roomMgr.SetMemberTank(room.ID, 101, 10000102)
+	roomMgr.SetMemberTank(room.ID, 202, 10000019)
+	beh := roomMgr.InitMemberBehavior(room.ID, 101, 10000102)
+	roomMgr.InitMemberBehavior(room.ID, 202, 10000019)
+	roomMgr.SetMemberPos(room.ID, 101, 500, 500)
+	roomMgr.SetMemberPos(room.ID, 202, 650, 500)
+
+	bs := game.NewBattleState(180000)
+	bs.MapBounds = game.ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000}
+	bs.AddMember(101, 4000, 1, 10000102, 500, 500)
+	bs.SetMemberMP(101, 100, 100, 0, 0)
+	bs.AddMember(202, 10000, 2, 10000019, 650, 500)
+	bs.IntroUntil = 0
+	now := time.Now().UnixMilli()
+	bs.StartTime = now - 5000
+	room.Battle = bs
+
+	c.dispatchActionResult(room, 101, 10000102, 0, beh.(game.SpawnResultBehavior).OnSpawnResult(&game.ActorContext{
+		RoomID: room.ID, ActorID: 101, TankID: 10000102, Camp: 1, PosX: 500, PosY: 500, Config: game.GetTankConfig(10000102),
+	}))
+	cap.drain()
+
+	// 1. Slot 0 enforces BasicFireCooldownMS and rejects spam.
+	if !c.executeActorSkill(room, 101, 10000102, 0, 0, 650, 500, now) {
+		t.Fatalf("expected Saitama basic attack #1")
+	}
+	if !bs.IsSlotOnCooldown(101, 0, time.Now().UnixMilli()) {
+		t.Fatalf("expected Slot 0 on cooldown after basic attack")
+	}
+	if c.executeActorSkill(room, 101, 10000102, 0, 0, 650, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected back-to-back basic attack spam to fail")
+	}
+	cap.drain()
+
+	// 2. Space charge start -> 15s server CD + wire 1579 swap -> 377311; release -> 377301 keeping ~15s CD & blocking recast.
+	if !c.executeActorSkill(room, 101, 10000102, 2, 0, 700, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Space charge start")
+	}
+	swaps, _ := collectWireSwapAndCD(t, cap.drain())
+	if len(swaps) != 1 || swaps[0].SlotNo != 2 || swaps[0].SkillID != 377311 || swaps[0].EndTimeMS != 0 {
+		t.Fatalf("expected wire 1579 swap -> 377311 (0ms toggle CD), got %+v", swaps)
+	}
+	if !c.executeActorSkill(room, 101, 10000102, 2, 0, 700, 500, time.Now().UnixMilli()+10) {
+		t.Fatalf("expected Space release")
+	}
+	swaps, _ = collectWireSwapAndCD(t, cap.drain())
+	afterRel := time.Now().UnixMilli()
+	if len(swaps) != 1 || swaps[0].SlotNo != 2 || swaps[0].SkillID != 377301 || swaps[0].EndTimeMS <= uint64(afterRel+10000) {
+		t.Fatalf("expected release wire 1579 -> 377301 keeping >10s CD, got %+v", swaps)
+	}
+	if c.executeActorSkill(room, 101, 10000102, 2, 0, 700, 500, afterRel+20) {
+		t.Fatalf("expected Space recast immediately after release to be blocked")
+	}
+
+	// 3. Death during Space charge swaps slot 2 back -> 377301 preserving server CD.
+	bs.ClearSlotCooldown(101, 2)
+	bs.SetMemberMP(101, 100, 100, 0, 0)
+	if !c.executeActorSkill(room, 101, 10000102, 2, 0, 700, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected 2nd Space charge start")
+	}
+	cap.drain()
+	deathRes := beh.OnTakeDamage(&game.ActorContext{ActorID: 101, TankID: 10000102, Camp: 1, PosX: 500, PosY: 500, Killed: true}, 202, 9999, true)
+	c.dispatchActionResult(room, 101, 10000102, 0, deathRes)
+	swaps, _ = collectWireSwapAndCD(t, cap.drain())
+	if len(swaps) != 1 || swaps[0].SlotNo != 2 || swaps[0].SkillID != 377301 || swaps[0].EndTimeMS <= uint64(time.Now().UnixMilli()+10000) {
+		t.Fatalf("expected death during Space charge to revert -> 377301 keeping >10s CD, got %+v", swaps)
+	}
+}

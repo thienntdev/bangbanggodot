@@ -91,8 +91,8 @@ func (e *ErlangBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: erBuffPass2, Stacks: 1},
 		},
 		SlotSwaps: []SlotSwapEvent{
-			{SlotNo: 1, SkillID: erSkillE, CooldownMS: 0},
-			{SlotNo: 2, SkillID: erSkillSp1, CooldownMS: 0},
+			{SlotNo: 1, SkillID: erSkillE, PreserveCooldown: true},
+			{SlotNo: 2, SkillID: erSkillSp1, PreserveCooldown: true},
 		},
 	}
 }
@@ -175,6 +175,25 @@ func (e *ErlangBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer e.mu.Unlock()
 
 	var res ActionResult
+	if e.readyUntilMS > 0 && nowMs < e.readyUntilMS && (ctx.Controlled || ctx.Silenced) {
+		slot := e.readySlot
+		skill := e.readySkill
+		e.readyUntilMS = 0
+		e.readySlot = 0
+		e.readySkill = 0
+		e.epoch++
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: skill})
+		if slot == 2 {
+			e.phase = 1
+			e.phaseEndMS = 0
+			res.Buffs = append(res.Buffs,
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp2Rdy},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erBuffSp3Rdy},
+			)
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: erSkillSp1, CooldownMS: 500})
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: erSkillSp1, CooldownMS: 500})
+		}
+	}
 	if e.dogActive && nowMs >= e.dogFinishMS {
 		e.dogActive = false
 		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: erSkillE})
@@ -234,6 +253,16 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 	now := time.Now().UnixMilli()
 	epoch := e.epoch
+
+	e2Active := slotNo == 1 && e.dogActive && now < e.dogFinishMS
+	spPhase := 1
+	if e.phase > 1 && now < e.phaseEndMS {
+		spPhase = e.phase
+	}
+	spRecast := slotNo == 2 && spPhase > 1
+	if ctx.SlotOnCD && !e2Active && !spRecast {
+		return ActionResult{}
+	}
 
 	switch slotNo {
 	case 0:
@@ -380,7 +409,7 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		e.dogFinishMS = now + 1000
 
 		return ActionResult{
-			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: erSkillE, CooldownMS: 8000}},
+			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: erSkillE, CooldownMS: 8000, ServerOnly: true}},
 			Fires: []FireEvent{{
 				Template:     erBulletDog,
 				StartX:       ctx.PosX,
@@ -613,7 +642,7 @@ func (e *ErlangBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}},
 		}
 
-	case 10:
+	case 3, 10:
 		buffs := []BuffEvent{
 			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: erBuffRSelf1, Stacks: 1, DurationMS: 5000},
 			{TargetID: ctx.ActorID, CasterID: ctx.ActorID, TemplateID: erBuffRSelf2, Stacks: 1, DurationMS: 5000},

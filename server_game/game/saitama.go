@@ -135,7 +135,7 @@ func (s *SaitamaBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 			{TargetID: ctx.ActorID, TemplateID: saiBuffPassive3, InstID: saiBuffPassive3, Stacks: 1},
 		},
 		SlotSwaps: []SlotSwapEvent{
-			{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: 0, KeepServerCooldown: true},
+			{SlotNo: 2, SkillID: saiSkillSpace, PreserveCooldown: true},
 		},
 	}
 }
@@ -215,17 +215,14 @@ func (s *SaitamaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 		return s.useSkillE(ctx, now, aimX, aimY)
 	case 2:
 		return s.useSkillSpace(ctx, now, aimX, aimY)
-	case 10:
+	case 3, 10:
 		return s.useSkillR(ctx, now, aimX, aimY)
 	}
 	return ActionResult{}
 }
 
 func (s *SaitamaBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
-	fireCD := uint32(900)
-	if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
-		fireCD = uint32(ctx.Config.FireRateMS)
-	}
+	fireCD := BasicFireCooldownMS(ctx)
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 336, true)
 	return ActionResult{
 		Fires: []FireEvent{{
@@ -239,7 +236,7 @@ func (s *SaitamaBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 			School:     "physical",
 			Basic:      true,
 		}},
-		Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: saiBasicNormal, CooldownMS: fireCD}},
+		Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: saiBasicNormal, CooldownMS: fireCD, ExactCooldown: true}},
 	}
 }
 
@@ -416,7 +413,7 @@ func (s *SaitamaBehavior) useSkillSpace(ctx *ActorContext, now int64, aimX, aimY
 		res.DamageReducePct = 0.5
 		res.DamageReduceMS = 3000
 		res.Moves = []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: 15000}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: saiSkillSpace, CooldownMS: 15000, ServerOnly: true}}
 		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: saiSkillSpaceRel, CooldownMS: 0, KeepServerCooldown: true}}
 		res.Skills = []SkillEvent{{
 			Template: saiSkillSpace,

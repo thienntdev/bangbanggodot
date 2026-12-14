@@ -118,7 +118,16 @@ func TestNarutoChakraE4ShotsSpaceVortexRAndNineTails(t *testing.T) {
 		t.Fatalf("unexpected R OnImpact: %+v", imp)
 	}
 
-	// 4. OnKill: +50 MP + 15% MaxHP heal + 6 Nine-Tails buffs + 1.5x/50% lifesteal basic
+	// 4. OnKill skips NonTankTarget; OnAssist grants Nine-Tails (+50 MP, +15% MaxHP heal, buffs)
+	nonTankCtx := *ctx
+	nonTankCtx.NonTankTarget = true
+	if nt := beh.OnKill(&nonTankCtx, 9001); nt.HasEffects() {
+		t.Fatalf("expected OnKill with NonTankTarget=true to be ignored, got %+v", nt)
+	}
+	aRes := AssistBehavior(beh).OnAssist(ctx, 2003)
+	if aRes.MPGain != 50 || aRes.HealSelfMaxPct != 0.15 || len(aRes.Buffs) != len(narutoNineTailsBuffs) {
+		t.Fatalf("expected Nine-Tails assist trigger, got %+v", aRes)
+	}
 	kRes := beh.OnKill(ctx, 2002)
 	if kRes.MPGain != 50 || kRes.HealSelfMaxPct != 0.15 || len(kRes.Buffs) != len(narutoNineTailsBuffs) {
 		t.Fatalf("unexpected Nine-Tails kill trigger: %+v", kRes)
@@ -126,5 +135,61 @@ func TestNarutoChakraE4ShotsSpaceVortexRAndNineTails(t *testing.T) {
 	bNine := beh.OnUseSkill(ctx, 0, 0, 740, 500)
 	if bNine.Fires[0].DamageMult != 1.5 || bNine.Fires[0].Lifesteal != 0.5 {
 		t.Fatalf("expected 1.5x / 50%% lifesteal basic during Nine-Tails, got %+v", bNine.Fires[0])
+	}
+}
+
+func TestNarutoRMissSkipAndDeadSpaceVortexTick(t *testing.T) {
+	beh := NewTankBehavior(10000044).(*NarutoBehavior)
+	ctx := newNarutoTestCtx()
+	beh.OnSpawnResult(ctx)
+
+	// 1. R dash sets SkipOnMiss=true and clears dashActive cleanly after dashEndMS.
+	rRes := beh.OnUseSkill(ctx, 10, 0, 900, 500)
+	if len(rRes.DashImpacts) != 1 || !rRes.DashImpacts[0].SkipOnMiss {
+		t.Fatalf("expected Naruto R DashImpact SkipOnMiss=true, got %+v", rRes.DashImpacts)
+	}
+	beh.mu.Lock()
+	endAt := beh.dashEndMS
+	beh.mu.Unlock()
+	beh.OnTick(ctx, endAt+1)
+	if beh.IsMoveLocked(endAt + 1) {
+		t.Fatalf("expected dashActive cleared cleanly when R dash misses past dashEndMS")
+	}
+
+	// Dying mid-R clears dashActive & buff 318416.
+	beh.OnUseSkill(ctx, 10, 0, 900, 500)
+	killCtx := *ctx
+	killCtx.Killed = true
+	killRes := beh.OnTakeDamage(&killCtx, 2002, 5000, true)
+	if beh.IsMoveLocked(time.Now().UnixMilli()) || len(killRes.Buffs) == 0 {
+		t.Fatalf("expected death mid-R to clear dashActive and remove 318416, got %+v", killRes)
+	}
+
+	// 2. Space fire sets BlowOnEnd=true, and active vortex continues all 8 ticks when AttackerDead=true.
+	beh.OnUseSkill(ctx, 2, 0, 800, 500)
+	beh.mu.Lock()
+	spAt := beh.spaceAtMS
+	beh.mu.Unlock()
+	spFire := beh.OnTick(ctx, spAt)
+	if len(spFire.Fires) != 1 || !spFire.Fires[0].BlowOnEnd || !spFire.Fires[0].ThroughWalls || !spFire.Fires[0].SkipDirectDamage {
+		t.Fatalf("expected Space fire with BlowOnEnd=true, got %+v", spFire.Fires)
+	}
+	spFire.Fires[0].OnEnd(800, 500)
+	if !beh.HasDeadTickWork(spAt + 600) {
+		t.Fatalf("expected HasDeadTickWork=true while Space vortex is active")
+	}
+	deadCtx := *ctx
+	deadCtx.AttackerDead = true
+	for tick := 1; tick <= 8; tick++ {
+		beh.mu.Lock()
+		tVor := beh.vortexNextMS
+		beh.mu.Unlock()
+		tk := beh.OnTick(&deadCtx, tVor)
+		if len(tk.AreaHits) != 1 || tk.AreaHits[0].DamageMult != 0.5 || tk.MPGain != 0 {
+			t.Fatalf("expected dead vortex tick %d to still deal 0.5x without dead MP regen, got %+v", tick, tk)
+		}
+	}
+	if beh.HasDeadTickWork(time.Now().UnixMilli()) {
+		t.Fatalf("expected HasDeadTickWork=false after all 8 vortex ticks finish")
 	}
 }

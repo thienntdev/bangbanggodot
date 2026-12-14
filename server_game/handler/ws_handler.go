@@ -3381,7 +3381,9 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 		if room := c.roomMgr.FindRoomByMember(charID); room != nil {
 			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
 			if beh := c.roomMgr.GetMemberBehavior(room.ID, charID, tankID); beh != nil {
-				if aimer, ok := beh.(game.AimUpdatable); ok {
+				if ca, ok := beh.(game.CursorAimUpdatable); ok {
+					ca.UpdateCursorAim(destX, destY)
+				} else if aimer, ok := beh.(game.AimUpdatable); ok {
 					aimer.UpdateChannelAim(destX, destY)
 				}
 			}
@@ -3494,7 +3496,8 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 				}
 			}
 			tankID := c.roomMgr.GetMemberTank(room.ID, charID)
-			if beh := c.roomMgr.GetMemberBehavior(room.ID, charID, tankID); beh != nil {
+			var beh game.ActorBehavior
+			if beh = c.roomMgr.GetMemberBehavior(room.ID, charID, tankID); beh != nil {
 				if ml, ok := beh.(game.MoveLockable); ok && ml.IsMoveLocked(nowMS) {
 					return nil
 				}
@@ -3508,6 +3511,25 @@ func (c *WSConn) handleFrame(frame []byte) (retErr error) {
 			c.roomMgr.SetMemberPos(room.ID, charID, int16(req.StartX), int16(req.StartY))
 			syncFrame := protocol.EncodeSyncSceneMove(charID, int16(req.StartX), int16(req.StartY), moveSpeed, req.Direction, 0)
 			c.broadcast.SendToAll(room.Members, charID, syncFrame)
+			if beh != nil && room.Battle != nil && req.Direction <= 7 {
+				if mc, ok := beh.(game.MoveCancelBehavior); ok {
+					moveCtx := &game.ActorContext{
+						RoomID:  room.ID,
+						ActorID: charID,
+						TankID:  tankID,
+						Camp:    c.roomMgr.GetMemberCamp(room.ID, charID),
+						PosX:    int16(req.StartX),
+						PosY:    int16(req.StartY),
+						Config:  game.GetTankConfig(tankID),
+					}
+					room.Battle.BehaviorMu.Lock()
+					cancelRes := mc.OnPlayerMove(moveCtx, req.Direction, int16(req.StartX), int16(req.StartY))
+					room.Battle.BehaviorMu.Unlock()
+					if cancelRes.HasEffects() {
+						c.dispatchActionResult(room, charID, tankID, dispatchNonSkillSlot, cancelRes)
+					}
+				}
+			}
 		}
 		return nil
 
@@ -5119,7 +5141,7 @@ func (c *WSConn) sendWorldEnterData(p *game.Character, sess *game.Session) error
 		mailUnread,     // 1230
 		mailList,       // 1231
 		pveInfo,        // 1303
-		protocol.EncodeNotifySprayList(ownedSprays), // 1115
+		protocol.EncodeNotifySprayList(ownedSprays),                        // 1115
 		protocol.EncodeNotifyMasterPrenticeInfo(c.buildMPBriefs(p.CharID)), // 1906
 		protocol.EncodeNotifyAcemList([]protocol.AcemInfoWire{
 			{ID: 1001, OpenTime: uint32(time.Now().Unix()), State: 1, CheckCount: uint32(p.Level)},

@@ -2,6 +2,7 @@
 
 > **File code Go:** [`server_game/game/ironman.go`](../../server_game/game/ironman.go)
 > **Unit Test:** [`server_game/game/ironman_test.go`](../../server_game/game/ironman_test.go)
+> **Dispatch Test:** [`server_game/handler/ironman_dispatch_test.go`](../../server_game/handler/ironman_dispatch_test.go)
 > **Bot AI Kit:** [`server_game/game/bot_tank_kits.go`](../../server_game/game/bot_tank_kits.go) (`case 10000001`)
 > **Đăng ký:** `RegisterTankBehavior(10000001, ...)`
 
@@ -18,7 +19,9 @@
     - E (`363201` -> `363204`, `6` đợt x `500ms`, `144px`, `0.75x`): gắn `363206 (Đánh dấu giảm hồi máu 50% 1s)`; nếu địch đang có `363402 (Đánh dấu R 1s)` -> gắn `363203 (Choáng 1000ms)`.
     - R (`363401`, đạn tầm `600px`, `2.67x`): gắn `363402 (Đánh dấu R 1s)` + `363403 (Làm chậm 75% giảm dần 2.5s)`; nếu địch đang có `363206 (Đánh dấu E 1s)` -> gắn `363203 (Choáng 1000ms)`.
 - **Space (`363301` -> `363601` — Tia Hủy Diệt):**
-  - Gồng `50ms`, làm mới khiên `363102 (30% MaxHP)`, gắn `CHANNEL_BUFFS` (`363301..363309`), bắn tia `363501` (`rect` `600px`, `HalfWidth: 24`, `1.25x`, `Lifesteal: 0.25`) mỗi `200ms` trong `4000ms`. Sau `1000ms` mở nút hủy `363601 (Hủy Tia Hủy Diệt)`.
+  - Gồng `50ms`, khởi tạo CD `20s` trên slot 2, làm mới khiên `363102 (30% MaxHP)`, gắn `CHANNEL_BUFFS` (`363301..363309`), bắn tia `363501` (`rect` `600px`, `HalfWidth: 24`, `1.25x`, `Lifesteal: 0.25`) mỗi `200ms` trong `4000ms`. Sau `1000ms` mở nút hủy `363601` bằng `SlotSwapEvent{SlotNo: 2, SkillID: 363601, KeepServerCooldown: true}` (giữ CD `20s` trên server); khi người chơi bấm hủy sau `1s`, hết `4s`, hoặc tử trận -> gọi `SlotSwapEvent{SlotNo: 2, SkillID: 363301, PreserveCooldown: true}` trả về `363301` và giữ nguyên thời gian CD `20s` còn lại.
+- **R (`363401` — Trọng Pháo Năng Lượng):**
+  - Gồng `100ms`, bắn đạn `Speed: 750`, tầm `600px`, `OnlyEnemyAndMonsters: true` + `SkipStructures: true` (xuyên tường không/vật phẩm tĩnh/trụ, chỉ trúng tank địch và quái), `ExplodeOnExpire: false` (hết `600px` không trúng mục tiêu sẽ thu hồi qua `ExpiredIDs` / `m_overVec`, không nổ giữa không trung và không bay full map).
 
 ---
 
@@ -30,8 +33,8 @@
 | Nội tại Khiên (`363102`) | Spawn có khiên `30% MaxHP`, vỡ nổ `300px` (`2.36x`) + `363104 (FX 500ms)`, hồi sau `15s` (`363103`) | Theo dõi `shieldHP` qua `OnTakeDamage`, vỡ nổ `300px` (`2.36x`), hồi sau `15s` trong `OnTick` | **Xấp xỉ** (khiên kích hoạt theo `shieldHP` ở `OnTakeDamage` vì engine chưa có callback `OnShieldBreak` riêng) |
 | Đánh thường (`363100`) | Tầm `480px`, `1.0x physical` | `480px`, `Speed: 700`, `1.0x physical` | Khớp |
 | E (`363201` -> `363204`) | CD `8s`, gồng `100ms`, tầm `600px`, `SceneItem 363201->363204`, `6` đợt x `500ms`, `144px` `0.75x`, `363206 (Mark E)`, combo `363402` -> `363203 (Choáng 1s)` | Đủ gồng `100ms`, kiểm tra tầm `600px`, `StructureDmgMult: 0.5` (giảm 50% sát thương công trình theo mô tả), `SceneItem DestroyOnExpire`, `6` đợt `144px` `0.75x`, `363206`, `RequireBuff: 363402` -> `363203 (Choáng 1s)` | Khớp |
-| Space (`363301`/`363601`) | CD `20s`, gồng `50ms`, khóa chiêu khác, làm mới khiên `363102`, tia `363501` `200ms/nhịp` x `4s`, `1.25x` + `25%` hút máu, hủy sớm sau `1s`, xoay tia theo `514` | Đủ gồng `50ms`, khóa chiêu khác khi `channeling`/`readySkill`, `UpdateChannelAim` xoay tia theo `Msg 514`, `SkipStructures: true` (không đánh công trình), làm mới khiên, tia `200ms/nhịp` x `4s`, hủy sớm `363601` sau `1s` | Khớp |
-| R (`363401`) | CD `6s`, gồng `100ms`, đạn `600px` tốc `800`, `2.67x`, `363402` + `363403 (Slow 75%)`, combo `363206` -> `363203 (Choáng 1s)` | Đủ gồng `100ms`, đạn `600px` tốc `800`, `2.67x`, `SkipStructures: true` (không đánh công trình), `363402` + `363403`, `RequireBuff: 363206` -> `363203 (Choáng 1s)`, `OnTick` ngắt CC | Khớp |
+| Space (`363301`/`363601`) | CD `20s`, gồng `50ms`, khóa chiêu khác, làm mới khiên `363102`, tia `363501` `200ms/nhịp` x `4s`, `1.25x` + `25%` hút máu, hủy sớm sau `1s`, xoay tia theo `514`, trả `363301` vẫn giữ CD `20s` | Đủ gồng `50ms`, CD `20s`, khóa chiêu khác khi `channeling`/`readySkill`, `UpdateChannelAim` xoay tia theo `Msg 514`, `SkipStructures: true`, làm mới khiên, tia `200ms/nhịp` x `4s`; sau `1s` swap `363601` (`KeepServerCooldown: true`), hủy/hết `4s`/chết swap `363301` (`PreserveCooldown: true`) giữ nguyên CD `20s` | Khớp |
+| R (`363401`) | CD `6s`, gồng `100ms`, đạn `600px` tốc `750..800`, `2.67x`, chỉ trúng địch/quái & hết tầm tự hủy, `363402` + `363403 (Slow 75%)`, combo `363206` -> `363203 (Choáng 1s)` | Đủ gồng `100ms`, đạn `600px` `Speed: 750`, `2.67x`, `OnlyEnemyAndMonsters: true` + `SkipStructures: true`, `ExplodeOnExpire: false` (hết `600px` gửi `ExpiredIDs`/`m_overVec`), `363402` + `363403`, `RequireBuff: 363206` -> `363203 (Choáng 1s)`, `OnTick` ngắt CC | Khớp |
 | Bot AI Kit | `bot_tank_kits.go` | Đã có `case 10000001` | Khớp |
 
 ---

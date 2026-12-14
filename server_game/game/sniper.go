@@ -123,7 +123,7 @@ func (s *SniperBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	)
 	return ActionResult{
 		Buffs:     buffs,
-		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0, KeepServerCooldown: true}},
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: snBasicNormal, CooldownMS: 0, PreserveCooldown: true}},
 	}
 }
 
@@ -360,6 +360,9 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	if s.dead || s.readySkill != 0 {
 		return ActionResult{}
 	}
+	if ctx.SlotOnCD && !(slotNo == 0 && s.specialActive) {
+		return ActionResult{}
+	}
 	now := time.Now().UnixMilli()
 	epoch := s.epoch
 
@@ -387,7 +390,11 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 			var res ActionResult
 			res.BypassCooldown = true
-			res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: skill, CooldownMS: 1250}}
+			cdSkill := snBasicNormal
+			if idx != 2 {
+				cdSkill = snShots[idx+1]
+			}
+			res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: cdSkill, CooldownMS: 1250, ExactCooldown: true}}
 			res.Skills = []SkillEvent{{Template: skill, StartX: sx, StartY: sy, DestX: destX, DestY: destY, Ready: 1}}
 
 			buffs = append(buffs,
@@ -505,6 +512,12 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, rng, false)
 		res := ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       snBasicNormal,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Buffs: buffs,
 			Fires: []FireEvent{{
 				Template:   tpl,
@@ -565,7 +578,7 @@ func (s *SniperBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: snShot1, CooldownMS: 0, KeepServerCooldown: true}},
 		}
 
-	case 10:
+	case 3, 10:
 		buffs := s.activityBuffsLocked(ctx.ActorID, now)
 		px, py := ctx.PosX, ctx.PosY
 		s.readySkill = snSkillR

@@ -45,9 +45,10 @@ type EdwinaBehavior struct {
 	combatUntilMS int64
 	idleNextMS    int64
 
-	channelActive bool
-	channelNextMS int64
-	channelIdx    int
+	channelActive   bool
+	channelNextMS   int64
+	channelUnlockMS int64
+	channelIdx      int
 
 	readyActive bool
 	readyGen    uint64
@@ -80,6 +81,7 @@ func (e *EdwinaBehavior) OnSpawn(ctx *ActorContext) {
 	e.combatUntilMS = 0
 	e.idleNextMS = 0
 	e.channelActive = false
+	e.channelUnlockMS = 0
 	e.readyActive = false
 	e.readyGen++
 	e.fields = nil
@@ -96,7 +98,14 @@ func (e *EdwinaBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	e.idleNextMS = time.Now().UnixMilli() + 1000
 	e.mu.Unlock()
 
-	res := ActionResult{MPGain: e.mp}
+	res := ActionResult{
+		MPGain: e.mp,
+		SlotSwaps: []SlotSwapEvent{{
+			SlotNo:           1,
+			SkillID:          edSkillE,
+			PreserveCooldown: true,
+		}},
+	}
 	for _, bid := range edPassiveBuffs {
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID:   ctx.ActorID,
@@ -131,8 +140,16 @@ func edIsPointInStrip(px, py, sx, sy, dx, dy int16, length, halfWidth float64) b
 	return along >= 0 && along <= length && perp <= halfWidth
 }
 
+// IsMoveLocked reports whether Edwina is stationary during her 500ms Space sword windup.
+func (e *EdwinaBehavior) IsMoveLocked(nowMS int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.readyActive
+}
+
 func (e *EdwinaBehavior) endChannelLocked(ctx *ActorContext) ActionResult {
 	e.channelActive = false
+	e.channelUnlockMS = 0
 	res := ActionResult{
 		BypassMPCost:   true,
 		BypassCooldown: true,
@@ -165,20 +182,32 @@ func (e *EdwinaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	}
 
 	now := time.Now().UnixMilli()
-	e.combatUntilMS = now + 5000
-
 	if slotNo == 1 && e.channelActive {
+		if now < e.channelUnlockMS {
+			return ActionResult{}
+		}
+		e.combatUntilMS = now + 5000
 		return e.endChannelLocked(ctx)
+	}
+	if ctx.SlotOnCD {
+		return ActionResult{}
 	}
 	if (slotNo == 0 || slotNo == 2 || slotNo == 3 || slotNo == 10) && destX == ctx.PosX && destY == ctx.PosY {
 		return ActionResult{}
 	}
+	e.combatUntilMS = now + 5000
 
 	switch slotNo {
 	case 0:
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       edBasicSword,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   edBasicSword,
 				StartX:     ctx.PosX,
@@ -202,17 +231,22 @@ func (e *EdwinaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 		e.channelActive = true
 		e.channelNextMS = now + 500
+		e.channelUnlockMS = now + 1000
 		e.channelIdx = 1
 		res := ActionResult{
 			BypassMPCost: true,
 			SlotSwaps: []SlotSwapEvent{{
-				SlotNo:  1,
-				SkillID: edSkillECancel,
+				SlotNo:             1,
+				SkillID:            edSkillECancel,
+				CooldownMS:         1000,
+				KeepServerCooldown: true,
 			}},
 			Cooldowns: []CooldownEvent{{
-				SlotNo:     1,
-				SkillID:    edSkillE,
-				CooldownMS: 1000,
+				SlotNo:        1,
+				SkillID:       edSkillE,
+				CooldownMS:    1000,
+				ExactCooldown: true,
+				ServerOnly:    true,
 			}},
 		}
 		for _, bid := range edChannelBuffs {
@@ -333,7 +367,7 @@ func (e *EdwinaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		res := ActionResult{
 			BypassMPCost: true,
 			Cooldowns: []CooldownEvent{{
-				SlotNo:     slotNo,
+				SlotNo:     10,
 				SkillID:    edSkillR,
 				CooldownMS: 10000,
 			}},

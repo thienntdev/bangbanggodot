@@ -127,13 +127,7 @@ func llqLiveDashWalls(live *DelayedContext, fallback []WallRect) []WallRect {
 }
 
 func llqScaledCD(baseMS uint32, cdrPct float64) uint32 {
-	if baseMS == 0 || cdrPct <= 0 {
-		return baseMS
-	}
-	if cdrPct >= 1.0 {
-		return 0
-	}
-	return uint32(math.Round(float64(baseMS) * (1.0 - cdrPct)))
+	return ScaleCooldownMS(baseMS, cdrPct)
 }
 
 func llqInsideBounds(x, y int16, b ArenaBounds) bool {
@@ -689,7 +683,7 @@ func (l *LacLongQuanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 		var rObjID uint32
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: llqSkillR, TargetID: tgtID, StartX: ctx.PosX, StartY: ctx.PosY, DestX: aimX, DestY: aimY}},
-			Cooldowns: []CooldownEvent{{SlotNo: slotNo, SkillID: llqSkillR, CooldownMS: 6000}},
+			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: llqSkillR, CooldownMS: 6000}},
 			Objects: []ObjectEvent{{
 				Template:        llqSkillR,
 				PosX:            aimX,

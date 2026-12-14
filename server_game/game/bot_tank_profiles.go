@@ -183,7 +183,7 @@ func BotBasicRange(bs *BattleState, bot *MemberState, cfg *TankConfig, nowMS int
 			return 408
 		}
 	case 10000062: // Optimus melee form
-		if botHasAnyBuff(bot, nowMS, 337301, 337302) {
+		if botHasAnyBuff(bot, nowMS, 8190311, 8190312, 8190315, 8190316) {
 			return 216
 		}
 	case 10000092: // Hades melee form
@@ -236,7 +236,7 @@ func BotDesiredRange(bs *BattleState, bot *MemberState, cfg *TankConfig, nowMS i
 		}
 		return 300
 	case 10000073: // Baymax attached form vs ranged
-		if botHasBuff(bot, 347301, nowMS) {
+		if botHasAnyBuff(bot, nowMS, 347302, 347324) {
 			return 100
 		}
 		return 350
@@ -251,7 +251,7 @@ func BotDesiredRange(bs *BattleState, bot *MemberState, cfg *TankConfig, nowMS i
 		}
 		return 330
 	case 10000062: // Optimus Prime
-		if botHasAnyBuff(bot, nowMS, 337301, 337302) {
+		if botHasAnyBuff(bot, nowMS, 8190311, 8190312, 8190315, 8190316) {
 			return 150
 		}
 		return 330
@@ -278,7 +278,7 @@ func BotDesiredRange(bs *BattleState, bot *MemberState, cfg *TankConfig, nowMS i
 		}
 		return 320
 	case 10000057: // Dracula
-		if botHasBuff(bot, 331201, nowMS) {
+		if botHasBuff(bot, 332204, nowMS) {
 			return 110
 		}
 		return 230
@@ -351,8 +351,9 @@ func botCanAttemptSlot(bs *BattleState, nav *BotNavState, botID uint32, bot *Mem
 	if nav != nil && int(slotNo) < len(nav.AttemptCD) && nowMS < nav.AttemptCD[slotNo] {
 		return false
 	}
-	useInStun := bot.TankID == 10000063 && (slotNo == 3 || slotNo == 10) &&
-		!hasActiveBuffTemplateLocked(bot, 338106, nowMS) && canCastSlotLockedEx(bot, slotNo, true, nowMS)
+	useInStun := (bot.TankID == 10000063 && (slotNo == 3 || slotNo == 10) &&
+		!hasActiveBuffTemplateLocked(bot, 338106, nowMS) && canCastSlotLockedEx(bot, slotNo, true, nowMS)) ||
+		(bot.TankID == 10000059 && slotNo == 2 && canCastSlotLockedEx(bot, slotNo, true, nowMS))
 	if !useInStun && !canCastSlotLocked(bot, slotNo, nowMS) {
 		return false
 	}

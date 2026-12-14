@@ -1,6 +1,7 @@
 package game
 
 import (
+	"path/filepath"
 	"testing"
 )
 
@@ -124,5 +125,32 @@ func TestGundamR_RecoilLanding(t *testing.T) {
 	}
 	if resR.Moves[0].DestX != 40 || resR.Moves[0].DestY != 200 {
 		t.Errorf("Gundam R recoil expected destination (40, 200), got (%d, %d)", resR.Moves[0].DestX, resR.Moves[0].DestY)
+	}
+}
+
+func TestClearTankLanding_RealMaps_Map1_Map7_Map12Pocket(t *testing.T) {
+	staticDir := filepath.Join("..", "..", "server", "public")
+
+	// 1. Map 12: real sealed pocket around (1164, 1368) when jumping (996, 1404) -> (1360, 1324)
+	mw12 := LoadMapWalls(staticDir, 12)
+	npcs12 := LoadMapNPCs(staticDir, 12)
+	dashWalls12 := append(append([]WallRect{}, mw12.MovementWalls...), StaticNPCObstacleWalls(npcs12)...)
+	lx12, ly12 := ClearTankLanding(dashWalls12, 996, 1404, 1360, 1324, mw12.Bounds)
+	if !hasWalkableExit(filterLocalTankWalls(dashWalls12, 996, 1404, lx12, ly12), lx12, ly12, mw12.Bounds) {
+		t.Fatalf("expected Map 12 landing (%d,%d) to have at least one 24px walkable exit", lx12, ly12)
+	}
+
+	// 2. Map 1 EXTRA_WALLS: (720..792, 888..960) & (1680..1776, 336..408) block landing
+	mw1 := LoadMapWalls(staticDir, 1)
+	lx1, ly1 := ClearTankLanding(mw1.MovementWalls, 600, 920, 756, 920, mw1.Bounds)
+	if lx1 > 684 {
+		t.Fatalf("expected Map 1 EXTRA_WALL (720..792,888..960) to block landing at (<=684,920), got (%d,%d)", lx1, ly1)
+	}
+
+	// 3. Map 7 _playable_exterior: north strip (y <= 216) blocks landing across the fence
+	mw7 := LoadMapWalls(staticDir, 7)
+	lx7, ly7 := ClearTankLanding(mw7.MovementWalls, 500, 350, 500, 120, mw7.Bounds)
+	if lx7 != 500 || ly7 < 252 {
+		t.Fatalf("expected Map 7 north exterior fence to prevent landing north of y=252, got (%d,%d)", lx7, ly7)
 	}
 }

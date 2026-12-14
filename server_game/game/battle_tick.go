@@ -23,71 +23,77 @@ type ShieldBucket struct {
 
 // MemberState tracks a member's battle HP and status.
 type MemberState struct {
-	HP                 int32
-	MaxHP              int32
-	MP                 int32
-	MaxMP              int32
-	MPRecover          int32          // passive MP gained per MPRecInterv
-	MPRecInterv        int32          // passive MP regen interval in ms (default 1000)
-	NextMPRegenAt      int64          // unix ms for next passive MP regen
-	Shield             int32          // total current shield HP (unnamed + sum of ShieldBuckets)
-	ShieldBuckets      []ShieldBucket // independent buff-linked shields sorted by expiry on damage
-	Alive              bool
-	Camp               uint8
-	RespawnAt          int64 // unix ms, 0 = not respawning
-	Kills              int32
-	Deaths             int32
-	Assists            int32
-	DamageOut          int32 // total damage dealt
-	DamageIn           int32 // total damage received
-	TankID             uint32
-	SpawnX             int16
-	SpawnY             int16
-	SpawnIndex         int                   // player index for spawn point selection
-	RepairReadyAt      int64                 // unix ms cooldown before next HP box heal (15s)
-	Cooldowns          map[uint8]int64       // slotNo -> unix ms when slot is ready again
-	DamageImmuneUntil  int64                 // unix ms until damage immunity expires
-	DamageReduceUntil  int64                 // unix ms until damage reduction expires
-	DamageReducePct    float64               // e.g. 0.50
-	ActiveBuffs        map[uint32]ActiveBuff // active buffs/debuffs by InstID
-	LastSyncSpeed      int32                 // last synced move speed (msg 1560 type 1)
-	LastSyncFireMS     int32                 // last synced fire interval ms (msg 1560 type 4)
-	MapAmmoTemplate    uint32                // 105 (triple spread) or 106 (rapid burst), 0 = none
-	MapAmmoRemaining   int                   // remaining basic attacks with map ammo
-	MapShieldHits      int                   // remaining hits blocked by pickup 413 (buff 30101)
-	BonusATK           int32
-	BonusEnergyATK     int32
-	BonusPctATK        float64
-	BonusArmor         int32
-	BonusEnergyArmor   int32
-	BonusPctArmor      float64
-	BonusPierce        int32
-	BonusEnergyPierce  int32
-	BonusCDRPct        float64
-	CritRateBonus      float64
-	BasicLifesteal     float64
-	SkillLifesteal     float64
-	HPRegenPer5S       int32
-	NextHPRegenAt      int64
-	TankExternalID     uint32
-	TankLevel          uint8
-	StthLevel          uint8
-	ActiveGuildSkill   uint32
-	GuildCDRPct        float64
-	KillStreak         int32
-	MultiKill          int32
-	LastKillAt         int64
-	BattleExp          uint32
-	BattleLevel        uint8
-	BornBuffs          []uint32
-	KiritoRescueNextAt    int64 // unix ms cooldown for Kirito Bất Khuất (371101) lethal-hit immunity (persists across death)
-	GhostRescueNextAt     int64 // unix ms cooldown for Ghost Rider (312101) Soul Form rescue
-	LuffyPassiveNextAt    int64 // unix ms cooldown for Luffy Cao Su Thể Chất (320102) 30s immune trigger
+	HP                    int32
+	MaxHP                 int32
+	MP                    int32
+	MaxMP                 int32
+	MPRecover             int32          // passive MP gained per MPRecInterv
+	MPRecInterv           int32          // passive MP regen interval in ms (default 1000)
+	NextMPRegenAt         int64          // unix ms for next passive MP regen
+	Shield                int32          // total current shield HP (unnamed + sum of ShieldBuckets)
+	ShieldBuckets         []ShieldBucket // independent buff-linked shields sorted by expiry on damage
+	Alive                 bool
+	Camp                  uint8
+	RespawnAt             int64  // unix ms, 0 = not respawning
+	Generation            uint32 // incremented on respawn to invalidate prior-life DoT lifesteal
+	Kills                 int32
+	Deaths                int32
+	Assists               int32
+	DamageOut             int32 // total damage dealt
+	DamageIn              int32 // total damage received
+	TankID                uint32
+	SpawnX                int16
+	SpawnY                int16
+	SpawnIndex            int                   // player index for spawn point selection
+	RepairReadyAt         int64                 // unix ms cooldown before next HP box heal (15s)
+	Cooldowns             map[uint8]int64       // slotNo -> unix ms when slot is ready again
+	SlotSkillIDs          map[uint8]uint32      // slotNo -> last cast skill template ID
+	DamageImmuneUntil     int64                 // unix ms until damage immunity expires
+	DamageReduceUntil     int64                 // unix ms until damage reduction expires
+	DamageReducePct       float64               // e.g. 0.50
+	ActiveBuffs           map[uint32]ActiveBuff // active buffs/debuffs by InstID
+	LastSyncSpeed         int32                 // last synced move speed (msg 1560 type 1)
+	LastSyncFireMS        int32                 // last synced fire interval ms (msg 1560 type 4)
+	MapAmmoTemplate       uint32                // 105 (triple spread) or 106 (rapid burst), 0 = none
+	MapAmmoRemaining      int                   // remaining basic attacks with map ammo
+	MapShieldHits         int                   // remaining hits blocked by pickup 413 (buff 30101)
+	BaseMaxHP             int32                 // unbuffed max HP (baseline for dynamic MaxHP buffs like Na Tra Space)
+	LastSyncMaxHP         int32                 // last synced max HP (msg 1560 type 3)
+	BuffVersions          map[uint32]uint64     // incremented on buff apply/remove/cleanse (not natural expiry)
+	BonusATK              int32
+	BonusEnergyATK        int32
+	BonusPctATK           float64
+	BonusArmor            int32
+	BonusEnergyArmor      int32
+	BonusPctArmor         float64
+	BonusPierce           int32
+	BonusEnergyPierce     int32
+	BonusCDRPct           float64
+	CritRateBonus         float64
+	BasicLifesteal        float64
+	SkillLifesteal        float64
+	HPRegenPer5S          int32
+	NextHPRegenAt         int64
+	TankExternalID        uint32
+	TankLevel             uint8
+	StthLevel             uint8
+	ActiveGuildSkill      uint32
+	GuildCDRPct           float64
+	KillStreak            int32
+	MultiKill             int32
+	LastKillAt            int64
+	BattleExp             uint32
+	BattleLevel           uint8
+	BornBuffs             []uint32
+	KiritoRescueNextAt    int64  // unix ms cooldown for Kirito Bất Khuất (371101) lethal-hit immunity (persists across death)
+	GhostRescueNextAt     int64  // unix ms cooldown for Ghost Rider (312101) Soul Form rescue
+	LuffyPassiveNextAt    int64  // unix ms cooldown for Luffy Cao Su Thể Chất (320102) 30s immune trigger
 	NightWingDodgeReadyAt int64  // unix ms cooldown for Night Wing (390103) 25% dodge passive (500ms)
 	DaredevilDodgeReadyAt int64  // unix ms cooldown for Daredevil (391102) 25% projectile dodge passive (250ms)
 	LedgerDamage          int32  // Daredevil 391113 1s deferred damage (75% of post-shield damage)
 	LedgerHealing         int32  // Daredevil 391113 1s deferred healing (125% of incoming heal)
 	LedgerSource          uint32 // Daredevil 391113 credit attacker ID if net < 0
+	TauntNextStepAt       int64  // unix ms next forced walk step while taunted (BuffEffectTaunt 88)
 }
 
 // BulletFlight tracks an in-flight projectile for collision detection.
@@ -111,11 +117,17 @@ type BulletFlight struct {
 	ForceCrit            bool                                // true = guaranteed critical hit
 	Reflected            bool                                // true = reflected damage (cannot trigger another reflect)
 	CritMultiplier       float64                             // custom crit multiplier (0 = use default 2.0)
+	AllyHealMult         float64                             // if > 0, heals living allies along path by Power * AllyHealMult
 	Piercing             bool                                // true = bullet passes through enemies (hits all along path)
 	PierceDecay          float64                             // if > 0 and Piercing, multiply DamageMult by PierceDecay after each hit
 	ThroughWalls         bool                                // true = bullet ignores static map walls
 	StopAtWalls          bool                                // true = piercing bullet stops at static map walls instead of passing through
+	OnlyEnemyAndMonsters bool                                // true = bullet ignores non-monster NPCs and hits only opposing tanks & combat monsters
+	OnlyEnemyAndSummons  bool                                // true = bullet ignores map props, structures, and monsters; hits only opposing tanks & tank-summoned NPCs
+	OnlyCombatTargets    bool                                // true = bullet skips map props/crates/non-combat scenes while hitting opposing tanks, combat monsters, structures, and summoned entities
 	SkipStructures       bool                                // true = bullet does not damage structures/turrets/bases
+	SkipNPCs             bool                                // true = bullet ignores all NPCs and only hits opposing tanks
+	SkipNPCTemplates     []uint32                            // optional NPC template IDs skipped by bullet collision (e.g. 20017, 20006, 329303)
 	StructureDmgMult     float64                             // if > 0, multiply damage against structures/turrets/bases by this factor
 	IgnoreArmor          bool                                // true = ignore target armor/defense (100% armor penetration)
 	IgnoreActors         bool                                // true = bullet passes through tanks/NPCs until destination or wall
@@ -127,8 +139,12 @@ type BulletFlight struct {
 	ReturnToCaster       bool                                // true = boomerang bullet steers toward OwnerID while piercing enemies
 	MaxEndAt             int64                               // optional absolute expiration timestamp for ReturnToCaster bullets
 	BlockEndsBullet      bool                                // true = projectile block destroys bullet immediately (even if Piercing)
+	SkipProjectileBlock  bool                                // true = projectile ignores Shield/Block walls on IgnoreActors flights (e.g. Doraemon R orb)
+	KeepAliveFullLife    bool                                // true = even when dist==0, keep bullet active until LifeMS expires before OnEnd
 	OnEnd                func(endX, endY int16) ActionResult // optional callback when bullet reaches natural end (not blocked)
+	OnBlocked            func() ActionResult                 // optional callback when projectile block/absorb ends the bullet early
 	Lifesteal            float64                             // per-skill lifesteal fraction (0 = none; from crystal or skill param)
+	MissingHPLifesteal   float64                             // optional missing-HP lifesteal added while alive & matching OwnerGen
 	NonTankLifestealHalf bool                                // if true, non-tank NPC hits grant 0.5 * Lifesteal
 	LowHPThreshold       float64                             // if > 0 and target.HP <= target.MaxHP*LowHPThreshold, multiply raw by LowHPBonusMult
 	LowHPBonusMult       float64
@@ -137,14 +153,21 @@ type BulletFlight struct {
 	PreMissingPct        float64         // extra true damage = pre-hit target (MaxHP - HP) * PreMissingPct (scaled by StructureDmgMult)
 	RawFixed             bool            // true = Power is already final effective raw attack
 	SkipDirectDamage     bool            // true = detect impact + projectile block & emit BulletHits without direct bullet damage
+	EmitNPCBulletHit     bool            // true = also emit BulletHitEvent when hitting non-prop NPC targets
 	MarkBuff             uint32          // optional buff template ID on target that multiplies bullet raw damage
 	MarkRequireCaster    bool            // if true, MarkBuff must be cast by OwnerID
 	MarkBonusMult        float64         // raw multiplier when MarkBuff active
+	MarkStackBuff        uint32          // optional buff template ID on target that scales bullet raw damage per stack
+	MarkStackPerStack    float64         // raw bonus added per stack (1 + float64(Stacks)*MarkStackPerStack)
 	ConsumeMarkOnHit     bool            // if true, remove MarkBuff from target on hit and mark BulletHitEvent
 	ExplodeOnExpire      bool            // if true, trigger OnBulletHit at DestX/DestY when bullet expires at max range
+	BlowOnEnd            bool            // if true, emit m_blowUpVec instead of m_overVec when bullet reaches natural OnEnd
 	ProximityScaleRef    float64         // if > 0, multiplies bullet damage by 1 + max(0, 1 - dist(caster, target)/ProximityScaleRef)
 	HitTargets           map[uint32]bool // tracks targets already hit by piercing bullets (avoid re-hit)
-	ChainVisited         map[uint32]bool // Map 21 electric tower chain lightning visited targets
+	ChainVisited         map[uint32]bool // Map 21 electric tower or per-cast chain lightning visited targets
+	ChainHop             int             // hop index for per-cast chain skills (e.g. Thor E)
+	HomingDeadStop       bool            // true = locked homing target died mid-flight; fly to death point and disappear without hitting anything else
+	OwnerGen             uint32          // attacker Generation+1 when fired (0 if unset)
 }
 
 // PendingElectricZap schedules delayed true damage when buff 10001141 finishes (Map 21).
@@ -194,7 +217,7 @@ func (b *BulletFlight) IsExpired(nowMS int64) bool {
 	dy := b.DestY - b.StartY
 	dist := math.Hypot(dx, dy)
 	if dist == 0 {
-		return true
+		return !b.KeepAliveFullLife
 	}
 	return b.Speed*elapsed >= dist
 }
@@ -239,6 +262,7 @@ type DeathEvent struct {
 	FirstBlood     bool     // true if this is the first kill in the match
 	AssistIDs      []uint32 // allied contributors who damaged victim within AssistWindowMS
 	OniMarkCasters []uint32 // caster IDs whose active 351112 Oni mark was on victim at death
+	RespawnDelayMS int64    // actual server respawn delay (scaled by AttrRespawnTime)
 }
 
 // BlownBulletEvent represents a bullet that hit something (m_blowUpVec).
@@ -286,19 +310,21 @@ type AbsorbWave struct {
 
 // DashImpact tracks an active real-time dash collision check (e.g. Saitama E).
 type DashImpact struct {
-	OwnerID     uint32
-	Camp        uint8
-	StartX      float64
-	StartY      float64
-	DestX       float64
-	DestY       float64
-	StartAt     int64
-	LastAt      int64
-	EndAt       int64
-	Radius      float64
-	RequireBuff uint32
-	SkipOnMiss  bool
-	OnImpact    func(impactX, impactY, stopX, stopY int16) ActionResult
+	OwnerID         uint32
+	Camp            uint8
+	StartX          float64
+	StartY          float64
+	DestX           float64
+	DestY           float64
+	StartAt         int64
+	LastAt          int64
+	EndAt           int64
+	Radius          float64
+	RequireBuff     uint32
+	IncludeMonsters bool
+	SkipOnMiss      bool
+	OnImpact        func(impactX, impactY, stopX, stopY int16) ActionResult
+	OnImpactTarget  func(targetID uint32, impactX, impactY, stopX, stopY int16) ActionResult
 }
 
 // PendingWallSlam schedules wall-slam damage+stun when a pushed target reaches the wall.
@@ -339,6 +365,7 @@ type BattleState struct {
 	BehaviorMu sync.Mutex // serializes per-tank ActorBehavior calls across WS & DelayedAction goroutines
 
 	StartTime      int64 // unix ms
+	LastTickMS     int64 // last authoritative TickAt timestamp (ms)
 	Deadline       int64 // unix ms
 	Duration       int64 // ms
 	Finished       bool
@@ -359,8 +386,10 @@ type BattleState struct {
 	Scores              [3]int32           // Scores[1]=camp1 kills/score, Scores[2]=camp2 kills/score
 	NPCs                map[uint32]*MapNPC // destructible map objects
 	Flags               []*MapFlag         // capture points for occupy maps (ModeType == 2)
-	Walls               []WallRect         // solid wall blocks â€” bullets collide with these
-	MoveWalls           []WallRect         // solid + water walls â€” tanks cannot move through these
+	Walls               []WallRect         // solid wall blocks — bullets collide with these
+	MoveWalls           []WallRect         // solid + water walls — tanks cannot move through these
+	BotMoveLocked       map[uint32]bool                  // refreshed before TickBots for MoveLockable windups/channels
+	FrozenCooldowns     map[uint32]*FrozenCooldownEntry  // per-target skill cooldowns/charge snapshots frozen during NoelBox captivity
 	AirDrops            []AirDropPoint     // air-drop spawn positions (chunk tag 5)
 	AirDropDueAt        int64              // unix ms for next periodic air drop
 	PendingAirDrops     []PendingAirDrop   // air-drops currently falling by parachute (1563 sent, waiting for 1556)
@@ -413,14 +442,16 @@ func (bs *BattleState) AddMember(charID uint32, hp int32, camp uint8, tankID uin
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	bs.States[charID] = &MemberState{
-		HP:        hp,
-		MaxHP:     hp,
-		Alive:     true,
-		Camp:      camp,
-		TankID:    tankID,
-		SpawnX:    spawnX,
-		SpawnY:    spawnY,
-		Cooldowns: make(map[uint8]int64),
+		HP:            hp,
+		MaxHP:         hp,
+		BaseMaxHP:     hp,
+		LastSyncMaxHP: hp,
+		Alive:         true,
+		Camp:          camp,
+		TankID:        tankID,
+		SpawnX:        spawnX,
+		SpawnY:        spawnY,
+		Cooldowns:     make(map[uint8]int64),
 	}
 }
 
@@ -489,11 +520,16 @@ func (bs *BattleState) AddMP(charID uint32, delta int32) (int32, bool) {
 	return s.MP, s.MP != before
 }
 
-func normalizeCooldownSlot(slotNo uint8) uint8 {
+// NormalizeCooldownSlot maps client alias slot 3 (R) to canonical cooldown slot 10.
+func NormalizeCooldownSlot(slotNo uint8) uint8 {
 	if slotNo == 3 {
 		return 10
 	}
 	return slotNo
+}
+
+func normalizeCooldownSlot(slotNo uint8) uint8 {
+	return NormalizeCooldownSlot(slotNo)
 }
 
 // IsSlotOnCooldown returns true if the given skill slot is still on cooldown.
@@ -739,16 +775,39 @@ func (bs *BattleState) GetBuildCombatMods(charID uint32) (float64, float64, floa
 	return s.BonusCDRPct, s.BasicLifesteal, s.SkillLifesteal
 }
 
+func isTurretTemplate(tpl uint32) bool {
+	return tpl == 20006 || tpl == 20008 || tpl == 20018 || tpl == 20017
+}
+
 // SetSlotCooldown records the server-side cooldown expiry for a skill slot (after CDR).
 // isStructureNPCLocked reports whether npc is a static/summoned structure or base/turret (not a monster/creep).
 func (bs *BattleState) isStructureNPCLocked(npc *MapNPC) bool {
 	if npc == nil {
 		return false
 	}
-	if npc.PvpKind != "" {
-		return npc.PvpKind == "totem" || npc.PvpKind == "energy_tower" || npc.PvpKind == "electric_tower" || npc.PvpKind == "barn"
+	if isTurretTemplate(npc.Template) || npc.Template == 353201 {
+		return true
 	}
-	return npc.Template == 20006 || npc.Template == 20017 || npc.Template == 353201 || (bs.Mode.PveState == nil && (npc.Type == 3 || npc.Type == 4))
+	if npc.PvpKind != "" {
+		switch npc.PvpKind {
+		case "totem", "energy_tower", "electric_tower", "barn":
+			return true
+		default:
+			return false
+		}
+	}
+	return bs.Mode.PveState == nil && (npc.Type == 3 || npc.Type == 4)
+}
+
+// isSummonedTankNPCLocked reports whether npc is a destructible entity created by a tank skill/passive (e.g. Kurumi clone, Strange shadow, Kakashi wood).
+func (bs *BattleState) isSummonedTankNPCLocked(npc *MapNPC) bool {
+	if npc == nil || npc.MaxHP < 0 {
+		return false
+	}
+	if isTurretTemplate(npc.Template) || npc.Template == 353201 {
+		return false
+	}
+	return npc.Type == 5 && (npc.OwnerID != 0 || npc.PvpKind == "shadow" || npc.PvpKind == "clone")
 }
 
 // isMonsterNPCLocked reports whether npc is a combat monster/minion/boss (excluding turrets, bases, obstacles, repair boxes, and totems).
@@ -756,7 +815,7 @@ func (bs *BattleState) isMonsterNPCLocked(npc *MapNPC) bool {
 	if npc == nil || npc.MaxHP < 0 {
 		return false
 	}
-	if npc.Template == 20006 || npc.Template == 20017 || npc.Template == 353201 || npc.Template == 329303 || npc.Template == 368402 {
+	if isTurretTemplate(npc.Template) || npc.Template == 353201 || npc.Template == 329303 || npc.Template == 368402 {
 		return false
 	}
 	if npc.PvpKind != "" {
@@ -773,6 +832,16 @@ func (bs *BattleState) isMonsterNPCLocked(npc *MapNPC) bool {
 	return npc.Type == 7 || (npc.Type == 6 && npc.Template == 20011)
 }
 
+func (bs *BattleState) isCombatTargetNPCLocked(npc *MapNPC) bool {
+	if npc == nil || npc.MaxHP <= 0 {
+		return false
+	}
+	if npc.Template == 329303 || npc.Template == 353201 || npc.Template == 368402 || npc.PvpKind == "barn" || npc.PvpKind == "tornado" || npc.PvpKind == "cow" {
+		return false
+	}
+	return npc.Type == 3 || npc.Type == 4 || npc.Type == 6 || npc.Type == 7 || bs.isMonsterNPCLocked(npc) || bs.isSummonedTankNPCLocked(npc) || isTurretTemplate(npc.Template)
+}
+
 // GetNPCSnapshots returns a lightweight position/health snapshot of living NPCs (turrets, bases, minions, PvP NPCs).
 func (bs *BattleState) GetNPCSnapshots() []ActorPosSnapshot {
 	if bs == nil {
@@ -780,6 +849,24 @@ func (bs *BattleState) GetNPCSnapshots() []ActorPosSnapshot {
 	}
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
+	now := bs.LastTickMS
+	if now == 0 {
+		now = time.Now().UnixMilli()
+	}
+	return bs.getNPCSnapshotsAtLocked(now)
+}
+
+// GetNPCSnapshotsAt returns NPC snapshots evaluated at an explicit timestamp nowMS.
+func (bs *BattleState) GetNPCSnapshotsAt(nowMS int64) []ActorPosSnapshot {
+	if bs == nil {
+		return nil
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	return bs.getNPCSnapshotsAtLocked(nowMS)
+}
+
+func (bs *BattleState) getNPCSnapshotsAtLocked(nowMS int64) []ActorPosSnapshot {
 	if len(bs.NPCs) == 0 {
 		return nil
 	}
@@ -791,16 +878,21 @@ func (bs *BattleState) GetNPCSnapshots() []ActorPosSnapshot {
 		if npc.Type != 3 && npc.Type != 4 && npc.Type != 6 && npc.Type != 7 && npc.PvpKind == "" {
 			continue
 		}
+		moveBlocked, attackBlocked, speedScale := CalcNPCMotionStateLocked(npc, nowMS)
 		snaps = append(snaps, ActorPosSnapshot{
-			ID:           npc.ID,
-			Camp:         npc.Camp,
-			X:            npc.X,
-			Y:            npc.Y,
-			HP:           npc.HP,
-			MaxHP:        npc.MaxHP,
-			Alive:        npc.Alive,
-			Untargetable: npc.Untargetable || npc.DamageImmune || bs.isBaseLockedByTurretsLocked(npc),
-			IsStructure:  !bs.isMonsterNPCLocked(npc),
+			ID:             npc.ID,
+			Camp:           npc.Camp,
+			X:              npc.X,
+			Y:              npc.Y,
+			HP:             npc.HP,
+			MaxHP:          npc.MaxHP,
+			Alive:          npc.Alive,
+			Untargetable:   npc.Untargetable || npc.DamageImmune || bs.isBaseLockedByTurretsLocked(npc),
+			IsStructure:    !bs.isMonsterNPCLocked(npc),
+			IsCombatTarget: bs.isCombatTargetNPCLocked(npc),
+			MoveBlocked:    moveBlocked,
+			AttackBlocked:  attackBlocked,
+			SpeedScale:     speedScale,
 		})
 	}
 	return snaps
@@ -845,6 +937,34 @@ func (bs *BattleState) GetEffectiveFireIntervalMS(charID uint32, nowMS int64) ui
 		iv = 1
 	}
 	return GetGamePace().ScaleFireRateMS(uint32(iv))
+}
+
+// SetSlotSkillID records the skill template ID associated with a skill slot (for wire cooldown restore).
+func (bs *BattleState) SetSlotSkillID(charID uint32, slotNo uint8, skillID uint32) {
+	if bs == nil || charID == 0 || skillID == 0 {
+		return
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if s, ok := bs.States[charID]; ok {
+		if s.SlotSkillIDs == nil {
+			s.SlotSkillIDs = make(map[uint8]uint32)
+		}
+		s.SlotSkillIDs[normalizeCooldownSlot(slotNo)] = skillID
+	}
+}
+
+// GetSlotSkillID returns the last recorded skill template ID for charID's slotNo.
+func (bs *BattleState) GetSlotSkillID(charID uint32, slotNo uint8) uint32 {
+	if bs == nil || charID == 0 {
+		return 0
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if s := bs.States[charID]; s != nil && s.SlotSkillIDs != nil {
+		return s.SlotSkillIDs[normalizeCooldownSlot(slotNo)]
+	}
+	return 0
 }
 
 // SetSlotCooldownExact records a slot cooldown without applying CDR scaling (e.g. slot 0 or fixed stack recast delay).
@@ -1051,6 +1171,19 @@ func (bs *BattleState) SetNPCIncomingDmgMult(id uint32, mult float64) {
 	}
 }
 
+// SetNPCDecay configures periodic 1s HP decay for a summoned MapNPC (e.g. 2% MaxHP/sec on Hulu turret 20017).
+func (bs *BattleState) SetNPCDecay(id uint32, pctPerSec float64, nowMS int64) {
+	if bs == nil || id == 0 || pctPerSec <= 0 {
+		return
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if npc, ok := bs.NPCs[id]; ok && npc != nil {
+		npc.DecayPctPerSec = pctPerSec
+		npc.DecayNextAt = nowMS + 1000
+	}
+}
+
 // RemoveNPC removes a temporary summoned NPC (e.g. expired/consumed Strange Shadow) from bs.NPCs.
 func (bs *BattleState) RemoveNPC(id uint32) {
 	if bs == nil || id == 0 {
@@ -1064,6 +1197,62 @@ func (bs *BattleState) RemoveNPC(id uint32) {
 			delete(bs.NPCs, id)
 		}
 	}
+}
+
+// SetNPCMove starts linear motion or stops/snaps a living MapNPC in BattleState.
+func (bs *BattleState) SetNPCMove(id uint32, destX, destY, speed int16, moveType uint8, nowMS int64) {
+	if bs == nil || id == 0 {
+		return
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if bs.NPCs == nil {
+		return
+	}
+	npc, ok := bs.NPCs[id]
+	if !ok || npc == nil || !npc.Alive {
+		return
+	}
+	if moveType == 5 {
+		npc.X = destX
+		npc.Y = destY
+		npc.MoveSpeed = 0
+		npc.MoveStartAt = 0
+		npc.MoveEndAt = 0
+		return
+	}
+	if speed <= 0 {
+		if npc.MoveSpeed > 0 {
+			bs.advanceNpcLinearMotionLocked(npc, nowMS)
+		}
+		npc.MoveSpeed = 0
+		npc.MoveStartAt = 0
+		npc.MoveEndAt = 0
+		return
+	}
+	if npc.MoveSpeed > 0 {
+		bs.advanceNpcLinearMotionLocked(npc, nowMS)
+	}
+	dist := math.Hypot(float64(destX-npc.X), float64(destY-npc.Y))
+	if dist < 1 {
+		npc.X = destX
+		npc.Y = destY
+		npc.MoveSpeed = 0
+		npc.MoveStartAt = 0
+		npc.MoveEndAt = 0
+		return
+	}
+	dur := int64(math.Round(dist * 1000.0 / float64(speed)))
+	if dur < 50 {
+		dur = 50
+	}
+	npc.MoveStartX = npc.X
+	npc.MoveStartY = npc.Y
+	npc.MoveDestX = destX
+	npc.MoveDestY = destY
+	npc.MoveStartAt = nowMS
+	npc.MoveEndAt = nowMS + dur
+	npc.MoveSpeed = speed
 }
 
 // GetActiveCooldowns returns slot -> endTimeMS for all skill slots still on cooldown at nowMS.
@@ -1081,6 +1270,84 @@ func (bs *BattleState) GetActiveCooldowns(memberID uint32, nowMS int64) map[uint
 		}
 	}
 	return out
+}
+
+// FrozenCooldownEntry holds remaining skill cooldown durations and optional behavior stack snapshot
+// frozen when a combatant enters NoelBox (329303).
+type FrozenCooldownEntry struct {
+	Slots      map[uint8]int64
+	SlotSkills map[uint8]uint32
+	BehSnap    interface{}
+}
+
+// FreezeActorCooldowns captures active skill slot cooldowns and optional behavior charge snapshot for targetID.
+func (bs *BattleState) FreezeActorCooldowns(targetID uint32, behSnap interface{}, nowMS int64) {
+	if bs == nil || targetID == 0 {
+		return
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if bs.FrozenCooldowns == nil {
+		bs.FrozenCooldowns = make(map[uint32]*FrozenCooldownEntry)
+	}
+	slots := make(map[uint8]int64)
+	slotSkills := make(map[uint8]uint32)
+	if s := bs.States[targetID]; s != nil && len(s.Cooldowns) > 0 {
+		for slot, endMS := range s.Cooldowns {
+			if endMS > nowMS {
+				slots[slot] = endMS - nowMS
+				if s.SlotSkillIDs != nil {
+					if sid := s.SlotSkillIDs[slot]; sid != 0 {
+						slotSkills[slot] = sid
+					}
+				}
+			}
+		}
+	}
+	bs.FrozenCooldowns[targetID] = &FrozenCooldownEntry{
+		Slots:      slots,
+		SlotSkills: slotSkills,
+		BehSnap:    behSnap,
+	}
+}
+
+// PopFrozenActorCooldowns restores targetID's previously frozen slot cooldowns starting from nowMS.
+func (bs *BattleState) PopFrozenActorCooldowns(targetID uint32, nowMS int64) (map[uint8]int64, interface{}, bool) {
+	if bs == nil || targetID == 0 {
+		return nil, nil, false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if bs.FrozenCooldowns == nil {
+		return nil, nil, false
+	}
+	entry, ok := bs.FrozenCooldowns[targetID]
+	if !ok || entry == nil {
+		return nil, nil, false
+	}
+	delete(bs.FrozenCooldowns, targetID)
+	s := bs.States[targetID]
+	if s == nil || !s.Alive {
+		return nil, nil, false
+	}
+	restored := make(map[uint8]int64, len(entry.Slots))
+	if s.Cooldowns == nil {
+		s.Cooldowns = make(map[uint8]int64, len(entry.Slots))
+	}
+	for slot, rem := range entry.Slots {
+		if rem > 0 {
+			endMS := nowMS + rem
+			s.Cooldowns[slot] = endMS
+			restored[slot] = endMS
+			if sid := entry.SlotSkills[slot]; sid != 0 {
+				if s.SlotSkillIDs == nil {
+					s.SlotSkillIDs = make(map[uint8]uint32)
+				}
+				s.SlotSkillIDs[slot] = sid
+			}
+		}
+	}
+	return restored, entry.BehSnap, true
 }
 
 // SetDamageImmune grants temporary damage immunity to charID.
@@ -1125,13 +1392,21 @@ func (bs *BattleState) getEffectivePhysAttackLocked(charID uint32, nowMS int64) 
 	if cfg := s.tankConfig(); cfg != nil {
 		base = cfg.Combat.Attack
 	}
-	return (base+float64(s.BonusATK))*(1+s.BonusPctATK+AttrBonusLocked(s, nowMS, AttrAllAtk, AttrPhysAtk)) + AttrFlatBonusLocked(s, nowMS, AttrAllAtk, AttrPhysAtk)
+	val := (base+float64(s.BonusATK))*(1+s.BonusPctATK+AttrBonusLocked(s, nowMS, AttrAllAtk, AttrPhysAtk)) + AttrFlatBonusLocked(s, nowMS, AttrAllAtk, AttrPhysAtk) + AttrLoanFlatBonusLocked(s, nowMS, AttrAllAtk)
+	if val < 0 {
+		return 0
+	}
+	return val
 }
 
 // GetEffectiveEnergyAttack returns charID's current EnergyAtk including TankConfig, build bonuses, and buffs.
 func (bs *BattleState) GetEffectiveEnergyAttack(charID uint32, nowMS int64) float64 {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
+	return bs.getEffectiveEnergyAttackLocked(charID, nowMS)
+}
+
+func (bs *BattleState) getEffectiveEnergyAttackLocked(charID uint32, nowMS int64) float64 {
 	s, ok := bs.States[charID]
 	if !ok {
 		return 0
@@ -1163,7 +1438,11 @@ func getEffectiveArmorLocked(s *MemberState, energy bool, nowMS int64) float64 {
 		bonusFlat = float64(s.BonusArmor)
 	}
 	pct := s.BonusPctArmor + AttrBonusLocked(s, nowMS, AttrAllArmor, armorParam)
-	return (base+bonusFlat)*(1+pct) + AttrFlatBonusLocked(s, nowMS, AttrAllArmor, armorParam)
+	var loan float64
+	if !energy {
+		loan = AttrLoanFlatBonusLocked(s, nowMS, AttrAllArmor)
+	}
+	return (base+bonusFlat)*(1+pct) + AttrFlatBonusLocked(s, nowMS, AttrAllArmor, armorParam) + loan
 }
 
 // GetEffectivePhysArmor returns charID's current physical Armor including TankConfig, build bonuses, and buffs.
@@ -1182,10 +1461,15 @@ func (bs *BattleState) GetEffectiveEnergyArmor(charID uint32, nowMS int64) float
 
 // AddShield adds (or subtracts when negative) shield HP to charID and returns the new shield total.
 func (bs *BattleState) AddShield(charID uint32, amount int32, maxHPPct float64) (int32, bool) {
+	return bs.AddShieldAt(charID, amount, maxHPPct, time.Now().UnixMilli())
+}
+
+// AddShieldAt adds (or subtracts when negative) shield HP to charID at nowMS and returns the new shield total.
+func (bs *BattleState) AddShieldAt(charID uint32, amount int32, maxHPPct float64, nowMS int64) (int32, bool) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	s, ok := bs.States[charID]
-	if !ok {
+	if !ok || (amount >= 0 && maxHPPct >= 0 && hasActiveBuffTemplateLocked(s, 329304, nowMS)) {
 		return 0, false
 	}
 	add := amount
@@ -1228,8 +1512,39 @@ func (bs *BattleState) AddShield(charID uint32, amount int32, maxHPPct float64) 
 		s.Shield = sumShieldBuckets(s.ShieldBuckets)
 		return s.Shield, true
 	}
+	if add > 0 {
+		add = applyShieldReductionLocked(s, add, nowMS)
+		if add <= 0 {
+			return s.Shield, false
+		}
+	}
 	s.Shield += add
 	return s.Shield, true
+}
+
+func applyShieldReductionLocked(s *MemberState, add int32, nowMS int64) int32 {
+	if s == nil || add <= 0 {
+		return add
+	}
+	if hasActiveBuffTemplateLocked(s, 382213, nowMS) {
+		return 0
+	}
+	scale := 1.0
+	if hasActiveBuffTemplateLocked(s, 321114, nowMS) ||
+		hasActiveBuffTemplateLocked(s, 375309, nowMS) ||
+		hasActiveBuffTemplateLocked(s, 376421, nowMS) ||
+		hasActiveBuffTemplateLocked(s, 356322, nowMS) ||
+		hasActiveBuffTemplateLocked(s, 485322, nowMS) ||
+		hasActiveBuffTemplateLocked(s, 486322, nowMS) {
+		scale *= 0.5
+	}
+	if hasActiveBuffTemplateLocked(s, 361112, nowMS) {
+		scale *= 0.7
+	}
+	if scale == 1.0 {
+		return add
+	}
+	return int32(math.Round(float64(add) * scale))
 }
 
 // AddNamedShield registers or replaces an independent buff-linked shield bucket on charID and updates total Shield.
@@ -1245,12 +1560,15 @@ func (bs *BattleState) AddNamedShieldEx(charID, casterID, templateID uint32, amo
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	s, ok := bs.States[charID]
-	if !ok || !s.Alive {
+	if !ok || !s.Alive || hasActiveBuffTemplateLocked(s, 329304, nowMS) {
 		return 0, false
 	}
 	add := amount
 	if maxHPPct != 0 {
 		add += int32(math.Round(float64(s.MaxHP) * maxHPPct))
+	}
+	if add > 0 {
+		add = applyShieldReductionLocked(s, add, nowMS)
 	}
 	if add <= 0 {
 		return s.Shield, false
@@ -1284,6 +1602,38 @@ func (bs *BattleState) AddNamedShieldEx(charID, casterID, templateID uint32, amo
 	s.ShieldBuckets = kept
 	s.Shield = unnamed + sumShieldBuckets(kept)
 	return s.Shield, true
+}
+
+// HasNamedShield reports whether charID has an active ShieldBucket for templateID with Remaining > 0.
+func (bs *BattleState) HasNamedShield(charID, templateID uint32, nowMS int64) bool {
+	if bs == nil || templateID == 0 {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s := bs.States[charID]
+	if s == nil {
+		return false
+	}
+	for _, b := range s.ShieldBuckets {
+		if b.TemplateID == templateID && b.Remaining > 0 && (b.ExpiresAt == 0 || nowMS < b.ExpiresAt) {
+			return true
+		}
+	}
+	return false
+}
+
+// GetMemberShield returns a member's current total Shield HP safely.
+func (bs *BattleState) GetMemberShield(charID uint32) int32 {
+	if bs == nil {
+		return 0
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if s := bs.States[charID]; s != nil {
+		return s.Shield
+	}
+	return 0
 }
 
 // ConvertNamedShieldToHP converts up to amount+MaxHP*maxHPPct from templateID's active shield bucket into HP heal.
@@ -1332,6 +1682,47 @@ func (bs *BattleState) ConvertNamedShieldToHP(charID, templateID uint32, amount 
 	s.Shield = unnamed + sumShieldBuckets(kept)
 	healed := bs.ApplyHealLocked(charID, conv, charID, nowMS, nil)
 	return s.Shield, healed, s.HP, depleted, true
+}
+
+// ShrinkNamedShield reduces up to amount from templateID's active shield bucket without healing HP.
+func (bs *BattleState) ShrinkNamedShield(charID, templateID uint32, amount int32, nowMS int64) (newShield int32, depleted, ok bool) {
+	if bs == nil || amount <= 0 {
+		return 0, false, false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	s, exists := bs.States[charID]
+	if !exists || !s.Alive {
+		return 0, false, false
+	}
+	prevNamed := sumShieldBuckets(s.ShieldBuckets)
+	unnamed := s.Shield - prevNamed
+	if unnamed < 0 {
+		unnamed = 0
+	}
+	var drained int32
+	kept := make([]ShieldBucket, 0, len(s.ShieldBuckets))
+	for _, b := range s.ShieldBuckets {
+		if b.TemplateID == templateID && b.Remaining > 0 && (b.ExpiresAt == 0 || nowMS <= b.ExpiresAt) && drained < amount {
+			take := amount - drained
+			if take > b.Remaining {
+				take = b.Remaining
+			}
+			b.Remaining -= take
+			drained += take
+			if b.Remaining <= 0 {
+				depleted = true
+				continue
+			}
+		}
+		kept = append(kept, b)
+	}
+	if drained <= 0 {
+		return s.Shield, false, false
+	}
+	s.ShieldBuckets = kept
+	s.Shield = unnamed + sumShieldBuckets(kept)
+	return s.Shield, depleted, true
 }
 
 func sumShieldBuckets(buckets []ShieldBucket) int32 {
@@ -1602,7 +1993,7 @@ func IsWoundedLocked(state *MemberState, now int64) bool {
 // ApplyHealLocked heals targetID using CalculateHeal (outgoing/incoming modifiers + wound -30%).
 func (bs *BattleState) ApplyHealLocked(targetID uint32, rawHeal int32, casterID uint32, now int64, result *TickResult) int32 {
 	target := bs.States[targetID]
-	if target == nil || !target.Alive || rawHeal <= 0 {
+	if target == nil || !target.Alive || rawHeal <= 0 || hasActiveBuffTemplateLocked(target, 344104, now) || hasActiveBuffTemplateLocked(target, 329304, now) {
 		return 0
 	}
 	var outBonus, inBonus float64
@@ -1642,13 +2033,46 @@ func (bs *BattleState) ApplyHealLocked(targetID uint32, rawHeal int32, casterID 
 }
 
 // AddBullet registers a bullet for tracking.
+// resolveHomingTargetLocked resolves whether a homing bullet's locked target still exists
+// on the map, whether it is alive, and its current/death coordinates.
+func (bs *BattleState) resolveHomingTargetLocked(targetID uint32, positions map[uint32]*MemberPos) (exists bool, alive bool, x int16, y int16) {
+	if ts := bs.States[targetID]; ts != nil {
+		pos := positions[targetID]
+		if pos == nil {
+			return false, false, 0, 0
+		}
+		return true, ts.Alive, pos.X, pos.Y
+	}
+	if npc := bs.NPCs[targetID]; npc != nil {
+		return true, npc.Alive, npc.X, npc.Y
+	}
+	return false, false, 0, 0
+}
+
 func (bs *BattleState) AddBullet(bullet *BulletFlight) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
-	if bullet.ReturnToCaster && bullet.LifeMS > 0 && bullet.MaxEndAt == 0 {
+	if (bullet.ReturnToCaster || bullet.Template == thorSkillE || bullet.Template == thorSkillEChain || bullet.Template == giongSkillSpace || bullet.Template == 332211) && bullet.LifeMS > 0 && bullet.MaxEndAt == 0 {
 		bullet.MaxEndAt = bullet.StartTime + bullet.LifeMS
 	}
+	if bullet.OwnerGen == 0 {
+		if owner := bs.States[bullet.OwnerID]; owner != nil {
+			bullet.OwnerGen = owner.Generation + 1
+		}
+	}
 	bs.Bullets[bullet.ID] = bullet
+}
+
+// RemoveBullets deletes active bullets by ID under BattleState lock.
+func (bs *BattleState) RemoveBullets(ids []uint32) {
+	if bs == nil || len(ids) == 0 {
+		return
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	for _, id := range ids {
+		delete(bs.Bullets, id)
+	}
 }
 
 // AddAbsorbWave registers a moving projectile-absorbing wave (e.g. Aquaman E).
@@ -1804,9 +2228,16 @@ type BulletHitEvent struct {
 	TargetY              int16
 	HitX                 int16
 	HitY                 int16
+	PreHP                int32
+	HPLoss               int32
+	SkipDirectDamage     bool
 	ShieldBlocked        bool
 	NonTankTarget        bool
+	NonTankMonster       bool
 	TargetHasPassiveMark bool
+	ChainVisited         map[uint32]bool
+	ChainHop             int
+	OwnerGen             uint32
 }
 
 // ProjectileBlockEvent notifies defender behavior when a projectile is blocked (e.g. Zoro R 351401).
@@ -1821,12 +2252,22 @@ type ProjectileBlockEvent struct {
 
 // DashImpactHitEvent invokes a DashImpact's callback outside bs.mu.
 type DashImpactHitEvent struct {
-	OwnerID uint32
-	ImpactX int16
-	ImpactY int16
-	StopX   int16
-	StopY   int16
-	Run     func(impactX, impactY, stopX, stopY int16) ActionResult
+	OwnerID   uint32
+	TargetID  uint32
+	ImpactX   int16
+	ImpactY   int16
+	StopX     int16
+	StopY     int16
+	Run       func(impactX, impactY, stopX, stopY int16) ActionResult
+	RunTarget func(targetID uint32, impactX, impactY, stopX, stopY int16) ActionResult
+}
+
+// ForcedBasicEvent requests handler dispatch of a taunt-forced slot 0 basic attack.
+type ForcedBasicEvent struct {
+	AttackerID uint32
+	TargetID   uint32
+	DestX      int16
+	DestY      int16
 }
 
 // TakeDamageEvent notifies a victim's behavior when they take damage.
@@ -1908,35 +2349,47 @@ var baseModeLevelTable = [21]battleLevelStep{
 	{ExpNeeded: 0, MaxHpRate: 3.315701, AtkRate: 3.315701, CdrRate: 0.60},
 }
 
+// AreaTargetOutcome captures post-defense actual damage dealt and lethality for a single AoE hit target.
+type AreaTargetOutcome struct {
+	TargetID    uint32
+	TargetGen   uint32
+	ActualDmg   int32
+	Killed      bool
+	IsNPC       bool
+	IsStructure bool
+}
+
 type TickResult struct {
-	HpChanges         []HpChangeEvent
-	MpChanges         []MpChangeEvent     // for m_mpVec in 1564
-	HpDeltas          []HpDeltaEvent      // for msg 1605 fly text
-	ShieldChanges     []ShieldChangeEvent // for m_shieldVec in 1564
-	Deaths            []DeathEvent
-	BlownBullets      []BlownBulletEvent
-	BulletSteers      []BulletSteerEvent // msg 1562 homing/boomerang course updates
-	ExpiredIDs        []uint32           // bullet IDs that expired (missed)
-	Respawns          []RespawnEvent
-	NPCDamages        []NPCDamageEvent
-	FlagSnapshot      []FlagWireEvent
-	FlagScores        []FlagScoreEvent
-	Buffs             []BuffEvent
-	AttrChanges       []AttrChangeEvent  // for msg 1560 speed/fire-interval/max_hp sync
-	BattleLevelEvents []BattleLevelEvent // for msg 1595
-	BattleExpEvents   []BattleExpEvent   // for msg 1585
-	Moves             []MoveEvent        // forced displacements (e.g. knockback/pull)
-	AddDrops          []AddDropEvent     // for msg 1556 map drops
-	AddedNPCs         []*MapNPC          // for msg 1556 newly spawned PvE NPCs/Bosses
-	RemovedObjects    []uint32           // for msg 1564 m_delVec
-	TurretFires       []TurretFireEvent  // for msg 1564 m_fireVec
-	BulletHits        []BulletHitEvent
-	ProjectileBlocks  []ProjectileBlockEvent
-	AreaNPCsHit       int
-	AreaHitMonsters   []uint32
-	AreaHPLossHits    int
-	DashImpactHits    []DashImpactHitEvent
-	TakeDamages       []TakeDamageEvent
+	HpChanges          []HpChangeEvent
+	MpChanges          []MpChangeEvent     // for m_mpVec in 1564
+	HpDeltas           []HpDeltaEvent      // for msg 1605 fly text
+	ShieldChanges      []ShieldChangeEvent // for m_shieldVec in 1564
+	Deaths             []DeathEvent
+	BlownBullets       []BlownBulletEvent
+	BulletSteers       []BulletSteerEvent // msg 1562 homing/boomerang course updates
+	ExpiredIDs         []uint32           // bullet IDs that expired (missed)
+	Respawns           []RespawnEvent
+	NPCDamages         []NPCDamageEvent
+	FlagSnapshot       []FlagWireEvent
+	FlagScores         []FlagScoreEvent
+	Buffs              []BuffEvent
+	AttrChanges        []AttrChangeEvent  // for msg 1560 speed/fire-interval/max_hp sync
+	BattleLevelEvents  []BattleLevelEvent // for msg 1595
+	BattleExpEvents    []BattleExpEvent   // for msg 1585
+	Moves              []MoveEvent        // forced displacements (e.g. knockback/pull)
+	AddDrops           []AddDropEvent     // for msg 1556 map drops
+	AddedNPCs          []*MapNPC          // for msg 1556 newly spawned PvE NPCs/Bosses
+	RemovedObjects     []uint32           // for msg 1564 m_delVec
+	TurretFires        []TurretFireEvent  // for msg 1564 m_fireVec
+	BulletHits         []BulletHitEvent
+	ProjectileBlocks   []ProjectileBlockEvent
+	AreaNPCsHit        int
+	AreaHitMonsters    []uint32
+	AreaHPLossHits     int
+	AreaTargetOutcomes []AreaTargetOutcome
+	DashImpactHits     []DashImpactHitEvent
+	ForcedBasicAttacks []ForcedBasicEvent
+	TakeDamages        []TakeDamageEvent
 	KillBanners       []KillBannerEvent
 	ModeAnnouncements []string
 	PortalSyncs       []PortalWire
@@ -2109,13 +2562,25 @@ func (bs *BattleState) handlePlayerKillDeathLocked(victimID, killerID, skillTpl 
 	state.Alive = false
 	state.Deaths++
 	elapsed := nowMS - bs.StartTime
+	var respawnDelayMS int64
 	switch {
 	case bs.ModeType == 4 || bs.MapID == 30 || bs.MapID == 40:
-		state.RespawnAt = 0 // Death mode: no respawn
+		respawnDelayMS = 0 // Death mode: no respawn
 	case bs.ModeType == 1 || bs.MapID == 12 || bs.MapID == 14 || bs.MapID == 50 || bs.MapID == 70 || bs.MapID == 169 || bs.MapID == 174 || bs.MapID == 333:
-		state.RespawnAt = nowMS + RespawnDelay(elapsed)
+		respawnDelayMS = RespawnDelay(elapsed)
 	default:
-		state.RespawnAt = nowMS + 5000
+		respawnDelayMS = 5000
+	}
+	var finalRespawnDelayMS int64
+	if respawnDelayMS > 0 {
+		respawnFactor := 1.0 + AttrBonusLocked(state, nowMS, AttrRespawnTime)
+		if respawnFactor < 0.1 {
+			respawnFactor = 0.1
+		}
+		finalRespawnDelayMS = int64(math.Round(float64(respawnDelayMS) * respawnFactor))
+		state.RespawnAt = nowMS + finalRespawnDelayMS
+	} else {
+		state.RespawnAt = 0
 	}
 	var oniMarkCasters []uint32
 	for _, b := range state.ActiveBuffs {
@@ -2124,6 +2589,9 @@ func (bs *BattleState) handlePlayerKillDeathLocked(victimID, killerID, skillTpl 
 		}
 	}
 	ClearBuffsOnDeathLocked(state, victimID, result)
+	if bs.FrozenCooldowns != nil {
+		delete(bs.FrozenCooldowns, victimID)
+	}
 	if spawnDrop {
 		bs.SpawnDropAtLocked(px, py, 0.30, result)
 	}
@@ -2146,6 +2614,7 @@ func (bs *BattleState) handlePlayerKillDeathLocked(victimID, killerID, skillTpl 
 		Y:              py,
 		AssistIDs:      assistIDs,
 		OniMarkCasters: oniMarkCasters,
+		RespawnDelayMS: finalRespawnDelayMS,
 	})
 	if bs.ModeType == 4 {
 		var a1, a2 uint32
@@ -2219,7 +2688,12 @@ func (bs *BattleState) grantBattleExpLocked(charID uint32, amount uint32, x, y i
 		oldStep := baseModeLevelTable[oldLevel]
 		newStep := baseModeLevelTable[s.BattleLevel]
 		factor := (1.0 + newStep.MaxHpRate) / (1.0 + oldStep.MaxHpRate)
+		if s.BaseMaxHP <= 0 {
+			s.BaseMaxHP = s.MaxHP
+		}
+		s.BaseMaxHP = int32(math.Ceil(float64(s.BaseMaxHP) * factor))
 		s.MaxHP = int32(math.Ceil(float64(s.MaxHP) * factor))
+		s.LastSyncMaxHP = s.MaxHP
 		s.HP = int32(math.Ceil(float64(s.HP) * factor))
 		if s.HP > s.MaxHP {
 			s.HP = s.MaxHP
@@ -2290,6 +2764,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 	if bs.Finished {
 		return result
 	}
+	bs.LastTickMS = now
 
 	// --- Clear 3s match-start intro buffs once introUntil elapses ---
 	if bs.IntroUntil > 0 && !bs.IntroCleared && now >= bs.IntroUntil {
@@ -2316,11 +2791,15 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 		}
 	}
 
+	// --- Taunt forced walk & basic attack tracking (players, bots & monsters) ---
+	bs.tickTauntsLocked(positions, now, &result)
+
 	// --- Mode & map feature ticks ---
 	bs.tickModesLocked(positions, now, &result)
 	if bs.Finished {
 		return result
 	}
+	bs.LastTickMS = now
 
 	// --- Clear 3s match-start intro buffs once introUntil elapses ---
 	if bs.IntroUntil > 0 && !bs.IntroCleared && now >= bs.IntroUntil {
@@ -2340,6 +2819,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 	if bs.Finished {
 		return result
 	}
+	bs.LastTickMS = now
 
 	// Process delayed ElectricTower (Map 21) chain zaps (150 true damage 1000ms after hit)
 	bs.tickPendingElectricZapsLocked(positions, now, &result)
@@ -2464,8 +2944,12 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 			currY := d.StartY + (d.DestY-d.StartY)*currFrac
 
 			bestFrac := 2.0
+			var hitTargetID uint32
 			for memberID, state := range bs.States {
 				if !state.Alive || state.Camp == d.Camp || memberID == d.OwnerID {
+					continue
+				}
+				if isAreaExiledOrStasisLocked(state, now) || hasActiveBuffTemplateLocked(state, 364409, now) || hasActiveBuffTemplateLocked(state, 354121, now) || hasActiveBuffTemplateLocked(state, 309202, now) || hasActiveBuffTemplateLocked(state, 316107, now) {
 					continue
 				}
 				pos := positions[memberID]
@@ -2474,41 +2958,63 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 				}
 				if hit, frac := SegmentCircleContact(prevX, prevY, currX, currY, float64(pos.X), float64(pos.Y), d.Radius); hit && frac < bestFrac {
 					bestFrac = frac
+					hitTargetID = memberID
+				}
+			}
+			if d.IncludeMonsters {
+				for npcID, npc := range bs.NPCs {
+					if npc == nil || !npc.Alive || npc.Camp == d.Camp || npc.DamageImmune || npc.Untargetable || npc.MaxHP <= 0 {
+						continue
+					}
+					if !bs.isMonsterNPCLocked(npc) && !bs.isSummonedTankNPCLocked(npc) {
+						continue
+					}
+					npcHalf := math.Max(float64(npc.Width), float64(npc.Height)) / 2.0
+					contactR := math.Max(d.Radius, npcHalf)
+					if hit, frac := SegmentCircleContact(prevX, prevY, currX, currY, float64(npc.X), float64(npc.Y), contactR); hit && frac < bestFrac {
+						bestFrac = frac
+						hitTargetID = npcID
+					}
 				}
 			}
 			if bestFrac <= 1.0 {
 				ix := int16(math.Round(prevX + (currX-prevX)*bestFrac))
 				iy := int16(math.Round(prevY + (currY-prevY)*bestFrac))
-				sx, sy := ClearTankLanding(bs.MoveWalls, int16(math.Round(prevX)), int16(math.Round(prevY)), ix, iy, bs.MapBounds)
+				sx, sy := ClearTankLanding(bs.MoveWalls, int16(math.Round(d.StartX)), int16(math.Round(d.StartY)), ix, iy, bs.MapBounds)
 				result.Moves = append(result.Moves, MoveEvent{
 					TargetID: d.OwnerID,
 					DestX:    sx,
 					DestY:    sy,
 					Speed:    0,
 					MoveType: 5,
+					SendStop: true,
 				})
-				if d.OnImpact != nil {
+				if d.OnImpact != nil || d.OnImpactTarget != nil {
 					result.DashImpactHits = append(result.DashImpactHits, DashImpactHitEvent{
-						OwnerID: d.OwnerID,
-						ImpactX: ix,
-						ImpactY: iy,
-						StopX:   sx,
-						StopY:   sy,
-						Run:     d.OnImpact,
+						OwnerID:   d.OwnerID,
+						TargetID:  hitTargetID,
+						ImpactX:   ix,
+						ImpactY:   iy,
+						StopX:     sx,
+						StopY:     sy,
+						Run:       d.OnImpact,
+						RunTarget: d.OnImpactTarget,
 					})
 				}
 				continue
 			}
 			if now >= d.EndAt {
-				if d.OnImpact != nil && !d.SkipOnMiss {
+				if (d.OnImpact != nil || d.OnImpactTarget != nil) && !d.SkipOnMiss {
 					dx, dy := int16(math.Round(d.DestX)), int16(math.Round(d.DestY))
 					result.DashImpactHits = append(result.DashImpactHits, DashImpactHitEvent{
-						OwnerID: d.OwnerID,
-						ImpactX: dx,
-						ImpactY: dy,
-						StopX:   dx,
-						StopY:   dy,
-						Run:     d.OnImpact,
+						OwnerID:   d.OwnerID,
+						TargetID:  0,
+						ImpactX:   dx,
+						ImpactY:   dy,
+						StopX:     dx,
+						StopY:     dy,
+						Run:       d.OnImpact,
+						RunTarget: d.OnImpactTarget,
 					})
 				}
 				continue
@@ -2539,6 +3045,46 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 			kept = append(kept, w)
 		}
 		bs.AbsorbWaves = kept
+	}
+
+	// --- Periodic HP decay & summoned shadow motion on MapNPCs ---
+	for npcID, npc := range bs.NPCs {
+		if npc == nil || !npc.Alive {
+			continue
+		}
+		if npc.PvpKind == "shadow" && npc.MoveSpeed > 0 {
+			bs.advanceNpcLinearMotionLocked(npc, now)
+		}
+		if npc.MaxHP <= 0 || npc.DecayPctPerSec <= 0 || now < npc.DecayNextAt {
+			continue
+		}
+		npc.DecayNextAt += 1000
+		if npc.DecayNextAt <= now {
+			npc.DecayNextAt = now + 1000
+		}
+		loss := int32(math.Round(float64(npc.MaxHP) * npc.DecayPctPerSec))
+		if loss < 1 {
+			loss = 1
+		}
+		npc.HP -= loss
+		if npc.HP < 0 {
+			npc.HP = 0
+		}
+		result.HpChanges = append(result.HpChanges, HpChangeEvent{
+			ObjID: npcID,
+			HP:    npc.HP,
+		})
+		if npc.HP == 0 {
+			npc.Alive = false
+			result.NPCDamages = append(result.NPCDamages, NPCDamageEvent{
+				NpcID: npcID,
+				HP:    0,
+				Dead:  true,
+				X:     npc.X,
+				Y:     npc.Y,
+			})
+			result.RemovedObjects = append(result.RemovedObjects, npcID)
+		}
 	}
 
 	// --- Process bullets ---
@@ -2583,24 +3129,85 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 			}
 			stepDist := bullet.Speed * float64(now-prevTime) / 1000.0
 			dist := math.Hypot(bullet.DestX-pxPrev, bullet.DestY-pyPrev)
-			if dist <= stepDist+1.0 {
+			if dist <= stepDist+1.0 || (bullet.HitRadius > 0 && dist <= bullet.HitRadius) {
 				reachedReturnEnd = true
 			} else if bullet.MaxEndAt > 0 && now >= bullet.MaxEndAt {
 				expired = true
 			} else {
 				expired = false
+				currTime = now
 			}
 		} else if bullet.TargetID != 0 {
-			if ts := bs.States[bullet.TargetID]; ts != nil && ts.Alive {
-				if tpos := positions[bullet.TargetID]; tpos != nil {
+			exists, alive, tx, ty := bs.resolveHomingTargetLocked(bullet.TargetID, positions)
+			if !exists {
+				if bullet.HomingInterceptable {
+					expired = true
+				} else {
+					expiredIDs = append(expiredIDs, bulletID)
+					continue
+				}
+			} else if !alive {
+				if bullet.HomingInterceptable {
+					expired = true
+				} else {
 					bullet.StartX = pxPrev
 					bullet.StartY = pyPrev
 					bullet.StartTime = prevTime
-					bullet.DestX = float64(tpos.X)
-					bullet.DestY = float64(tpos.Y)
+					if bullet.DestX != float64(tx) || bullet.DestY != float64(ty) {
+						bullet.DestX = float64(tx)
+						bullet.DestY = float64(ty)
+						result.BulletSteers = append(result.BulletSteers, BulletSteerEvent{
+							BulletID: bulletID,
+							StartX:   int16(math.Round(pxPrev)),
+							StartY:   int16(math.Round(pyPrev)),
+							DestX:    tx,
+							DestY:    ty,
+						})
+					}
+					bullet.TargetID = 0
+					bullet.HomingDeadStop = true
+					bullet.BlowOnEnd = false
+					bullet.ExplodeOnExpire = false
+					dist := math.Hypot(bullet.DestX-pxPrev, bullet.DestY-pyPrev)
+					stepDist := bullet.Speed * float64(now-prevTime) / 1000.0
+					if dist <= stepDist+1.0 || (bullet.MaxEndAt > 0 && now >= bullet.MaxEndAt) {
+						reachedReturnEnd = true
+					} else {
+						if bullet.Speed > 0 {
+							remMS := int64(math.Ceil(dist/bullet.Speed*1000.0)) + TickIntervalMS
+							if bullet.MaxEndAt > 0 && prevTime+remMS > bullet.MaxEndAt {
+								remMS = bullet.MaxEndAt - prevTime
+								if remMS < 1 {
+									remMS = 1
+								}
+							}
+							bullet.LifeMS = remMS
+						}
+						expired = false
+						currTime = now
+					}
 				}
-			} else if bullet.HomingInterceptable {
-				expired = true
+			} else {
+				bullet.StartX = pxPrev
+				bullet.StartY = pyPrev
+				bullet.StartTime = prevTime
+				if bullet.DestX != float64(tx) || bullet.DestY != float64(ty) {
+					bullet.DestX = float64(tx)
+					bullet.DestY = float64(ty)
+					result.BulletSteers = append(result.BulletSteers, BulletSteerEvent{
+						BulletID: bulletID,
+						StartX:   int16(math.Round(pxPrev)),
+						StartY:   int16(math.Round(pyPrev)),
+						DestX:    tx,
+						DestY:    ty,
+					})
+				}
+				if bullet.MaxEndAt > 0 && now >= bullet.MaxEndAt {
+					expired = true
+				} else {
+					expired = false
+					currTime = now
+				}
 			}
 		}
 		bx, by := bullet.BulletPos(currTime)
@@ -2609,33 +3216,108 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 			expired = true
 		}
 
-		// 0. Check moving projectile-absorbing waves (e.g. Aquaman E 385201)
-		absorbed := false
-		for _, w := range bs.AbsorbWaves {
-			if bullet.Camp == w.Camp {
-				continue
-			}
-			dur := float64(w.EndAt - w.StartAt)
-			frac := 1.0
-			if dur > 0 {
-				frac = float64(now-w.StartAt) / dur
-				if frac < 0 {
-					frac = 0
-				} else if frac > 1 {
-					frac = 1
+		contactR := HitboxRadius
+		if bullet.HitRadius > 0 {
+			contactR = bullet.HitRadius
+		}
+		type playerHitInfo struct {
+			ID   uint32
+			Frac float64
+		}
+		var allyHits []playerHitInfo
+		if bullet.AllyHealMult > 0 && bullet.Power > 0 {
+			for memberID, state := range bs.States {
+				if !state.Alive || state.Camp != bullet.Camp || memberID == bullet.OwnerID {
+					continue
+				}
+				if isAreaExiledOrStasisLocked(state, now) || hasActiveBuffTemplateLocked(state, 364409, now) || hasActiveBuffTemplateLocked(state, 354121, now) || hasActiveBuffTemplateLocked(state, 309202, now) || hasActiveBuffTemplateLocked(state, 316107, now) {
+					continue
+				}
+				if bullet.HitTargets != nil && bullet.HitTargets[memberID] {
+					continue
+				}
+				pos := positions[memberID]
+				if pos == nil {
+					continue
+				}
+				if hit, frac := SegmentCircleContact(pxPrev, pyPrev, bx, by, float64(pos.X), float64(pos.Y), contactR); hit {
+					allyHits = append(allyHits, playerHitInfo{ID: memberID, Frac: frac})
 				}
 			}
-			wx := w.StartX + (w.DestX-w.StartX)*frac
-			wy := w.StartY + (w.DestY-w.StartY)*frac
-			if hit, _ := SegmentCircleContact(pxPrev, pyPrev, bx, by, wx, wy, w.Radius); hit {
-				result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
-				hitBullets = append(hitBullets, bulletID)
-				expiredIDs = append(expiredIDs, bulletID)
-				absorbed = true
-				break
+		}
+		applyAllyHealsUpTo := func(maxFrac float64) {
+			if len(allyHits) == 0 || bullet.AllyHealMult <= 0 || bullet.Power <= 0 {
+				return
+			}
+			healPower := bullet.Power
+			if !bullet.RawFixed {
+				if atk, ok := bs.States[bullet.OwnerID]; ok {
+					healPower = atk.aoeBaseRaw(bullet.Power, 1.0, bullet.School, now)
+				}
+			}
+			rawHeal := int32(math.Round(healPower * bullet.AllyHealMult))
+			if rawHeal <= 0 {
+				return
+			}
+			for _, ah := range allyHits {
+				if ah.Frac > maxFrac {
+					continue
+				}
+				if bullet.HitTargets == nil {
+					bullet.HitTargets = make(map[uint32]bool)
+				}
+				if bullet.HitTargets[ah.ID] {
+					continue
+				}
+				bullet.HitTargets[ah.ID] = true
+				bs.ApplyHealLocked(ah.ID, rawHeal, bullet.OwnerID, now, &result)
+			}
+		}
+
+		// 0. Check moving projectile-absorbing waves (e.g. Aquaman E 385201)
+		absorbed := false
+		absorbFrac := 2.0
+		if !(bullet.IgnoreActors && bullet.SkipProjectileBlock) {
+			for _, w := range bs.AbsorbWaves {
+				if bullet.Camp == w.Camp {
+					continue
+				}
+				dur := float64(w.EndAt - w.StartAt)
+				frac := 1.0
+				if dur > 0 {
+					frac = float64(now-w.StartAt) / dur
+					if frac < 0 {
+						frac = 0
+					} else if frac > 1 {
+						frac = 1
+					}
+				}
+				wx := w.StartX + (w.DestX-w.StartX)*frac
+				wy := w.StartY + (w.DestY-w.StartY)*frac
+				if hit, f := SegmentCircleContact(pxPrev, pyPrev, bx, by, wx, wy, w.Radius); hit {
+					if !absorbed || f < absorbFrac {
+						absorbed = true
+						absorbFrac = f
+						if bullet.OnBlocked != nil {
+							blkFn := bullet.OnBlocked
+							result.DashImpactHits = append(result.DashImpactHits, DashImpactHitEvent{
+								OwnerID: bullet.OwnerID,
+								ImpactX: int16(math.Round(wx)),
+								ImpactY: int16(math.Round(wy)),
+								Run: func(_, _, _, _ int16) ActionResult {
+									return blkFn()
+								},
+							})
+						}
+					}
+				}
 			}
 		}
 		if absorbed {
+			applyAllyHealsUpTo(absorbFrac)
+			result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
+			hitBullets = append(hitBullets, bulletID)
+			expiredIDs = append(expiredIDs, bulletID)
 			continue
 		}
 
@@ -2647,54 +3329,48 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 		}
 
 		// 2. Find enemy player hits along segment
-		type playerHitInfo struct {
-			ID   uint32
-			Frac float64
-		}
 		var hitPlayers []playerHitInfo
 		var firstPlayerFrac float64 = 2.0
-		for memberID, state := range bs.States {
-			if !state.Alive || state.Camp == bullet.Camp || memberID == bullet.OwnerID {
-				continue
-			}
-			if hasActiveBuffTemplateLocked(state, 371306, now) || hasActiveBuffTemplateLocked(state, 371401, now) || hasActiveBuffTemplateLocked(state, 367303, now) || hasActiveBuffTemplateLocked(state, 357402, now) {
-				continue
-			}
-			if bullet.TargetID != 0 && !bullet.HomingInterceptable && memberID != bullet.TargetID {
-				continue // Python: homing missile only hits its locked target unless interceptable
-			}
-			if bullet.HitTargets != nil && bullet.HitTargets[memberID] {
-				continue // piercing: already hit this target
-			}
-			if hasActiveBuffTemplateLocked(state, 364409, now) {
-				continue // untargetable mid-jump (Star Lord R 364409)
-			}
-			if bullet.Budget != nil && bullet.Budget.SharedHits != nil && bullet.Budget.SharedHits[memberID] {
-				continue // multi-pellet volley already hit this target (Python shared_hits)
-			}
-			pos := positions[memberID]
-			if pos == nil {
-				continue
-			}
-			contactR := HitboxRadius
-			if bullet.HitRadius > 0 {
-				contactR = bullet.HitRadius
-			}
-			if hit, frac := SegmentCircleContact(pxPrev, pyPrev, bx, by, float64(pos.X), float64(pos.Y), contactR); hit {
-				if bullet.IgnoreActors {
-					if !bullet.ReturnToCaster {
-						if blocked, _ := CheckProjectileBlockedLocked(state, bullet.Basic, now); blocked && frac < firstPlayerFrac {
-							firstPlayerFrac = frac
-							hitPlayers = []playerHitInfo{{ID: memberID, Frac: frac}}
-						}
-					}
+		if !bullet.HomingDeadStop {
+			for memberID, state := range bs.States {
+				if !state.Alive || state.Camp == bullet.Camp || memberID == bullet.OwnerID {
 					continue
 				}
-				if bullet.Piercing {
-					hitPlayers = append(hitPlayers, playerHitInfo{ID: memberID, Frac: frac})
-				} else if frac < firstPlayerFrac {
-					firstPlayerFrac = frac
-					hitPlayers = []playerHitInfo{{ID: memberID, Frac: frac}}
+				if isAreaExiledOrStasisLocked(state, now) {
+					continue
+				}
+				if bullet.TargetID != 0 && !bullet.HomingInterceptable && memberID != bullet.TargetID {
+					continue // Python: homing missile only hits its locked target unless interceptable
+				}
+				if bullet.HitTargets != nil && bullet.HitTargets[memberID] {
+					continue // piercing: already hit this target
+				}
+				if hasActiveBuffTemplateLocked(state, 364409, now) || hasActiveBuffTemplateLocked(state, 354121, now) || hasActiveBuffTemplateLocked(state, 309202, now) || hasActiveBuffTemplateLocked(state, 316107, now) {
+					continue // untargetable mid-jump (Star Lord R 364409), Bamboo Copter (Doraemon 354121), or E vanish (Pegasus 309202)
+				}
+				if bullet.Budget != nil && bullet.Budget.SharedHits != nil && bullet.Budget.SharedHits[memberID] {
+					continue // multi-pellet volley already hit this target (Python shared_hits)
+				}
+				pos := positions[memberID]
+				if pos == nil {
+					continue
+				}
+				if hit, frac := SegmentCircleContact(pxPrev, pyPrev, bx, by, float64(pos.X), float64(pos.Y), contactR); hit {
+					if bullet.IgnoreActors {
+						if !bullet.ReturnToCaster && !bullet.SkipProjectileBlock {
+							if blocked, _ := CheckProjectileBlockedLocked(state, bullet.Basic, now); blocked && frac < firstPlayerFrac {
+								firstPlayerFrac = frac
+								hitPlayers = []playerHitInfo{{ID: memberID, Frac: frac}}
+							}
+						}
+						continue
+					}
+					if bullet.Piercing {
+						hitPlayers = append(hitPlayers, playerHitInfo{ID: memberID, Frac: frac})
+					} else if frac < firstPlayerFrac {
+						firstPlayerFrac = frac
+						hitPlayers = []playerHitInfo{{ID: memberID, Frac: frac}}
+					}
 				}
 			}
 		}
@@ -2707,14 +3383,20 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 		// 3. Find NPC hits along segment (homing bullets targeting a tank skip NPCs)
 		var npcHits []NPCSegmentHit
 		npcFrac := 2.0
-		if !bullet.IgnoreActors && bs.NPCs != nil && (bullet.TargetID == 0 || bs.States[bullet.TargetID] == nil) {
+		if !bullet.HomingDeadStop && !bullet.IgnoreActors && !bullet.SkipNPCs && bs.NPCs != nil && (bullet.TargetID == 0 || bs.States[bullet.TargetID] == nil) {
 			var skipNPCs map[uint32]bool
 			if bullet.Piercing && len(bullet.HitTargets) > 0 {
 				skipNPCs = bullet.HitTargets
 			}
 			rawHits := CheckBulletNPCCollisionSegments(bs.NPCs, pxPrev, pyPrev, bx, by, bullet.Camp, skipNPCs)
 			for _, h := range rawHits {
+				if bullet.TargetID != 0 && !bullet.HomingInterceptable && h.Res.NpcID != bullet.TargetID {
+					continue
+				}
 				if bullet.Budget != nil && bullet.Budget.SharedHits != nil && bullet.Budget.SharedHits[h.Res.NpcID] {
+					continue
+				}
+				if !bs.allowsBulletNPCLockedEx(bs.NPCs[h.Res.NpcID], bullet.OnlyEnemyAndMonsters, bullet.OnlyEnemyAndSummons, bullet.SkipStructures, bullet.OnlyCombatTargets, bullet.SkipNPCTemplates) {
 					continue
 				}
 				npcHits = append(npcHits, h)
@@ -2765,6 +3447,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 
 		// Determine what was hit FIRST along the segment
 		if hitWallThisTick && len(hitPlayers) == 0 && len(npcHits) == 0 {
+			applyAllyHealsUpTo(wallFrac)
 			result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
 				BulletID: bulletID,
 			})
@@ -2776,7 +3459,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 		blockedEnded := false
 		blockedStopFrac := 2.0
 		bulletBlown := false
-		if len(hitPlayers) > 1 && bullet.Piercing && (bullet.BlockEndsBullet || bullet.PierceDecay > 0 || bullet.StopAtWalls) {
+		if len(hitPlayers) > 1 && bullet.Piercing && (bullet.BlockEndsBullet || bullet.PierceDecay > 0 || bullet.StopAtWalls || bullet.AllyHealMult > 0) {
 			for i := 1; i < len(hitPlayers); i++ {
 				for j := i; j > 0 && hitPlayers[j].Frac < hitPlayers[j-1].Frac; j-- {
 					hitPlayers[j], hitPlayers[j-1] = hitPlayers[j-1], hitPlayers[j]
@@ -2807,6 +3490,17 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 						blockedEnded = true
 						blockedStopFrac = ph.Frac
 						bulletBlown = true
+						if bullet.OnBlocked != nil {
+							blkFn := bullet.OnBlocked
+							result.DashImpactHits = append(result.DashImpactHits, DashImpactHitEvent{
+								OwnerID: bullet.OwnerID,
+								ImpactX: pos.X,
+								ImpactY: pos.Y,
+								Run: func(_, _, _, _ int16) ActionResult {
+									return blkFn()
+								},
+							})
+						}
 					}
 					if reflected {
 						// Create reflected bullet aimed back at the attacker
@@ -2875,13 +3569,15 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 					hitPtX := int16(math.Round(pxPrev + (bx-pxPrev)*ph.Frac))
 					hitPtY := int16(math.Round(pyPrev + (by-pyPrev)*ph.Frac))
 					result.BulletHits = append(result.BulletHits, BulletHitEvent{
-						AttackerID: bullet.OwnerID,
-						TargetID:   memberID,
-						Template:   bullet.Template,
-						TargetX:    pos.X,
-						TargetY:    pos.Y,
-						HitX:       hitPtX,
-						HitY:       hitPtY,
+						AttackerID:       bullet.OwnerID,
+						TargetID:         memberID,
+						Template:         bullet.Template,
+						TargetX:          pos.X,
+						TargetY:          pos.Y,
+						HitX:             hitPtX,
+						HitY:             hitPtY,
+						PreHP:            state.HP,
+						SkipDirectDamage: true,
 					})
 					bulletHitPlayer = true
 					if !bullet.Piercing {
@@ -2958,13 +3654,13 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 						result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
 						hitBullets = append(hitBullets, bulletID)
 						bulletBlown = true
-					} else if !preBlocked && (len(bullet.PreHitBuffs) > 0 || bullet.Template == 351100) {
+					} else if !preBlocked && (len(bullet.PreHitBuffs) > 0 || bullet.Template == 351100 || bullet.Template == 343211 || bullet.Template == nzSkillEForm || bullet.Template == mdBulletSpWave) {
 						if bullet.HitTargets == nil {
 							bullet.HitTargets = make(map[uint32]bool)
 						}
 						bullet.HitTargets[memberID] = true
 					}
-					if !preBlocked && (len(bullet.PreHitBuffs) > 0 || bullet.Template == 351100 || bullet.Template == 351301 || bullet.Template == 351411 || bullet.Template == 357401) {
+					if !preBlocked && (len(bullet.PreHitBuffs) > 0 || bullet.Template == 351100 || bullet.Template == 351301 || bullet.Template == 351411 || bullet.Template == 357401 || bullet.Template == 343100 || bullet.Template == 343211 || bullet.Template == nzSkillE || bullet.Template == nzSkillEForm || bullet.Template == mdBasicSnake || bullet.Template == mdSkillE || bullet.Template == mdBulletEBnc || bullet.Template == mdBulletSpWave) {
 						if bullet.Budget != nil && bullet.Budget.SharedHits != nil {
 							bullet.Budget.SharedHits[memberID] = true
 						}
@@ -2979,6 +3675,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 							HitX:          hitPtX,
 							HitY:          hitPtY,
 							ShieldBlocked: true,
+							OwnerGen:      bullet.OwnerGen,
 						})
 					}
 					return false
@@ -3002,6 +3699,21 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 						bullet.HitTargets[memberID] = true
 					}
 					bulletHitPlayer = true
+					if bullet.Template == nzSkillE || bullet.Template == nzSkillEForm {
+						hitPtX := int16(math.Round(pxPrev + (bx-pxPrev)*ph.Frac))
+						hitPtY := int16(math.Round(pyPrev + (by-pyPrev)*ph.Frac))
+						result.BulletHits = append(result.BulletHits, BulletHitEvent{
+							AttackerID:    bullet.OwnerID,
+							TargetID:      memberID,
+							Template:      bullet.Template,
+							TargetX:       pos.X,
+							TargetY:       pos.Y,
+							HitX:          hitPtX,
+							HitY:          hitPtY,
+							ShieldBlocked: true,
+							OwnerGen:      bullet.OwnerGen,
+						})
+					}
 					return false
 				}
 				if damage > 0 {
@@ -3053,11 +3765,24 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 				if attacker, ok := bs.States[bullet.OwnerID]; ok {
 					attacker.DamageOut += totalDmg
 					// Lifesteal: heal attacker based on actual HP loss (not shield, not overkill)
-					ls := bullet.Lifesteal
+					sameLife := bullet.OwnerGen == 0 || attacker.Generation+1 == bullet.OwnerGen
+					ls := 0.0
+					if sameLife || bullet.MissingHPLifesteal == 0 {
+						ls = bullet.Lifesteal
+					}
 					if bullet.Basic {
 						ls += attacker.BasicLifesteal + AttrBonusLocked(attacker, now, AttrLifesteal)
 					} else {
 						ls += attacker.SkillLifesteal
+						if bullet.MissingHPLifesteal > 0 && attacker.Alive && sameLife && attacker.MaxHP > 0 {
+							missingFrac := 1.0 - float64(attacker.HP)/float64(attacker.MaxHP)
+							if missingFrac > 0 {
+								if missingFrac > 1 {
+									missingFrac = 1
+								}
+								ls += bullet.MissingHPLifesteal * missingFrac
+							}
+						}
 					}
 					if ls > 0 && hpLoss > 0 && attacker.Alive {
 						vampHeal := LifestealAmount(hpLoss, ls)
@@ -3190,8 +3915,13 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 					TargetY:              pos.Y,
 					HitX:                 hitPtX,
 					HitY:                 hitPtY,
+					PreHP:                hpBefore,
+					HPLoss:               hpBefore - state.HP,
 					ShieldBlocked:        (hpBefore - state.HP) <= 0,
 					TargetHasPassiveMark: hadMark,
+					ChainVisited:         bullet.ChainVisited,
+					ChainHop:             bullet.ChainHop,
+					OwnerGen:             bullet.OwnerGen,
 				})
 
 				checkLuffyPassiveThresholdLocked(state, memberID, hpBefore, now, &result)
@@ -3240,9 +3970,24 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 						result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{BulletID: bulletID})
 						hitBullets = append(hitBullets, bulletID)
 						bulletBlown = true
+						if bullet.EmitNPCBulletHit {
+							hitPtX := int16(math.Round(pxPrev + (bx-pxPrev)*npcHitFrac))
+							hitPtY := int16(math.Round(pyPrev + (by-pyPrev)*npcHitFrac))
+							result.BulletHits = append(result.BulletHits, BulletHitEvent{
+								AttackerID:    bullet.OwnerID,
+								TargetID:      npc.ID,
+								Template:      bullet.Template,
+								TargetX:       npc.X,
+								TargetY:       npc.Y,
+								HitX:          hitPtX,
+								HitY:          hitPtY,
+								NonTankTarget: true,
+								ShieldBlocked: true,
+							})
+						}
 					}
 					bs.notifyMap333BaseLockedLocked(npc.Camp, now, &result)
-				} else if npc != nil && !npc.DamageImmune && !npc.Untargetable && npc.MaxHP >= 0 && !(bullet.SkipStructures && isStructure) {
+				} else if npc != nil && !npc.DamageImmune && !npc.Untargetable && npc.MaxHP >= 0 && bs.allowsBulletNPCLockedEx(npc, bullet.OnlyEnemyAndMonsters, bullet.OnlyEnemyAndSummons, bullet.SkipStructures, bullet.OnlyCombatTargets, bullet.SkipNPCTemplates) {
 					if bullet.Piercing {
 						if bullet.HitTargets == nil {
 							bullet.HitTargets = make(map[uint32]bool)
@@ -3261,14 +4006,16 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 						hitPtX := int16(math.Round(pxPrev + (bx-pxPrev)*npcHitFrac))
 						hitPtY := int16(math.Round(pyPrev + (by-pyPrev)*npcHitFrac))
 						result.BulletHits = append(result.BulletHits, BulletHitEvent{
-							AttackerID:    bullet.OwnerID,
-							TargetID:      npc.ID,
-							Template:      bullet.Template,
-							TargetX:       npc.X,
-							TargetY:       npc.Y,
-							HitX:          hitPtX,
-							HitY:          hitPtY,
-							NonTankTarget: true,
+							AttackerID:       bullet.OwnerID,
+							TargetID:         npc.ID,
+							Template:         bullet.Template,
+							TargetX:          npc.X,
+							TargetY:          npc.Y,
+							HitX:             hitPtX,
+							HitY:             hitPtY,
+							PreHP:            npc.HP,
+							SkipDirectDamage: true,
+							NonTankTarget:    true,
 						})
 						if !bullet.Piercing {
 							return true
@@ -3297,6 +4044,7 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 						}
 						rawNPC, npcPierce, _, npcCritDmgMod, npcPenPct, npcArmorRed, npcInverseArmor := bs.resolveBulletAttackLocked(bullet, now)
 						rawNPC *= mult
+						rawNPC = applyBulletTargetMarkMultLocked(npc.ActiveBuffs, bullet, rawNPC, now)
 						rawNPC = consumeVolleyBudget(bullet.Budget, npc.ID, rawNPC)
 						npcCritMult := bullet.CritMultiplier
 						if npcCritMult <= 0 {
@@ -3366,27 +4114,49 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 							bs.onPvpNPCDeathLocked(bullet.OwnerID, npc, now, &result)
 						}
 					}
-					if (bullet.Template == 301100 || bullet.Template == 367100) && npcHPBefore > npc.HP {
+					emittedNPCHit := false
+					if (bullet.Template == 301100 || bullet.Template == 367100 || bullet.EmitNPCBulletHit) && npcHPBefore > npc.HP {
+						emittedNPCHit = true
+						hitPtX := int16(math.Round(pxPrev + (bx-pxPrev)*npcHitFrac))
+						hitPtY := int16(math.Round(pyPrev + (by-pyPrev)*npcHitFrac))
 						result.BulletHits = append(result.BulletHits, BulletHitEvent{
-							AttackerID:    bullet.OwnerID,
-							TargetID:      npc.ID,
-							Template:      bullet.Template,
-							TargetX:       npc.X,
-							TargetY:       npc.Y,
-							NonTankTarget: true,
+							AttackerID:     bullet.OwnerID,
+							TargetID:       npc.ID,
+							Template:       bullet.Template,
+							TargetX:        npc.X,
+							TargetY:        npc.Y,
+							HitX:           hitPtX,
+							HitY:           hitPtY,
+							HPLoss:         npcHPBefore - npc.HP,
+							PreHP:          npcHPBefore,
+							NonTankTarget:  true,
+							NonTankMonster: bs.isMonsterNPCLocked(npc),
+							OwnerGen:       bullet.OwnerGen,
 						})
 					}
 					npcHPLoss := npcHPBefore - npc.HP
 					if npcHPLoss > 0 && npc.Type != 1 && npc.Type != 6 {
 						if attacker := bs.States[bullet.OwnerID]; attacker != nil && attacker.Alive {
-							npcLS := bullet.Lifesteal
+							sameLife := bullet.OwnerGen == 0 || attacker.Generation+1 == bullet.OwnerGen
+							npcLS := 0.0
+							if sameLife || bullet.MissingHPLifesteal == 0 {
+								npcLS = bullet.Lifesteal
+							}
 							if bullet.Basic {
 								npcLS += AttrBonusLocked(attacker, now, AttrLifesteal)
+							} else if bullet.MissingHPLifesteal > 0 && sameLife && attacker.MaxHP > 0 {
+								missingFrac := 1.0 - float64(attacker.HP)/float64(attacker.MaxHP)
+								if missingFrac > 0 {
+									if missingFrac > 1 {
+										missingFrac = 1
+									}
+									npcLS += bullet.MissingHPLifesteal * missingFrac
+								}
 							}
 							if bullet.NonTankLifestealHalf {
 								npcLS *= 0.5
 							}
-							if npcLS > 0 {
+							if npcLS > 0 && !hasActiveBuffTemplateLocked(attacker, 344104, now) {
 								if vampHeal := LifestealAmount(npcHPLoss, npcLS); vampHeal > 0 {
 									atkHPBefore := attacker.HP
 									attacker.HP += vampHeal
@@ -3426,34 +4196,51 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 								CasterID: bullet.OwnerID,
 							})
 						}
-						if (bullet.Template != 368310 || bs.isMonsterNPCLocked(npc)) && (npc.Type == 3 || npc.Type == 4 || npc.Type == 7 || (npc.PvpKind != "" && (bullet.Template == 350211 || bullet.Template == 351301 || bullet.Template == 351411 || bullet.Template == 357401 || bullet.Template == 371131)) || bullet.Template == 368310) {
+						isMonster := bs.isMonsterNPCLocked(npc)
+						isSummoned := bs.isSummonedTankNPCLocked(npc)
+						if !emittedNPCHit && (bullet.Template != 368310 || isMonster) && (npc.Type == 3 || npc.Type == 4 || npc.Type == 7 || (npc.PvpKind != "" && (bullet.Template == 350211 || bullet.Template == 351301 || bullet.Template == 351411 || bullet.Template == 357401 || bullet.Template == 371131)) || bullet.Template == 368310 || bullet.Template == thorSkillE || bullet.Template == thorSkillEChain || (bullet.OnlyEnemyAndMonsters && isMonster) || (bullet.OnlyEnemyAndSummons && isSummoned) || (bullet.TargetID != 0 && npc.ID == bullet.TargetID)) {
 							hitPtX := int16(math.Round(pxPrev + (bx-pxPrev)*npcHitFrac))
 							hitPtY := int16(math.Round(pyPrev + (by-pyPrev)*npcHitFrac))
 							result.BulletHits = append(result.BulletHits, BulletHitEvent{
-								AttackerID:    bullet.OwnerID,
-								TargetID:      npc.ID,
-								Template:      bullet.Template,
-								TargetX:       npc.X,
-								TargetY:       npc.Y,
-								HitX:          hitPtX,
-								HitY:          hitPtY,
-								NonTankTarget: npc.PvpKind != "" || bullet.Template == 368310 || bullet.Template == 371131,
+								AttackerID:     bullet.OwnerID,
+								TargetID:       npc.ID,
+								Template:       bullet.Template,
+								TargetX:        npc.X,
+								TargetY:        npc.Y,
+								HitX:           hitPtX,
+								HitY:           hitPtY,
+								PreHP:          npcHPBefore,
+								HPLoss:         npcHPLoss,
+								NonTankTarget:  npc.PvpKind != "" || bullet.Template == 368310 || bullet.Template == 371131 || bullet.OnlyEnemyAndMonsters || bullet.OnlyEnemyAndSummons || bullet.Template == thorSkillE || bullet.Template == thorSkillEChain,
+								NonTankMonster: isMonster,
+								ChainVisited:   bullet.ChainVisited,
+								ChainHop:       bullet.ChainHop,
 							})
 						}
-					} else if bullet.Template == 339106 || bullet.Template == 349100 || bullet.Template == 349121 || bullet.Template == 352100 ||
+					} else if !emittedNPCHit && (bullet.Template == 339106 || bullet.Template == 349100 || bullet.Template == 349121 || bullet.Template == 352100 ||
+						bullet.Template == thorSkillE || bullet.Template == thorSkillEChain ||
+						(npc.Type != 1 && bullet.TargetID != 0 && npc.ID == bullet.TargetID) ||
 						(bullet.Template == 368310 && bs.isMonsterNPCLocked(npc)) ||
-						((npc.Type == 6 || npc.PvpKind != "") && (bullet.Template == 350211 || bullet.Template == 351301 || bullet.Template == 351411 || bullet.Template == 357401 || bullet.Template == 371131 || bullet.Template == 386100 || bullet.Template == 386110 || bullet.Template == 386301 || bullet.Template == 386401)) {
+						(bullet.OnlyEnemyAndMonsters && bs.isMonsterNPCLocked(npc)) ||
+						bullet.EmitNPCBulletHit ||
+						((npc.Type == 6 || npc.PvpKind != "") && (bullet.Template == 350211 || bullet.Template == 351301 || bullet.Template == 351411 || bullet.Template == 357401 || bullet.Template == 371131 || bullet.Template == 386100 || bullet.Template == 386110 || bullet.Template == 386301 || bullet.Template == 386401))) {
 						hitPtX := int16(math.Round(pxPrev + (bx-pxPrev)*npcHitFrac))
 						hitPtY := int16(math.Round(pyPrev + (by-pyPrev)*npcHitFrac))
 						result.BulletHits = append(result.BulletHits, BulletHitEvent{
-							AttackerID:    bullet.OwnerID,
-							TargetID:      npc.ID,
-							Template:      bullet.Template,
-							TargetX:       npc.X,
-							TargetY:       npc.Y,
-							HitX:          hitPtX,
-							HitY:          hitPtY,
-							NonTankTarget: true,
+							AttackerID:     bullet.OwnerID,
+							TargetID:       npc.ID,
+							Template:       bullet.Template,
+							TargetX:        npc.X,
+							TargetY:        npc.Y,
+							HitX:           hitPtX,
+							HitY:           hitPtY,
+							PreHP:          npcHPBefore,
+							HPLoss:         npcHPLoss,
+							ShieldBlocked:  npcHPLoss <= 0,
+							NonTankTarget:  true,
+							NonTankMonster: bs.isMonsterNPCLocked(npc),
+							ChainVisited:   bullet.ChainVisited,
+							ChainHop:       bullet.ChainHop,
 						})
 					}
 					if !bullet.Piercing {
@@ -3551,10 +4338,22 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 			}
 			blockedEnded = true
 		}
+		if len(allyHits) > 0 {
+			maxFrac := 2.0
+			if blockedEnded {
+				if blockedStopFrac < maxFrac {
+					maxFrac = blockedStopFrac
+				}
+				if hitWallThisTick && wallFrac < maxFrac {
+					maxFrac = wallFrac
+				}
+			}
+			applyAllyHealsUpTo(maxFrac)
+		}
 		if blockedEnded {
 			continue
 		}
-		if !blockedEnded && expired && !bullet.HitsWall && bullet.OnEnd != nil && (!bullet.ReturnToCaster || reachedReturnEnd) {
+		if !bullet.HomingDeadStop && !blockedEnded && !bulletBlown && !(bulletHitPlayer && !bullet.Piercing) && expired && !bullet.HitsWall && bullet.OnEnd != nil && (!bullet.ReturnToCaster || reachedReturnEnd) {
 			endFn := bullet.OnEnd
 			result.DashImpactHits = append(result.DashImpactHits, DashImpactHitEvent{
 				OwnerID: bullet.OwnerID,
@@ -3565,33 +4364,32 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 				},
 			})
 		}
-		if !bulletHitPlayer && expired {
-			if bullet.ExplodeOnExpire {
+		if !bulletBlown && expired {
+			if !bulletHitPlayer && bullet.ExplodeOnExpire {
 				endX := int16(math.Round(bullet.DestX))
 				endY := int16(math.Round(bullet.DestY))
 				result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
 					BulletID: bulletID,
 				})
 				result.BulletHits = append(result.BulletHits, BulletHitEvent{
-					AttackerID: bullet.OwnerID,
-					TargetID:   0,
-					Template:   bullet.Template,
-					TargetX:    endX,
-					TargetY:    endY,
-					HitX:       endX,
-					HitY:       endY,
+					AttackerID:       bullet.OwnerID,
+					TargetID:         0,
+					Template:         bullet.Template,
+					TargetX:          endX,
+					TargetY:          endY,
+					HitX:             endX,
+					HitY:             endY,
+					SkipDirectDamage: true,
+				})
+				hitBullets = append(hitBullets, bulletID)
+			} else if !bulletHitPlayer && !bullet.HomingDeadStop && (bullet.HitsWall || bullet.BlowOnEnd) {
+				result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
+					BulletID: bulletID,
 				})
 				hitBullets = append(hitBullets, bulletID)
 			} else {
-				if bullet.HitsWall {
-					result.BlownBullets = append(result.BlownBullets, BlownBulletEvent{
-						BulletID: bulletID,
-					})
-				}
-				hitBullets = append(hitBullets, bulletID)
+				expiredIDs = append(expiredIDs, bulletID)
 			}
-		} else if expired {
-			expiredIDs = append(expiredIDs, bulletID)
 		}
 	}
 
@@ -3611,7 +4409,11 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 		if !state.Alive && state.RespawnAt > 0 && now >= state.RespawnAt {
 			state.HP = state.MaxHP
 			state.Alive = true
+			state.Generation++
 			state.RespawnAt = 0
+			if state.MPRecInterv > 0 {
+				state.NextMPRegenAt = now + int64(state.MPRecInterv)
+			}
 			state.DamageImmuneUntil = now + 2000 // 2s respawn invulnerability (buff 1 = protect_time, free movement)
 			// Respawn at the player's map.json base spawn point (fallback to static table only if unset)
 			rptX, rptY := state.SpawnX, state.SpawnY
@@ -3655,12 +4457,18 @@ func (bs *BattleState) TickAt(now int64, positions map[uint32]*MemberPos) TickRe
 				Delta:    state.MaxHP,
 				CasterID: memberID,
 			})
-			if state.MaxMP > 0 && state.MP != state.MaxMP {
-				state.MP = state.MaxMP
-				result.MpChanges = append(result.MpChanges, MpChangeEvent{
-					ObjID: memberID,
-					MP:    state.MP,
-				})
+			if state.MaxMP > 0 {
+				targetMP := state.MaxMP
+				if StartsZeroMP(state.TankID) {
+					targetMP = 0
+				}
+				if state.MP != targetMP {
+					state.MP = targetMP
+					result.MpChanges = append(result.MpChanges, MpChangeEvent{
+						ObjID: memberID,
+						MP:    state.MP,
+					})
+				}
 			}
 			result.Respawns = append(result.Respawns, RespawnEvent{
 				CharID: memberID,
@@ -3986,7 +4794,7 @@ func calculatePhysicalRawDamageLocked(attacker, target *MemberState, raw float64
 		armorReduction = math.Max(0, math.Min(1, AttrBonusLocked(attacker, now, AttrPhysArmorIgnorePct)))
 	}
 	defBonusPct := target.BonusPctArmor + AttrBonusLocked(target, now, AttrAllArmor, AttrPhysArmor)
-	defBonusFlat := float64(target.BonusArmor) + AttrFlatBonusLocked(target, now, AttrAllArmor, AttrPhysArmor)
+	defBonusFlat := float64(target.BonusArmor) + AttrFlatBonusLocked(target, now, AttrAllArmor, AttrPhysArmor) + AttrLoanFlatBonusLocked(target, now, AttrAllArmor)
 	reductions, incomingBonus := DamageModifiersLocked(target, false, now)
 
 	dmg := int32(CalculateDamage(DamageParams{
@@ -4025,7 +4833,16 @@ func consumeVolleyBudget(budget *VolleyBudget, targetID uint32, raw float64) flo
 	if budget == nil {
 		return raw
 	}
-	if budget.PerTargetDecay > 0 {
+	if budget.RepeatHitScale > 0 {
+		if budget.HitCounts == nil {
+			budget.HitCounts = make(map[uint32]int)
+		}
+		cnt := budget.HitCounts[targetID]
+		if cnt > 0 {
+			raw *= budget.RepeatHitScale
+		}
+		budget.HitCounts[targetID] = cnt + 1
+	} else if budget.PerTargetDecay > 0 {
 		if budget.HitCounts == nil {
 			budget.HitCounts = make(map[uint32]int)
 		}
@@ -4072,6 +4889,12 @@ func (bs *BattleState) resolveBulletAttackLocked(bullet *BulletFlight, now int64
 		}
 		if !bullet.RawFixed {
 			raw = (raw+flatBuildATK)*(1+attacker.BonusPctATK+AttrBonusLocked(attacker, now, AttrAllAtk, atkParam)) + AttrFlatBonusLocked(attacker, now, AttrAllAtk, atkParam)
+			if bullet.School != "energy" && bullet.School != "true" {
+				raw += AttrLoanFlatBonusLocked(attacker, now, AttrAllAtk)
+			}
+			if raw < 0 {
+				raw = 0
+			}
 		}
 		pierce = (pierce+flatBuildPierce)*(1+AttrBonusLocked(attacker, now, AttrAllPierce, pierceParam)) + AttrFlatBonusLocked(attacker, now, AttrAllPierce, pierceParam)
 		critBonus = attackerCritChanceLocked(attacker, now)
@@ -4085,6 +4908,26 @@ func (bs *BattleState) resolveBulletAttackLocked(bullet *BulletFlight, now int64
 		penPct = 1.0
 	}
 	return
+}
+
+func applyBulletTargetMarkMultLocked(buffs map[uint32]ActiveBuff, bullet *BulletFlight, raw float64, now int64) float64 {
+	if len(buffs) == 0 || bullet == nil {
+		return raw
+	}
+	if bullet.MarkBuff != 0 && bullet.MarkBonusMult > 0 {
+		for _, ab := range buffs {
+			if ab.TemplateID == bullet.MarkBuff && (!bullet.MarkRequireCaster || ab.CasterID == bullet.OwnerID) && (ab.ExpiresAt == 0 || now < ab.ExpiresAt) {
+				raw *= bullet.MarkBonusMult
+				break
+			}
+		}
+	}
+	if bullet.MarkStackBuff != 0 && bullet.MarkStackPerStack > 0 {
+		if ab, ok := buffs[bullet.MarkStackBuff]; ok && ab.Stacks > 0 && (ab.ExpiresAt == 0 || now < ab.ExpiresAt) {
+			raw *= 1.0 + float64(ab.Stacks)*bullet.MarkStackPerStack
+		}
+	}
+	return raw
 }
 
 // calculateDamageEx computes damage from a bullet hit on a target, returning (damage, isCrit).
@@ -4112,14 +4955,7 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 		if bullet.LowHPThreshold > 0 && bullet.LowHPBonusMult > 0 && target.MaxHP > 0 && float64(target.HP) <= float64(target.MaxHP)*bullet.LowHPThreshold {
 			raw *= bullet.LowHPBonusMult
 		}
-		if bullet.MarkBuff != 0 && bullet.MarkBonusMult > 0 && target.ActiveBuffs != nil {
-			for _, ab := range target.ActiveBuffs {
-				if ab.TemplateID == bullet.MarkBuff && (!bullet.MarkRequireCaster || ab.CasterID == bullet.OwnerID) && (ab.ExpiresAt == 0 || now < ab.ExpiresAt) {
-					raw *= bullet.MarkBonusMult
-					break
-				}
-			}
-		}
+		raw = applyBulletTargetMarkMultLocked(target.ActiveBuffs, bullet, raw, now)
 		armorParam := AttrPhysArmor
 		if bullet.School == "energy" {
 			armorParam = AttrEnergyArmor
@@ -4135,6 +4971,9 @@ func (bs *BattleState) calculateDamageEx(bullet *BulletFlight, targetID uint32, 
 			defBonusFlat += float64(target.BonusEnergyArmor)
 		} else {
 			defBonusFlat += float64(target.BonusArmor)
+			if bullet.School != "true" {
+				defBonusFlat += AttrLoanFlatBonusLocked(target, now, AttrAllArmor)
+			}
 		}
 		defBonusPct = target.BonusPctArmor + AttrBonusLocked(target, now, AttrAllArmor, armorParam)
 		defBonusFlat += AttrFlatBonusLocked(target, now, AttrAllArmor, armorParam)
@@ -4253,6 +5092,36 @@ func (bs *BattleState) IsAlive(charID uint32) bool {
 	return false
 }
 
+// GetMemberGen returns a member's respawn generation counter (0 if missing).
+func (bs *BattleState) GetMemberGen(charID uint32) uint32 {
+	if bs == nil {
+		return 0
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if s, ok := bs.States[charID]; ok && s != nil {
+		return s.Generation
+	}
+	return 0
+}
+
+// SnapBotNav snaps a member's BotNav position to an instant blink/teleport destination.
+func (bs *BattleState) SnapBotNav(charID uint32, x, y int16, nowMS int64) {
+	if bs == nil || charID == 0 {
+		return
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if nav := bs.BotNav[charID]; nav != nil {
+		nav.FloatX, nav.FloatY = float64(x), float64(y)
+		nav.MotionStartX, nav.MotionStartY = x, y
+		nav.MotionDestX, nav.MotionDestY = x, y
+		nav.MotionStartAt = nowMS
+		nav.MotionEndAt = nowMS
+		nav.Moving = false
+	}
+}
+
 // IsFinished returns whether the battle has ended.
 func (bs *BattleState) IsFinished() bool {
 	bs.mu.Lock()
@@ -4297,18 +5166,93 @@ func (bs *BattleState) MarkSettlementSent() bool {
 	return true
 }
 
+// HasLivingNPC reports whether npcID exists and is alive in bs.NPCs.
+func (bs *BattleState) HasLivingNPC(npcID uint32) bool {
+	if bs == nil || npcID == 0 {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	npc := bs.NPCs[npcID]
+	return npc != nil && npc.Alive
+}
+
+// HasActiveBullets reports whether any bullet flight is currently active in bs.Bullets.
+func (bs *BattleState) HasActiveBullets() bool {
+	if bs == nil {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	return len(bs.Bullets) > 0
+}
+
 // ClipBulletNPC clips a non-piercing bullet's visual endpoint to the earliest alive opposing/neutral MapNPC.
 func (bs *BattleState) ClipBulletNPC(startX, startY, destX, destY int16, camp uint8) (int16, int16, bool) {
+	return bs.ClipBulletNPCFiltered(startX, startY, destX, destY, camp, false)
+}
+
+// ClipBulletNPCFiltered clips a non-piercing bullet's visual endpoint, optionally skipping non-monster NPCs.
+func (bs *BattleState) ClipBulletNPCFiltered(startX, startY, destX, destY int16, camp uint8, onlyMonsters bool) (int16, int16, bool) {
+	return bs.ClipBulletNPCFilteredEx(startX, startY, destX, destY, camp, onlyMonsters, false)
+}
+
+func (bs *BattleState) allowsBulletNPCLocked(npc *MapNPC, onlyMonsters, onlySummons, skipStructures bool, skipTemplates []uint32) bool {
+	return bs.allowsBulletNPCLockedEx(npc, onlyMonsters, onlySummons, skipStructures, false, skipTemplates)
+}
+
+func (bs *BattleState) allowsBulletNPCLockedEx(npc *MapNPC, onlyMonsters, onlySummons, skipStructures, onlyCombatTargets bool, skipTemplates []uint32) bool {
+	if npc == nil || npc.MaxHP < 0 {
+		return false
+	}
+	for _, stpl := range skipTemplates {
+		if npc.Template == stpl {
+			return false
+		}
+	}
+	if onlyCombatTargets {
+		return bs.isCombatTargetNPCLocked(npc) && !npc.DamageImmune && !npc.Untargetable
+	}
+	if onlySummons {
+		return bs.isSummonedTankNPCLocked(npc) && !npc.DamageImmune && !npc.Untargetable
+	}
+	if onlyMonsters {
+		return bs.isMonsterNPCLocked(npc) && !npc.DamageImmune && !npc.Untargetable
+	}
+	if skipStructures && bs.isStructureNPCLocked(npc) {
+		return false
+	}
+	return true
+}
+
+// ClipBulletNPCFilteredEx clips a non-piercing bullet's visual endpoint, optionally skipping non-monster and structure NPCs.
+func (bs *BattleState) ClipBulletNPCFilteredEx(startX, startY, destX, destY int16, camp uint8, onlyMonsters, skipStructures bool) (int16, int16, bool) {
+	return bs.ClipBulletNPCFilter(startX, startY, destX, destY, camp, onlyMonsters, false, skipStructures)
+}
+
+// ClipBulletNPCFilter clips a non-piercing bullet's visual endpoint according to bullet NPC targeting filters.
+func (bs *BattleState) ClipBulletNPCFilter(startX, startY, destX, destY int16, camp uint8, onlyMonsters, onlySummons, skipStructures bool) (int16, int16, bool) {
+	return bs.ClipBulletNPCFilterEx(startX, startY, destX, destY, camp, onlyMonsters, onlySummons, skipStructures, false, nil)
+}
+
+// ClipBulletNPCFilterEx clips a non-piercing bullet's visual endpoint according to full bullet NPC targeting filters.
+func (bs *BattleState) ClipBulletNPCFilterEx(startX, startY, destX, destY int16, camp uint8, onlyMonsters, onlySummons, skipStructures, onlyCombatTargets bool, skipTemplates []uint32) (int16, int16, bool) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	if len(bs.NPCs) == 0 {
 		return destX, destY, false
 	}
-	hit, frac := CheckBulletNPCCollisionSegment(bs.NPCs, float64(startX), float64(startY), float64(destX), float64(destY), camp)
-	if hit == nil || frac > 1.0 {
-		return destX, destY, false
+	hits := CheckBulletNPCCollisionSegments(bs.NPCs, float64(startX), float64(startY), float64(destX), float64(destY), camp, nil)
+	for _, h := range hits {
+		if h.Frac > 1.0 {
+			break
+		}
+		if !bs.allowsBulletNPCLockedEx(bs.NPCs[h.Res.NpcID], onlyMonsters, onlySummons, skipStructures, onlyCombatTargets, skipTemplates) {
+			continue
+		}
+		cx := startX + int16(math.Round(float64(destX-startX)*h.Frac))
+		cy := startY + int16(math.Round(float64(destY-startY)*h.Frac))
+		return cx, cy, true
 	}
-	cx := startX + int16(math.Round(float64(destX-startX)*frac))
-	cy := startY + int16(math.Round(float64(destY-startY)*frac))
-	return cx, cy, true
+	return destX, destY, false
 }

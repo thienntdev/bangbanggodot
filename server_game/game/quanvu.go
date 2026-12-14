@@ -78,6 +78,11 @@ func (q *QuanVuBehavior) OnSpawn(ctx *ActorContext) {
 
 func (q *QuanVuBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	return ActionResult{
+		SlotSwaps: []SlotSwapEvent{{
+			SlotNo:           1,
+			SkillID:          qvSkillE1,
+			PreserveCooldown: true,
+		}},
 		Buffs: []BuffEvent{{
 			TargetID: ctx.ActorID, TemplateID: qvPassiveSoul, InstID: qvPassiveSoul, Stacks: 1,
 		}},
@@ -109,14 +114,11 @@ func (q *QuanVuBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 			remCD = 500
 		}
 		res.SlotSwaps = []SlotSwapEvent{{
-			SlotNo:     1,
-			SkillID:    qvSkillE1,
-			CooldownMS: remCD,
-		}}
-		res.Cooldowns = []CooldownEvent{{
-			SlotNo:     1,
-			SkillID:    qvSkillE1,
-			CooldownMS: remCD,
+			SlotNo:             1,
+			SkillID:            qvSkillE1,
+			CooldownMS:         remCD,
+			PreserveCooldown:   true,
+			KeepServerCooldown: true,
 		}}
 	}
 
@@ -151,6 +153,10 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	defer q.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	e2Active := slotNo == 1 && q.eSecondUntilMS > now
+	if ctx.SlotOnCD && !e2Active {
+		return ActionResult{}
+	}
 
 	switch slotNo {
 	case 0:
@@ -297,15 +303,12 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			return ActionResult{
 				BypassMPCost:   true,
 				BypassCooldown: true,
-				Cooldowns: []CooldownEvent{{
-					SlotNo:     1,
-					SkillID:    qvSkillE1,
-					CooldownMS: remCD,
-				}},
 				SlotSwaps: []SlotSwapEvent{{
-					SlotNo:     1,
-					SkillID:    qvSkillE1,
-					CooldownMS: remCD,
+					SlotNo:             1,
+					SkillID:            qvSkillE1,
+					CooldownMS:         remCD,
+					PreserveCooldown:   true,
+					KeepServerCooldown: true,
 				}},
 				Buffs: []BuffEvent{{
 					Remove:     true,
@@ -349,7 +352,8 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 		// E1 (331201): 480px wall-crossing dash; steps every 20ms against live tank/NPC positions
 		// and stops + hits + roots (331204) ONLY on the first struck target (quanvu_actions.py:167-186).
-		// IMPORTANT: Do NOT attach Cooldowns to E1 because Msg 1572 would overwrite Msg 1579 SlotSwap on client!
+		// Emit ServerOnly CooldownEvent so BattleState tracks E1's CDR-scaled CD (and R hit reduction)
+		// while Msg 1572 is suppressed so it never overwrites Msg 1579 E2 swap on client.
 		if q.eCoolEndMS > now || (destX == ctx.PosX && destY == ctx.PosY) {
 			return ActionResult{}
 		}
@@ -365,7 +369,15 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			durMS = 1
 		}
 		q.eSecondUntilMS = now + 3000
-		q.eCoolEndMS = now + 8000
+		effCD := uint32(8000)
+		if ctx.CDRPct > 0 {
+			scaled := uint32(float64(effCD) * (1.0 - ctx.CDRPct))
+			if scaled < 500 {
+				scaled = 500
+			}
+			effCD = scaled
+		}
+		q.eCoolEndMS = now + int64(effCD)
 		q.dashEpoch++
 		d := &qvDashState{
 			actorID: ctx.ActorID,
@@ -387,9 +399,16 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		q.dash = d
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo:     1,
+				SkillID:    qvSkillE1,
+				CooldownMS: 8000,
+				ServerOnly: true,
+			}},
 			SlotSwaps: []SlotSwapEvent{{
-				SlotNo:  1,
-				SkillID: qvSkillE2,
+				SlotNo:             1,
+				SkillID:            qvSkillE2,
+				KeepServerCooldown: true,
 			}},
 			Moves: []MoveEvent{{
 				TargetID: 0,
@@ -498,7 +517,7 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		return ActionResult{
 			BypassMPCost: true,
 			Cooldowns: []CooldownEvent{{
-				SlotNo:       slotNo,
+				SlotNo:       10,
 				SkillID:      qvSkillR,
 				CooldownMS:   1500,
 				HasCount:     true,
@@ -559,6 +578,9 @@ func (q *QuanVuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 }
 
 func (q *QuanVuBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult {
+	if ctx != nil && ctx.IsBorrowed {
+		return ActionResult{}
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -610,10 +632,15 @@ func (q *QuanVuBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		}
 		q.eCoolEndMS = 0
 		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
-			SlotNo:     1,
-			SkillID:    qvSkillE1,
-			CooldownMS: rem,
+			SlotNo:             1,
+			SkillID:            qvSkillE1,
+			CooldownMS:         rem,
+			PreserveCooldown:   true,
+			KeepServerCooldown: true,
 		})
+	}
+	if ctx != nil && ctx.IsBorrowed {
+		return res
 	}
 
 	recharged := false

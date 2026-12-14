@@ -107,6 +107,8 @@ static func _normal_fire(battle, pack: Node, template: int) -> bool:
 		return true
 	if pack == null or template in [1, 17] or common in [1, 17]:
 		return false
+	if pack.normal_shot(template):
+		return true
 	var exhibit: int = pack.fire_exhibit(template, 0, false)
 	return exhibit > 1 and exhibit == pack.fire_exhibit(common, 0, false)
 
@@ -121,6 +123,7 @@ func tick(delta: float, client: Node, pack: Node = null) -> void :
 		queued_slots.clear()
 		self_slots.clear()
 		pick_slots.clear()
+		firing = false
 		tapped = false
 		selected = 0
 		aim_hold = false

@@ -364,6 +364,9 @@ func (f *FoxBehavior) blinkHitArea(ctx *ActorContext, hasBuffFrom func(uint32, u
 }
 
 func (f *FoxBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 

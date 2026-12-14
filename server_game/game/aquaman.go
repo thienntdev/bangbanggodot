@@ -79,6 +79,7 @@ type AquamanBehavior struct {
 
 	charging       bool
 	chargeStartMS  int64
+	spaceCDMS      uint32
 	shieldActive   bool
 	shieldNextMS   int64
 	shieldDecayCnt int
@@ -145,7 +146,7 @@ func (a *AquamanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID ui
 		return a.useSkillE(ctx, targetX, targetY)
 	case 2:
 		return a.useSkillSpace(ctx, now)
-	case 10:
+	case 3, 10:
 		return a.useSkillR(ctx, now, targetX, targetY)
 	}
 	return ActionResult{}
@@ -158,10 +159,7 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 	if aimX == ctx.PosX && aimY == ctx.PosY {
 		return ActionResult{} // Python: if slot in (0,1,10) and start==dest: return []
 	}
-	fireCD := uint32(1000)
-	if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
-		fireCD = uint32(ctx.Config.FireRateMS)
-	}
+	fireCD := BasicFireCooldownMS(ctx)
 	var res ActionResult
 	if a.shots == 2 {
 		// 3rd shot empowered: piercing + through walls, 1.5x physical, range 480
@@ -184,7 +182,7 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap2, InstID: aquaBuffBasicSwap2, Remove: true},
 		}
 		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicNormal, CooldownMS: fireCD}}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicNormal, CooldownMS: fireCD}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicNormal, CooldownMS: fireCD, ExactCooldown: true}}
 		a.shots = 0
 		return res
 	}
@@ -208,9 +206,9 @@ func (a *AquamanBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionRe
 			{TargetID: ctx.ActorID, TemplateID: aquaBuffBasicSwap1, InstID: aquaBuffBasicSwap1, Stacks: 1, DurationMS: 3600000},
 		}
 		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: aquaBasicEnhanced, CooldownMS: fireCD}}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicEnhanced, CooldownMS: fireCD}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicEnhanced, CooldownMS: fireCD, ExactCooldown: true}}
 	} else {
-		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicNormal, CooldownMS: fireCD}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: aquaBasicNormal, CooldownMS: fireCD, ExactCooldown: true}}
 	}
 	return res
 }
@@ -391,6 +389,7 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 		}
 		a.charging = true
 		a.chargeStartMS = now
+		a.spaceCDMS = ScaleCooldownMS(15000, ctx.CDRPct)
 		a.shieldActive = true
 		a.shieldNextMS = now + 250
 		a.shieldDecayCnt = 0
@@ -422,8 +421,18 @@ func (a *AquamanBehavior) useSkillSpace(ctx *ActorContext, now int64) ActionResu
 			TargetID: ctx.ActorID,
 			MaxHPPct: 1.0,
 		}}
-		// Do NOT attach 15000ms Cooldowns when starting Space charge: Msg 1572 would overwrite Msg 1579 SlotSwap (385321) on client!
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpaceRel, CooldownMS: aquaSpaceLockoutMS}}
+		res.Cooldowns = []CooldownEvent{{
+			SlotNo:     2,
+			SkillID:    aquaSkillSpace,
+			CooldownMS: 15000,
+			ServerOnly: true,
+		}}
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+			SlotNo:             2,
+			SkillID:            aquaSkillSpaceRel,
+			CooldownMS:         aquaSpaceLockoutMS,
+			KeepServerCooldown: true,
+		})
 		res.Moves = []MoveEvent{{TargetID: ctx.ActorID, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
 		res.Skills = []SkillEvent{{
 			Template: aquaSkillSpace,
@@ -473,14 +482,22 @@ func (a *AquamanBehavior) releaseChargeLocked(ctx *ActorContext, now int64) Acti
 		})
 	}
 	remCD := uint32(15000)
-	if elapsed > 0 && elapsed < 14500 {
-		remCD = uint32(15000 - elapsed)
-	} else if elapsed >= 14500 {
-		remCD = 12000
+	if a.spaceCDMS > 0 {
+		remCD = a.spaceCDMS
+	}
+	if elapsed >= int64(remCD) {
+		remCD = 0
+	} else {
+		remCD -= uint32(elapsed)
 	}
 
-	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: remCD}}
-	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: remCD}}
+	res.SlotSwaps = []SlotSwapEvent{{
+		SlotNo:             2,
+		SkillID:            aquaSkillSpace,
+		CooldownMS:         remCD,
+		PreserveCooldown:   true,
+		KeepServerCooldown: true,
+	}}
 	res.SkillStops = []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: aquaSkillSpace}}
 	res.Skills = []SkillEvent{{
 		Template: aquaSkillSpace,
@@ -506,9 +523,28 @@ func (a *AquamanBehavior) releaseChargeLocked(ctx *ActorContext, now int64) Acti
 	return res
 }
 
+func (a *AquamanBehavior) expireRLocked(actorID uint32, cdrPct float64) ActionResult {
+	a.rPhase = 0
+	a.rWindowEndMS = 0
+	a.rNextCastMS = 0
+	scaled8s := ScaleCooldownMS(8000, cdrPct)
+	return ActionResult{
+		Buffs: []BuffEvent{
+			{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
+			{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
+			{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
+		},
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: scaled8s, KeepServerCooldown: true}},
+		Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000}},
+	}
+}
+
 func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int16) ActionResult {
-	if a.rPhase > 0 && now > a.rWindowEndMS {
-		a.rPhase = 0
+	if a.rPhase > 0 && now >= a.rWindowEndMS {
+		exp := a.expireRLocked(ctx.ActorID, ctx.CDRPct)
+		exp.BypassCooldown = true
+		exp.BypassMPCost = true
+		return exp
 	}
 	if a.rPhase == 0 && ctx.SlotOnCD {
 		return ActionResult{}
@@ -582,17 +618,7 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 		var cb ActionResult
 		if hitCount <= 0 {
 			// Python: only advances combo / grants MP & CD reduction if hit > 0
-			a.rPhase = 0
-			a.rWindowEndMS = 0
-			a.rNextCastMS = 0
-			cb.Buffs = []BuffEvent{
-				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
-				{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
-				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
-			}
-			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR1}}
-			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000}}
-			return cb
+			return a.expireRLocked(actorID, ctx.CDRPct)
 		}
 
 		cb.MPGain = mpGain * int32(hitCount)
@@ -611,7 +637,7 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Stacks: 1, DurationMS: 3000},
 			}
 			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR2, CooldownMS: 500}}
-			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR2, CooldownMS: 500}}
+			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR2, CooldownMS: 500, ExactCooldown: true}}
 		case 1:
 			a.rPhase = 2
 			a.rWindowEndMS = tNow + 3000
@@ -621,18 +647,12 @@ func (a *AquamanBehavior) useSkillR(ctx *ActorContext, now int64, aimX, aimY int
 				{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Stacks: 1, DurationMS: 3000},
 			}
 			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR3, CooldownMS: 500}}
-			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR3, CooldownMS: 500}}
+			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR3, CooldownMS: 500, ExactCooldown: true}}
 		default:
-			a.rPhase = 0
-			a.rWindowEndMS = 0
-			a.rNextCastMS = 0
-			cb.Buffs = []BuffEvent{
-				{TargetID: actorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
-				{TargetID: actorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
-				{TargetID: actorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
-			}
-			cb.SlotSwaps = []SlotSwapEvent{{SlotNo: 10, SkillID: aquaSkillR1}}
-			cb.Cooldowns = []CooldownEvent{{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000}}
+			exp := a.expireRLocked(actorID, ctx.CDRPct)
+			exp.MPGain = cb.MPGain
+			exp.CooldownPcts = cb.CooldownPcts
+			return exp
 		}
 		return cb
 	}
@@ -694,41 +714,44 @@ func (a *AquamanBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 	a.dashEndMS = 0
 	wasCharging := a.charging
 	chargeStart := a.chargeStartMS
+	spaceCD := a.spaceCDMS
 	a.charging = false
 	a.chargeStartMS = 0
 	a.shieldActive = false
 	hadR := a.rPhase > 0
-	a.rPhase = 0
-	a.rWindowEndMS = 0
-	a.rNextCastMS = 0
 
 	var res ActionResult
 	if wasCharging {
 		res.ClearImmune = true
 		elapsed := time.Now().UnixMilli() - chargeStart
 		remCD := uint32(15000)
-		if elapsed > 0 && elapsed < 14500 {
-			remCD = uint32(15000 - elapsed)
-		} else if elapsed >= 14500 {
-			remCD = 12000
+		if spaceCD > 0 {
+			remCD = spaceCD
+		}
+		if elapsed >= int64(remCD) {
+			remCD = 0
+		} else if elapsed > 0 {
+			remCD -= uint32(elapsed)
 		}
 		for _, bid := range aquamanChargeBuffs {
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Remove: true,
 			})
 		}
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: remCD})
-		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: aquaSkillSpace, CooldownMS: remCD})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+			SlotNo:             2,
+			SkillID:            aquaSkillSpace,
+			CooldownMS:         remCD,
+			PreserveCooldown:   true,
+			KeepServerCooldown: true,
+		})
 		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: aquaSkillSpace})
 	}
 	if hadR {
-		res.Buffs = append(res.Buffs,
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
-		)
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000})
-		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000})
+		exp := a.expireRLocked(ctx.ActorID, ctx.CDRPct)
+		res.Buffs = append(res.Buffs, exp.Buffs...)
+		res.SlotSwaps = append(res.SlotSwaps, exp.SlotSwaps...)
+		res.Cooldowns = append(res.Cooldowns, exp.Cooldowns...)
 	}
 	return res
 }
@@ -792,16 +815,10 @@ func (a *AquamanBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 
 	// 4. R combo window expiry (3000ms) -> reset to R1 and start 8000ms CD
 	if a.rPhase > 0 && nowMS >= a.rWindowEndMS {
-		a.rPhase = 0
-		a.rWindowEndMS = 0
-		a.rNextCastMS = 0
-		res.Buffs = append(res.Buffs,
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase1, InstID: aquaBuffRPhase1, Remove: true},
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRPhase2, InstID: aquaBuffRPhase2, Remove: true},
-			BuffEvent{TargetID: ctx.ActorID, TemplateID: aquaBuffRWindow, InstID: aquaBuffRWindow, Remove: true},
-		)
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 10, SkillID: aquaSkillR1})
-		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 10, SkillID: aquaSkillR1, CooldownMS: 8000})
+		exp := a.expireRLocked(ctx.ActorID, ctx.CDRPct)
+		res.Buffs = append(res.Buffs, exp.Buffs...)
+		res.SlotSwaps = append(res.SlotSwaps, exp.SlotSwaps...)
+		res.Cooldowns = append(res.Cooldowns, exp.Cooldowns...)
 	}
 
 	return res

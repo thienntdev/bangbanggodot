@@ -108,6 +108,9 @@ func (zy *ZhaoYunBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		}
 		return ActionResult{} // locked during E dash or R channel
 	}
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	epoch := zy.epoch
 	stacks := zy.activeRageStacksLocked(now)
 

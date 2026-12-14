@@ -107,6 +107,10 @@ func (p *PeaShooterBehavior) OnSpawn(ctx *ActorContext) {
 
 func (p *PeaShooterBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	return ActionResult{
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 0, SkillID: peaBasicNormal, PreserveCooldown: true},
+			{SlotNo: 2, SkillID: peaSkillSpace, PreserveCooldown: true},
+		},
 		Cooldowns: []CooldownEvent{{
 			SlotNo:   1,
 			SkillID:  peaSkillE,
@@ -142,7 +146,7 @@ func (p *PeaShooterBehavior) endGatlingLocked(actorID uint32) ActionResult {
 		})
 	}
 	res.SlotSwaps = []SlotSwapEvent{
-		{SlotNo: 0, SkillID: peaBasicNormal},
+		{SlotNo: 0, SkillID: peaBasicNormal, PreserveCooldown: true},
 		{SlotNo: 2, SkillID: peaSkillSpace, PreserveCooldown: true},
 	}
 	return res
@@ -248,20 +252,23 @@ func (p *PeaShooterBehavior) useSkillE(ctx *ActorContext, now int64, aimX, aimY 
 	p.traps = append(p.traps, trap)
 
 	cdMS := uint32(1000)
+	exactCD := false
 	if p.eCount == 0 && p.eNextChargeMS > now {
 		cdMS = uint32(p.eNextChargeMS - now)
+		exactCD = true
 	}
 
 	trapRef := trap
 	return ActionResult{
 		BypassMPCost: true,
 		Cooldowns: []CooldownEvent{{
-			SlotNo:       1,
-			SkillID:      peaSkillE,
-			CooldownMS:   cdMS,
-			HasCount:     true,
-			Count:        int8(p.eCount),
-			NextChargeMS: uint64(p.eNextChargeMS),
+			SlotNo:        1,
+			SkillID:       peaSkillE,
+			CooldownMS:    cdMS,
+			ExactCooldown: exactCD,
+			HasCount:      true,
+			Count:         int8(p.eCount),
+			NextChargeMS:  uint64(p.eNextChargeMS),
 		}},
 		Skills: []SkillEvent{{
 			Template: peaSkillE,
@@ -303,15 +310,15 @@ func (p *PeaShooterBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 	res.BypassMPCost = true
 	res.DamageReducePct = 0.25
 	res.DamageReduceMS = 60000
-	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: peaSkillSpace, CooldownMS: 20000}}
+	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: peaSkillSpace, CooldownMS: 20000, ServerOnly: true}}
 	for _, bid := range peaGatlingBuffs {
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Stacks: 1,
 		})
 	}
 	res.SlotSwaps = []SlotSwapEvent{
-		{SlotNo: 0, SkillID: peaBasicGatling},
-		{SlotNo: 2, SkillID: peaSkillSpaceOff},
+		{SlotNo: 0, SkillID: peaBasicGatling, PreserveCooldown: true},
+		{SlotNo: 2, SkillID: peaSkillSpaceOff, KeepServerCooldown: true},
 	}
 	return res
 }

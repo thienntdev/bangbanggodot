@@ -131,7 +131,7 @@ func (s *SimayiBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 			{TargetID: ctx.ActorID, TemplateID: 373111, Stacks: 1},
 		},
 		SlotSwaps: []SlotSwapEvent{
-			{SlotNo: 2, SkillID: smySkillSpace, CooldownMS: 0, KeepServerCooldown: true},
+			{SlotNo: 2, SkillID: smySkillSpace, PreserveCooldown: true},
 		},
 	}
 }
@@ -161,14 +161,18 @@ func (s *SimayiBehavior) setOrbsLocked(actorID uint32, count int, preserveCD boo
 	if s.orbCount > 0 {
 		buffs = append(buffs, BuffEvent{TargetID: actorID, TemplateID: 373101 + uint32(s.orbCount), Stacks: 1})
 	}
-	spSkill := smySkillSpace
-	if s.orbCount > 0 {
-		spSkill = 373310 + uint32(s.orbCount)*10
-	}
+	spSkill := s.spaceSkillLocked()
 	return ActionResult{
 		Buffs:     buffs,
 		SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: spSkill, CooldownMS: 0, PreserveCooldown: preserveCD}},
 	}
+}
+
+func (s *SimayiBehavior) spaceSkillLocked() uint32 {
+	if s.orbCount > 0 {
+		return 373310 + uint32(s.orbCount)*10
+	}
+	return smySkillSpace
 }
 
 func (s *SimayiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
@@ -391,7 +395,7 @@ func (s *SimayiBehavior) buildOrbPushStepLocked(ctx *ActorContext, orb *smyField
 						}
 						cdPcts = append(cdPcts,
 							CooldownPctEvent{SlotNo: 1, SkillID: smySkillE, Factor: 0.9},
-							CooldownPctEvent{SlotNo: 2, SkillID: smySkillSpace, Factor: 0.9},
+							CooldownPctEvent{SlotNo: 2, SkillID: s.spaceSkillLocked(), Factor: 0.9},
 							CooldownPctEvent{SlotNo: 10, SkillID: smySkillR, Factor: 0.9},
 						)
 						cds = append(cds,
@@ -430,6 +434,9 @@ func (s *SimayiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	defer s.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	aliveEpoch := s.aliveEpoch
 	if ctx.CDRPct > 0 {
 		s.cdrPct = ctx.CDRPct
@@ -442,6 +449,7 @@ func (s *SimayiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: smyBasicAttack, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true}},
 			Fires: []FireEvent{{
 				Template:   smyBasicAttack,
 				StartX:     ctx.PosX,
@@ -669,7 +677,7 @@ func (s *SimayiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			Delayed:   delayed,
 		}
 
-	case 10:
+	case 3, 10:
 		if (ctx.PosX == destX && ctx.PosY == destY) || s.rCount <= 0 {
 			return ActionResult{}
 		}

@@ -115,6 +115,10 @@ func parseTankUpXML(path string) map[uint32]map[uint8]*TankUpEntry {
 		if entry.Stats.MP <= 0 {
 			entry.Stats.MP = 100
 		}
+		if tid == 10000042 {
+			// Sync reworked Songoku normal-attack range (436px in garage.json & a/i/index.json) over legacy XML 336px.
+			entry.Stats.Range = 436
+		}
 		for i := 1; i <= 4; i++ {
 			idKey := "nItemId" + strconv.Itoa(i)
 			cntKey := "iItemCount" + strconv.Itoa(i)

@@ -150,7 +150,7 @@ func (s *StoneGodBehavior) endBurrowLocked(ctx *ActorContext) ActionResult {
 		buffs = append(buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: t})
 	}
 	return ActionResult{
-		SlotSwaps: []SlotSwapEvent{{SlotNo: 1, SkillID: stoneSkillE}},
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 1, SkillID: stoneSkillE, PreserveCooldown: true}},
 		Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: stoneSkillE, CooldownMS: 8000}},
 		Buffs:     buffs,
 	}
@@ -167,7 +167,7 @@ func (s *StoneGodBehavior) endStormLocked(ctx *ActorContext) ActionResult {
 		buffs = append(buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: t})
 	}
 	return ActionResult{
-		SlotSwaps: []SlotSwapEvent{{SlotNo: 10, SkillID: stoneSkillR}},
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 10, SkillID: stoneSkillR, PreserveCooldown: true}},
 		Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: stoneSkillR, CooldownMS: 6000}},
 		Buffs:     buffs,
 	}
@@ -302,6 +302,26 @@ func (s *StoneGodBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 	return ActionResult{}
 }
 
+func (s *StoneGodBehavior) clearWindupDashCCLocked(ctx *ActorContext, now int64) ActionResult {
+	if s.attachActive {
+		return ActionResult{}
+	}
+	var res ActionResult
+	if s.readyUntil > now && s.readySlot != 1 && s.readySkill != 0 {
+		s.epoch++
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: s.readySkill})
+		s.readySlot = 0
+		s.readySkill = 0
+		s.readyUntil = 0
+	}
+	if s.dashActive {
+		s.dashActive = false
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: stoneBuffSpDash})
+		res.Moves = append(res.Moves, MoveEvent{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5})
+	}
+	return res
+}
+
 func (s *StoneGodBehavior) emergeActionLocked(ctx *ActorContext, lx, ly int16) ActionResult {
 	epoch := s.epoch
 	s.readySlot = 0
@@ -406,9 +426,16 @@ func (s *StoneGodBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer s.mu.Unlock()
 
 	var res ActionResult
+	if ctx.Controlled {
+		if cc := s.clearWindupDashCCLocked(ctx, nowMs); cc.HasEffects() {
+			res.SkillStops = append(res.SkillStops, cc.SkillStops...)
+			res.Buffs = append(res.Buffs, cc.Buffs...)
+			res.Moves = append(res.Moves, cc.Moves...)
+		}
+	}
 	epoch := s.epoch
 
-	if s.nextShieldAt > 0 && nowMs >= s.nextShieldAt {
+	if s.nextShieldAt > 0 && nowMs >= s.nextShieldAt && (ctx == nil || !ctx.IsBorrowed) {
 		s.nextShieldAt = nowMs + 3000
 		res.Shields = append(res.Shields, ShieldEvent{TargetID: ctx.ActorID, TemplateID: stoneBuffShield, MaxHPPct: 0.05})
 	}
@@ -676,6 +703,10 @@ func (s *StoneGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 
 	now := time.Now().UnixMilli()
 	e2Ready := slotNo == 1 && s.burrowActive && now >= s.burrowBegin+1000 && now < s.burrowPhaseEnd && !s.burrowEmerging
+	r2Ready := (slotNo == 3 || slotNo == 10) && s.stormActive && s.stormCount == 5
+	if ctx.SlotOnCD && !e2Ready && !r2Ready {
+		return ActionResult{}
+	}
 	if (s.readyUntil > now || s.burrowActive || s.dashActive || s.attachActive) && !e2Ready {
 		return ActionResult{}
 	}
@@ -689,6 +720,12 @@ func (s *StoneGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		}
 		tx, ty := Aimed(startX, startY, destX, destY, 336, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       stoneBasicAttack,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   stoneBasicAttack,
 				StartX:     startX,
@@ -754,13 +791,16 @@ func (s *StoneGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			}
 			buffs = append(buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: t, Stacks: 1})
 		}
-		return ActionResult{
+		res := ActionResult{
 			Skills:    []SkillEvent{{Template: stoneSkillE, StartX: startX, StartY: startY, DestX: startX, DestY: startY}},
-			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: stoneSkillE, CooldownMS: 1000}},
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 1, SkillID: stoneSkillE2, CooldownMS: 1000}},
-			Shields:   []ShieldEvent{{TargetID: ctx.ActorID, TemplateID: stoneBuffShield, MaxHPPct: 0.05}},
+			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: stoneSkillE, CooldownMS: 1000, ExactCooldown: true, ServerOnly: true}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 1, SkillID: stoneSkillE2, CooldownMS: 1000, KeepServerCooldown: true}},
 			Buffs:     buffs,
 		}
+		if !ctx.IsBorrowed {
+			res.Shields = []ShieldEvent{{TargetID: ctx.ActorID, TemplateID: stoneBuffShield, MaxHPPct: 0.05}}
+		}
+		return res
 
 	case 2:
 		if startX == destX && startY == destY {
@@ -779,6 +819,33 @@ func (s *StoneGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			maxHP = ctx.Config.HP
 		}
 
+		spaceFn := func(live *DelayedContext) ActionResult {
+			s.mu.Lock()
+			if s.epoch != epoch {
+				s.mu.Unlock()
+				return ActionResult{}
+			}
+			s.readySlot = 0
+			s.readySkill = 0
+			s.readyUntil = 0
+			if live != nil && live.Controlled {
+				s.mu.Unlock()
+				return ActionResult{
+					SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: stoneSkillSpace}},
+				}
+			}
+			s.dashActive = true
+			s.dashPrevX = startX
+			s.dashPrevY = startY
+			s.dashEndAt = now + 300 + int64(dashMS)
+			s.dashMaxHP = maxHP
+			s.mu.Unlock()
+			return ActionResult{
+				Moves: []MoveEvent{{TargetID: 0, DestX: lx, DestY: ly, Speed: 960, MoveType: 3}},
+				Buffs: []BuffEvent{{TargetID: ctx.ActorID, TemplateID: stoneBuffSpDash, Stacks: 1, DurationMS: uint32(dashMS + 100)}},
+			}
+		}
+
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: stoneSkillSpace, StartX: startX, StartY: startY, DestX: lx, DestY: ly, Ready: 1}},
 			Cooldowns: append(endStorm.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: stoneSkillSpace, CooldownMS: 30000}),
@@ -786,30 +853,12 @@ func (s *StoneGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			Buffs:     endStorm.Buffs,
 			Delayed: []DelayedAction{{
 				DelayMS: 300,
-				Run: func() ActionResult {
-					s.mu.Lock()
-					if s.epoch != epoch {
-						s.mu.Unlock()
-						return ActionResult{}
-					}
-					s.readySlot = 0
-					s.readySkill = 0
-					s.readyUntil = 0
-					s.dashActive = true
-					s.dashPrevX = startX
-					s.dashPrevY = startY
-					s.dashEndAt = now + 300 + int64(dashMS)
-					s.dashMaxHP = maxHP
-					s.mu.Unlock()
-					return ActionResult{
-						Moves: []MoveEvent{{TargetID: 0, DestX: lx, DestY: ly, Speed: 960, MoveType: 3}},
-						Buffs: []BuffEvent{{TargetID: ctx.ActorID, TemplateID: stoneBuffSpDash, Stacks: 1, DurationMS: uint32(dashMS + 100)}},
-					}
-				},
+				Run:     func() ActionResult { return spaceFn(nil) },
+				RunEx:   spaceFn,
 			}},
 		}
 
-	case 10:
+	case 3, 10:
 		if s.stormActive && s.stormCount == 5 {
 			if startX == destX && startY == destY {
 				return ActionResult{}
@@ -819,6 +868,43 @@ func (s *StoneGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			s.readySlot = 10
 			s.readySkill = stoneSkillR2
 			s.readyUntil = now + 150
+			r2Fn := func(live *DelayedContext) ActionResult {
+				s.mu.Lock()
+				valid := s.epoch == epoch
+				if valid {
+					s.readySlot = 0
+					s.readySkill = 0
+					s.readyUntil = 0
+				}
+				s.mu.Unlock()
+				if !valid {
+					return ActionResult{}
+				}
+				if live != nil && live.Controlled {
+					return ActionResult{
+						SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: stoneSkillR2}},
+					}
+				}
+				var fires []FireEvent
+				for _, deg := range []float64{0, 72, -72, 144, -144} {
+					ang := baseAngle + deg*math.Pi/180.0
+					fx := startX + int16(math.Round(480*math.Cos(ang)))
+					fy := startY + int16(math.Round(480*math.Sin(ang)))
+					fires = append(fires, FireEvent{
+						Template:     stoneSkillR2,
+						StartX:       startX,
+						StartY:       startY,
+						DestX:        fx,
+						DestY:        fy,
+						Speed:        1500,
+						DamageMult:   2.08,
+						School:       "physical",
+						Piercing:     true,
+						ThroughWalls: true,
+					})
+				}
+				return ActionResult{Fires: fires}
+			}
 			return ActionResult{
 				Skills:    []SkillEvent{{Template: stoneSkillR2, StartX: startX, StartY: startY, DestX: destX, DestY: destY, Ready: 1}},
 				Cooldowns: end.Cooldowns,
@@ -826,38 +912,8 @@ func (s *StoneGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 				Buffs:     end.Buffs,
 				Delayed: []DelayedAction{{
 					DelayMS: 150,
-					Run: func() ActionResult {
-						s.mu.Lock()
-						valid := s.epoch == epoch
-						if valid {
-							s.readySlot = 0
-							s.readySkill = 0
-							s.readyUntil = 0
-						}
-						s.mu.Unlock()
-						if !valid {
-							return ActionResult{}
-						}
-						var fires []FireEvent
-						for _, deg := range []float64{0, 72, -72, 144, -144} {
-							ang := baseAngle + deg*math.Pi/180.0
-							fx := startX + int16(math.Round(480*math.Cos(ang)))
-							fy := startY + int16(math.Round(480*math.Sin(ang)))
-							fires = append(fires, FireEvent{
-								Template:     stoneSkillR2,
-								StartX:       startX,
-								StartY:       startY,
-								DestX:        fx,
-								DestY:        fy,
-								Speed:        1500,
-								DamageMult:   2.08,
-								School:       "physical",
-								Piercing:     true,
-								ThroughWalls: true,
-							})
-						}
-						return ActionResult{Fires: fires}
-					},
+					Run:     func() ActionResult { return r2Fn(nil) },
+					RunEx:   r2Fn,
 				}},
 			}
 		}

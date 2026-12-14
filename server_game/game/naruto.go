@@ -123,7 +123,10 @@ func (n *NarutoBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 			TargetID: ctx.ActorID, TemplateID: bid, InstID: bid, Stacks: 1,
 		})
 	}
-	return ActionResult{Buffs: buffs}
+	return ActionResult{
+		Buffs:     buffs,
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: narutoBasicNormal, PreserveCooldown: true}},
+	}
 }
 
 func (n *NarutoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
@@ -131,7 +134,7 @@ func (n *NarutoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	defer n.mu.Unlock()
 	n.ensureMapsLocked()
 
-	if n.spaceReady || n.dashActive {
+	if ctx.SlotOnCD || n.spaceReady || n.dashActive {
 		return ActionResult{}
 	}
 
@@ -164,6 +167,7 @@ func (n *NarutoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			lifesteal = 0.5
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, int16(rng), false)
+		cdSkill := tmpl
 		res := ActionResult{
 			BypassMPCost: true,
 			Fires: []FireEvent{{
@@ -188,19 +192,24 @@ func (n *NarutoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 		if enhanced && n.eShots == 0 {
 			n.eEndMS = 0
+			cdSkill = narutoBasicNormal
 			res.Buffs = []BuffEvent{{TargetID: ctx.ActorID, TemplateID: narutoSkillE, InstID: narutoSkillE, Remove: true}}
-			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: narutoBasicNormal}}
+			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: narutoBasicNormal, PreserveCooldown: true}}
 		}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: cdSkill, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true}}
 		return res
 
 	case 1:
+		if ctx.HasMP && ctx.MP < 25 {
+			return ActionResult{}
+		}
 		n.eShots = 4
 		n.eEndMS = now + 5000
 		return ActionResult{
 			Cooldowns:       []CooldownEvent{{SlotNo: 1, SkillID: narutoSkillE, CooldownMS: 5000}},
 			DamageReducePct: 0.5,
 			DamageReduceMS:  2500,
-			SlotSwaps:       []SlotSwapEvent{{SlotNo: 0, SkillID: narutoBasicClone}},
+			SlotSwaps:       []SlotSwapEvent{{SlotNo: 0, SkillID: narutoBasicClone, PreserveCooldown: true}},
 			Buffs: []BuffEvent{
 				{TargetID: ctx.ActorID, TemplateID: narutoSkillE, InstID: narutoSkillE, Stacks: 1, DurationMS: 5000},
 				{TargetID: ctx.ActorID, TemplateID: narutoBuffEDR, InstID: narutoBuffEDR, Stacks: 1, DurationMS: 2500},
@@ -208,9 +217,15 @@ func (n *NarutoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 
 	case 2:
+		if ctx.HasMP && ctx.MP < 50 {
+			return ActionResult{}
+		}
 		return n.useSkillSpace(ctx, destX, destY, now)
 
-	case 10:
+	case 3, 10:
+		if ctx.HasMP && ctx.MP < 25 {
+			return ActionResult{}
+		}
 		return n.useSkillR(ctx, destX, destY)
 	}
 	return ActionResult{}
@@ -286,8 +301,12 @@ func (n *NarutoBehavior) useSkillR(ctx *ActorContext, destX, destY int16) Action
 	if dashDur < 20 {
 		dashDur = 20
 	}
+	scaledDashDur := GetGamePace().ScaleDashDuration(dashDur)
+	if scaledDashDur < 20 {
+		scaledDashDur = dashDur
+	}
 	n.dashActive = true
-	n.dashEndMS = time.Now().UnixMilli() + dashDur
+	n.dashEndMS = time.Now().UnixMilli() + scaledDashDur
 	epoch := n.castEpoch
 	walls := ctx.Walls
 	bounds := ctx.Bounds
@@ -307,7 +326,7 @@ func (n *NarutoBehavior) useSkillR(ctx *ActorContext, destX, destY int16) Action
 		}},
 		Buffs: []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: narutoBuffRAbsorb, InstID: narutoBuffRAbsorb, Stacks: 1, DurationMS: 1000},
-			{TargetID: ctx.ActorID, TemplateID: narutoBuffRDash, InstID: narutoBuffRDash, Stacks: 1, DurationMS: 500},
+			{TargetID: ctx.ActorID, TemplateID: narutoBuffRDash, InstID: narutoBuffRDash, Stacks: 1, DurationMS: uint32(scaledDashDur)},
 		},
 		DashImpacts: []DashImpactEvent{{
 			Camp:       ctx.Camp,
@@ -317,6 +336,7 @@ func (n *NarutoBehavior) useSkillR(ctx *ActorContext, destX, destY int16) Action
 			DestY:      dy,
 			Radius:     36,
 			DurationMS: dashDur,
+			SkipOnMiss: true,
 			OnImpact: func(impactX, impactY, targetX, targetY int16) ActionResult {
 				n.mu.Lock()
 				if !n.dashActive || n.castEpoch != epoch {
@@ -523,17 +543,27 @@ func (n *NarutoBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
+	var res ActionResult
 	if n.spaceReady && (ctx.Killed || ctx.Controlled) {
-		return n.interruptSpaceLocked(ctx)
+		intRes := n.interruptSpaceLocked(ctx)
+		res.SkillStops = append(res.SkillStops, intRes.SkillStops...)
+		res.Cooldowns = append(res.Cooldowns, intRes.Cooldowns...)
 	}
-	return ActionResult{}
+	if ctx.Killed && n.eShots > 0 {
+		n.eShots = 0
+		n.eEndMS = 0
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: narutoSkillE, InstID: narutoSkillE, Remove: true})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: narutoBasicNormal, PreserveCooldown: true})
+	}
+	if n.dashActive && (ctx.Killed || ctx.Controlled) {
+		n.dashActive = false
+		n.castEpoch++
+		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: narutoBuffRDash, InstID: narutoBuffRDash, Remove: true})
+	}
+	return res
 }
 
-func (n *NarutoBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	now := time.Now().UnixMilli()
+func (n *NarutoBehavior) triggerNineTailsLocked(ctx *ActorContext, now int64) ActionResult {
 	n.nineTailsEndMS = now + 5000
 
 	res := ActionResult{
@@ -548,12 +578,36 @@ func (n *NarutoBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult
 	return res
 }
 
+func (n *NarutoBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult {
+	if ctx == nil || ctx.NonTankTarget {
+		return ActionResult{}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.triggerNineTailsLocked(ctx, time.Now().UnixMilli())
+}
+
+func (n *NarutoBehavior) OnAssist(ctx *ActorContext, victimID uint32) ActionResult {
+	if ctx == nil || ctx.NonTankTarget {
+		return ActionResult{}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.triggerNineTailsLocked(ctx, time.Now().UnixMilli())
+}
+
+func (n *NarutoBehavior) HasDeadTickWork(nowMS int64) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.vortexActive || n.spaceReady || n.dashActive || n.eShots > 0
+}
+
 func (n *NarutoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
 	var res ActionResult
-	if !n.spawnBuffSent {
+	if !ctx.AttackerDead && !n.spawnBuffSent {
 		n.spawnBuffSent = true
 		for _, bid := range narutoPassiveBuffs {
 			res.Buffs = append(res.Buffs, BuffEvent{
@@ -562,14 +616,24 @@ func (n *NarutoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		}
 	}
 
-	if n.eShots > 0 && n.eEndMS > 0 && nowMs >= n.eEndMS {
+	if n.dashActive && (ctx.AttackerDead || ctx.Controlled || nowMs >= n.dashEndMS) {
+		n.dashActive = false
+		if ctx.AttackerDead || ctx.Controlled {
+			n.castEpoch++
+			res.Buffs = append(res.Buffs, BuffEvent{
+				TargetID: ctx.ActorID, TemplateID: narutoBuffRDash, InstID: narutoBuffRDash, Remove: true,
+			})
+		}
+	}
+
+	if n.eShots > 0 && (ctx.AttackerDead || (n.eEndMS > 0 && nowMs >= n.eEndMS)) {
 		n.eShots = 0
 		n.eEndMS = 0
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID: ctx.ActorID, TemplateID: narutoSkillE, InstID: narutoSkillE, Remove: true,
 		})
 		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
-			SlotNo: 0, SkillID: narutoBasicNormal,
+			SlotNo: 0, SkillID: narutoBasicNormal, PreserveCooldown: true,
 		})
 	}
 
@@ -599,6 +663,7 @@ func (n *NarutoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 				Speed:            1056,
 				School:           "physical",
 				ThroughWalls:     true,
+				BlowOnEnd:        true,
 				SkipDirectDamage: true,
 				OnEnd: func(endX, endY int16) ActionResult {
 					n.mu.Lock()

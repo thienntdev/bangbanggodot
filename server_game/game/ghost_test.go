@@ -109,3 +109,77 @@ func TestGhostBasicESpaceRAndSoulForm(t *testing.T) {
 		}
 	}
 }
+
+func TestGhostEFlagsAndSpaceMoveCCInterrupt(t *testing.T) {
+	ctx := newGhostTestCtx()
+	beh := NewTankBehavior(10000038).(*GhostBehavior)
+	beh.OnSpawn(ctx)
+
+	// 1. E (312201): ThroughWalls + OnlyEnemyAndSummons + fixed 720px range even on short click
+	eShort := beh.OnUseSkill(ctx, 1, 0, 620, 500)
+	if len(eShort.Fires) != 1 {
+		t.Fatalf("expected 1 E fire event, got %+v", eShort.Fires)
+	}
+	f := eShort.Fires[0]
+	if !f.ThroughWalls || !f.OnlyEnemyAndSummons || f.HitRadius != 54 || f.DestX != 1220 || f.DestY != 500 {
+		t.Fatalf("expected E ThroughWalls+OnlyEnemyAndSummons HitRadius=54 Dest=(1220,500), got %+v", f)
+	}
+
+	assertSpaceCanceled := func(label string, res ActionResult) {
+		t.Helper()
+		if len(res.SkillStops) != 1 || res.SkillStops[0].SkillID != ghostSkillSpace {
+			t.Fatalf("%s: expected SkillStop 312301, got %+v", label, res.SkillStops)
+		}
+		removed := make(map[uint32]bool)
+		for _, b := range res.Buffs {
+			if b.Remove {
+				removed[b.TemplateID] = true
+			}
+		}
+		for _, bid := range []uint32{ghostBuffSpArmor, ghostBuffSpEgDef, ghostBuffSpRoot, ghostBuffSpSil} {
+			if !removed[bid] {
+				t.Fatalf("%s: expected buff %d removed, got %+v", label, bid, res.Buffs)
+			}
+		}
+		if beh.channelActive {
+			t.Fatalf("%s: expected channelActive=false", label)
+		}
+	}
+
+	// 2. Space canceled immediately via OnPlayerMove
+	beh.OnUseSkill(ctx, 2, 2002, 600, 500)
+	if tk := beh.OnTick(ctx, 100); len(tk.SkillStops) != 0 {
+		// note OnTick before channelNextMS does not interrupt while stationary & healthy
+	}
+	assertSpaceCanceled("OnPlayerMove", beh.OnPlayerMove(ctx, 2, 500, 500))
+
+	// 3. Space canceled in OnTick if Ghost moved/displaced even before 500ms tick
+	beh.OnUseSkill(ctx, 2, 2002, 600, 500)
+	movedCtx := *ctx
+	movedCtx.PosX = 524
+	assertSpaceCanceled("OnTick position change", beh.OnTick(&movedCtx, 100))
+
+	// 4. Space canceled on Stunned / Controlled / Silenced in OnTick and OnTakeDamage, and on Killed
+	for _, tc := range []struct {
+		name string
+		mod  func(c *ActorContext)
+	}{
+		{"Stunned", func(c *ActorContext) { c.Stunned = true }},
+		{"Controlled", func(c *ActorContext) { c.Controlled = true }},
+		{"Silenced", func(c *ActorContext) { c.Silenced = true }},
+		{"SelfExiled", func(c *ActorContext) { c.SelfExiled = true }},
+	} {
+		beh.OnUseSkill(ctx, 2, 2002, 600, 500)
+		ccCtx := *ctx
+		tc.mod(&ccCtx)
+		assertSpaceCanceled("OnTick "+tc.name, beh.OnTick(&ccCtx, 100))
+
+		beh.OnUseSkill(ctx, 2, 2002, 600, 500)
+		assertSpaceCanceled("OnTakeDamage "+tc.name, beh.OnTakeDamage(&ccCtx, 2002, 0, true))
+	}
+
+	beh.OnUseSkill(ctx, 2, 2002, 600, 500)
+	killCtx := *ctx
+	killCtx.Killed = true
+	assertSpaceCanceled("OnTakeDamage Killed", beh.OnTakeDamage(&killCtx, 2002, 5000, true))
+}

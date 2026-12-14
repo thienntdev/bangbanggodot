@@ -106,7 +106,7 @@ func (d *DaredevilBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	d.mu.Unlock()
 
 	return ActionResult{
-		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: ddBasicAttack}},
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: ddBasicAttack, PreserveCooldown: true}},
 		Cooldowns: []CooldownEvent{
 			{SlotNo: 1, SkillID: ddSkillE, CooldownMS: 0, HasCount: true, Count: int8(ec), NextChargeMS: uint64(en)},
 			{SlotNo: 2, SkillID: ddSkillSpace, CooldownMS: 0, HasCount: true, Count: int8(sc), NextChargeMS: uint64(sn)},
@@ -139,7 +139,20 @@ func (d *DaredevilBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, d
 		res.Moves = append(res.Moves, MoveEvent{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5})
 		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: ddBuffPull})
 	}
-	if (ctx.Silenced || ctx.Killed) && d.readyUntil > now {
+	if ctx.Killed {
+		d.epoch++
+		d.dashUntil = 0
+		if d.readyUntil > now {
+			d.readyEpoch++
+			d.readyUntil = 0
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: ddSkillSpace})
+		}
+		if d.empowered || d.spreadActive {
+			d.empowered = false
+			d.spreadActive = false
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: ddBasicAttack, PreserveCooldown: true, KeepServerCooldown: true})
+		}
+	} else if ctx.Silenced && d.readyUntil > now {
 		d.readyEpoch++
 		d.readyUntil = 0
 		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: ddSkillSpace})
@@ -342,18 +355,23 @@ func (d *DaredevilBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 		if emp {
 			d.empowered = false
 			d.empowerExp = 0
-			tx, ty := Aimed(startX, startY, destX, destY, 480, true)
 			nextSlot := ddBasicAttack
 			cdSkill := ddBasicAttack
+			var budget *VolleyBudget
+			angles := []float64{0}
 			if spread {
 				nextSlot = ddBasicSpread
 				cdSkill = ddBasicSpread
+				angles = []float64{0, 15, -15}
+				budget = &VolleyBudget{SharedHits: make(map[uint32]bool)}
 			}
-			return ActionResult{
-				Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: cdSkill, CooldownMS: fireCD, ExactCooldown: true}},
-				SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nextSlot, PreserveCooldown: true, KeepServerCooldown: true}},
-				Buffs:     []BuffEvent{{Remove: true, TargetID: ctx.ActorID, TemplateID: ddBasicEmp}},
-				Fires: []FireEvent{{
+			baseAngle := math.Atan2(float64(destY-startY), float64(destX-startX))
+			fires := make([]FireEvent, 0, len(angles))
+			for _, deg := range angles {
+				ang := baseAngle + deg*math.Pi/180.0
+				tx := startX + int16(math.Round(480*math.Cos(ang)))
+				ty := startY + int16(math.Round(480*math.Sin(ang)))
+				fires = append(fires, FireEvent{
 					Template:          ddBasicEmp,
 					StartX:            startX,
 					StartY:            startY,
@@ -364,10 +382,17 @@ func (d *DaredevilBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 					School:            "physical",
 					Basic:             true,
 					Lifesteal:         vamp,
+					Budget:            budget,
 					MarkBuff:          ddBuffRMark,
 					MarkRequireCaster: true,
 					MarkBonusMult:     1.25,
-				}},
+				})
+			}
+			return ActionResult{
+				Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: cdSkill, CooldownMS: fireCD, ExactCooldown: true}},
+				SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nextSlot, PreserveCooldown: true, KeepServerCooldown: true}},
+				Buffs:     []BuffEvent{{Remove: true, TargetID: ctx.ActorID, TemplateID: ddBasicEmp}},
+				Fires:     fires,
 			}
 		}
 		if spread {
@@ -492,7 +517,7 @@ func (d *DaredevilBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 					return ActionResult{}
 				}
 				d.readyUntil = 0
-				if live != nil && live.SelfExiled {
+				if live != nil && (live.SelfExiled || (live.CanCastSlot != nil && !live.CanCastSlot(2))) {
 					d.mu.Unlock()
 					return ActionResult{SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: ddSkillSpace}}}
 				}
@@ -544,7 +569,7 @@ func (d *DaredevilBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 		}}
 		return res
 
-	case 10:
+	case 3, 10:
 		if startX == destX && startY == destY {
 			return ActionResult{}
 		}

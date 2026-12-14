@@ -136,14 +136,14 @@ func TestElsaSpawn_DamageCap15Pct_And_ChannelInterrupt(t *testing.T) {
 
 	// Space channel interrupted by CC stops channel with PreserveCooldown
 	el.OnUseSkill(ctx, 2, 0, 700, 500)
-	if !el.IsMoveLocked(ctx, now+50) {
+	if !el.IsMoveLocked(now + 50) {
 		t.Fatalf("expected IsMoveLocked during Space channel")
 	}
 	ccRes := el.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, Controlled: true}, 2001, 10, true)
 	if len(ccRes.SkillStops) != 1 || len(ccRes.SlotSwaps) != 1 || !ccRes.SlotSwaps[0].PreserveCooldown {
 		t.Fatalf("expected Space channel stop with PreserveCooldown on CC, got %+v", ccRes)
 	}
-	if el.IsMoveLocked(ctx, now+60) {
+	if el.IsMoveLocked(now + 60) {
 		t.Fatalf("expected IsMoveLocked=false after channel interrupt")
 	}
 }

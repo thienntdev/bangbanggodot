@@ -110,3 +110,99 @@ func TestHulkPassiveELeapSpaceRageAndR(t *testing.T) {
 		t.Fatalf("unexpected R roar AOE: %+v", rRes)
 	}
 }
+
+func TestHulkELeapBlockedByPropsTurretsBasesAndPockets_AllowsMonstersAndTanks(t *testing.T) {
+	beh := NewTankBehavior(10000034).(*HulkBehavior)
+
+	// Static NPCs: item row (Type 1), turret (Type 4), base (Type 3), vs combat monster (PvpKind lane_creep)
+	npcs := map[uint32]*MapNPC{
+		1001: {ID: 234881025, Template: 2010, X: 536, Y: 500, HP: 200, MaxHP: 200, Width: 72, Height: 48, Type: 1, Alive: true},
+		1002: {ID: 234881026, Template: 2010, X: 608, Y: 500, HP: 200, MaxHP: 200, Width: 72, Height: 48, Type: 1, Alive: true},
+		1003: {ID: 234881027, Template: 403, X: 800, Y: 500, HP: 3600, MaxHP: 3600, Camp: 2, Width: 72, Height: 72, Type: 4, Alive: true},
+		1004: {ID: 234881028, Template: 400, X: 950, Y: 500, HP: 24000, MaxHP: 24000, Camp: 2, Width: 144, Height: 96, Type: 3, Alive: true},
+		2001: {ID: 2001, Template: 2100, X: 700, Y: 800, HP: 1800, MaxHP: 1800, Camp: 2, Width: 64, Height: 64, Type: 5, PvpKind: "lane_creep", Alive: true},
+		2002: {ID: (5 << 26) | 1, Template: 2100, X: 700, Y: 900, HP: 1800, MaxHP: 1800, Camp: 2, Width: 64, Height: 64, Type: 4, Alive: true},
+		9001: {ID: 234881099, Template: 5018, X: 700, Y: 700, HP: 50, MaxHP: 50, Width: 0, Height: 0, Type: 1, Alive: true}, // zero-size floor marker
+	}
+	dashWalls := StaticNPCObstacleWalls(npcs)
+	bounds := ArenaBounds{Left: 36, Top: 36, Right: 2000, Bottom: 2000}
+
+	// 1. Jumping into row of items [500..644, 476..524] stops right in front at X = 500 - 36 = 464
+	ctxItem := &ActorContext{
+		ActorID: 1012, TankID: 10000034, Camp: 1, PosX: 400, PosY: 500, TargetX: 600, TargetY: 500,
+		DashWalls: dashWalls, Bounds: bounds, Config: GetTankConfig(10000034),
+	}
+	beh.OnSpawn(ctxItem)
+	resItem := beh.OnUseSkill(ctxItem, 1, hulkSkillE, 600, 500)
+	if resItem.Skills[0].DestX != 464 || resItem.Skills[0].DestY != 500 {
+		t.Fatalf("expected Hulk E aiming into item row to clamp to (464,500), got (%d,%d)", resItem.Skills[0].DestX, resItem.Skills[0].DestY)
+	}
+
+	// 2. Jumping onto turret [764..836] stops in front at 764 - 36 = 728
+	ctxTurret := &ActorContext{
+		ActorID: 1012, TankID: 10000034, Camp: 1, PosX: 680, PosY: 500, TargetX: 800, TargetY: 500,
+		DashWalls: dashWalls, Bounds: bounds, Config: GetTankConfig(10000034),
+	}
+	resTurret := beh.OnUseSkill(ctxTurret, 1, hulkSkillE, 800, 500)
+	if resTurret.Skills[0].DestX != 728 || resTurret.Skills[0].DestY != 500 {
+		t.Fatalf("expected Hulk E aiming into turret to stop at (728,500), got (%d,%d)", resTurret.Skills[0].DestX, resTurret.Skills[0].DestY)
+	}
+
+	// 3. Jumping onto main base [878..1022, 452..548] stops at 878 - 36 = 842
+	ctxBase := &ActorContext{
+		ActorID: 1012, TankID: 10000034, Camp: 1, PosX: 700, PosY: 300, TargetX: 950, TargetY: 500,
+		DashWalls: dashWalls, Bounds: bounds, Config: GetTankConfig(10000034),
+	}
+	resBase := beh.OnUseSkill(ctxBase, 1, hulkSkillE, 950, 500)
+	bx, by := resBase.Skills[0].DestX, resBase.Skills[0].DestY
+	if bx >= 878-35 && bx <= 1022+35 && by >= 452-35 && by <= 548+35 {
+		t.Fatalf("expected Hulk E NOT to land inside base rect, got (%d,%d)", bx, by)
+	}
+
+	// 4. Jumping onto combat monsters / lane_creep (2001/2002) or zero-size floor (9001) succeeds directly on center!
+	for _, target := range [][2]int16{{700, 800}, {700, 900}, {700, 700}} {
+		ctxMob := &ActorContext{
+			ActorID: 1012, TankID: 10000034, Camp: 1, PosX: 500, PosY: target[1], TargetX: target[0], TargetY: target[1],
+			DashWalls: dashWalls, Bounds: bounds, Config: GetTankConfig(10000034),
+		}
+		resMob := beh.OnUseSkill(ctxMob, 1, hulkSkillE, target[0], target[1])
+		if resMob.Skills[0].DestX != target[0] || resMob.Skills[0].DestY != target[1] {
+			t.Fatalf("expected Hulk E to land directly on monster/non-obstacle (%d,%d), got (%d,%d)",
+				target[0], target[1], resMob.Skills[0].DestX, resMob.Skills[0].DestY)
+		}
+	}
+
+	// 5. Sealed 72px pocket between walls (has no 24px walk exit at x=500): mobile landing backtracks before entry wall!
+	// Left wall X=[380..464, 420..580], top/right/bottom walls enclose [464..536, 464..536] pocket (exactly 72x72 at 500,500!)
+	pocketWalls := []WallRect{
+		{Left: 380, Top: 440, Right: 464, Bottom: 560},
+		{Left: 464, Top: 400, Right: 580, Bottom: 464},
+		{Left: 536, Top: 464, Right: 600, Bottom: 560},
+		{Left: 464, Top: 536, Right: 580, Bottom: 600},
+	}
+	landX, landY := ClearTankLanding(pocketWalls, 300, 500, 500, 500, bounds)
+	if landX >= 345 {
+		t.Fatalf("expected ClearTankLanding NOT to trap Hulk inside sealed 72x72 pocket (500,500), got (%d,%d)", landX, landY)
+	}
+
+	// 6. Live +100ms RunEx re-checks live DashWalls & DynamicWater (e.g. Thuy Tinh wall spawned during windup)
+	ctxLive := &ActorContext{
+		ActorID: 1012, TankID: 10000034, Camp: 1, PosX: 400, PosY: 500, TargetX: 700, TargetY: 500,
+		DashWalls: []WallRect{{Left: 500, Top: 400, Right: 572, Bottom: 600}}, Bounds: bounds, Config: GetTankConfig(10000034),
+	}
+	resCast := beh.OnUseSkill(ctxLive, 1, hulkSkillE, 700, 500)
+	if resCast.Skills[0].DestX != 700 {
+		t.Fatalf("expected Hulk E to clear thin obstacle at cast time, got %d", resCast.Skills[0].DestX)
+	}
+	if resCast.Delayed[0].RunEx == nil {
+		t.Fatal("expected Hulk E DelayedAction to expose RunEx for live windup clipping")
+	}
+	jumpLive := resCast.Delayed[0].RunEx(&DelayedContext{
+		PosX: 400, PosY: 500, Bounds: bounds,
+		DashWalls:    []WallRect{{Left: 500, Top: 400, Right: 572, Bottom: 600}, {Left: 620, Top: 464, Right: 692, Bottom: 536}},
+		DynamicWater: []WallRect{{Left: 620, Top: 464, Right: 692, Bottom: 536}},
+	})
+	if len(jumpLive.Moves) != 1 || jumpLive.Moves[0].DestX >= 620-35 {
+		t.Fatalf("expected +100ms RunEx live dynamic water wall to clip landing <585, got %+v", jumpLive.Moves)
+	}
+}

@@ -325,29 +325,31 @@ func (bs *BattleState) tickPvpMapObjectivesLocked(positions map[uint32]*MemberPo
 		switch npc.PvpKind {
 		case "robo", "chieftain":
 			bs.tickRespawnableNpcLocked(npc, now, result)
-			if npc.Alive {
+			if npc.Alive && (npc.TauntUntil <= now || npc.TauntCasterID == 0) {
 				bs.tickGraphPatrolLocked(npc, now, result)
 				bs.tickMobileNpcShooterLocked(npc, positions, now, result)
 			}
 		case "base_robot":
-			if npc.Alive {
+			if npc.Alive && (npc.TauntUntil <= now || npc.TauntCasterID == 0) {
 				bs.tickBaseRobotLocked(npc, positions, now, result)
 			}
 		case "lane_creep":
-			if npc.Alive {
+			if npc.Alive && (npc.TauntUntil <= now || npc.TauntCasterID == 0) {
 				bs.tickLaneCreepLocked(npc, positions, now, result)
 				if bs.Finished {
 					return
 				}
 			}
 		case "mine_spider":
-			if npc.Alive {
+			if npc.Alive && (npc.TauntUntil <= now || npc.TauntCasterID == 0) {
 				bs.tickMineSpiderLocked(npc, positions, now, result)
 			}
 		case "mascot":
 			bs.tickRespawnableNpcLocked(npc, now, result)
 			if npc.Alive {
-				bs.tickGraphPatrolLocked(npc, now, result)
+				if npc.TauntUntil <= now || npc.TauntCasterID == 0 {
+					bs.tickGraphPatrolLocked(npc, now, result)
+				}
 				bs.tickMascotHealLocked(npc, positions, now, result)
 			}
 		case "totem":
@@ -493,6 +495,10 @@ func (bs *BattleState) advanceNpcLinearMotionLocked(npc *MapNPC, now int64) bool
 }
 
 func (bs *BattleState) startNpcSegmentMoveLocked(npc *MapNPC, dest Point, speed int16, now int64, result *TickResult) {
+	bs.startNpcSegmentMoveLockedEx(npc, dest, speed, 3, now, result)
+}
+
+func (bs *BattleState) startNpcSegmentMoveLockedEx(npc *MapNPC, dest Point, speed int16, moveType uint8, now int64, result *TickResult) {
 	if speed <= 0 {
 		return
 	}
@@ -514,7 +520,7 @@ func (bs *BattleState) startNpcSegmentMoveLocked(npc *MapNPC, dest Point, speed 
 	npc.MoveEndAt = now + dur
 	npc.MoveSpeed = speed
 	result.Moves = append(result.Moves, MoveEvent{
-		TargetID: npc.ID, DestX: dest.X, DestY: dest.Y, Speed: speed, MoveType: 3,
+		TargetID: npc.ID, DestX: dest.X, DestY: dest.Y, Speed: speed, MoveType: moveType,
 	})
 }
 
@@ -628,6 +634,263 @@ func (bs *BattleState) tickBaseRobotLocked(npc *MapNPC, positions map[uint32]*Me
 		return
 	}
 	bs.tickGraphPatrolLocked(npc, now, result)
+}
+
+func (bs *BattleState) creepMeleeStrikeTankLocked(npc *MapNPC, tankID uint32, tankPos *MemberPos, now int64, result *TickResult) {
+	if npc == nil || tankID == 0 || tankPos == nil {
+		return
+	}
+	ts := bs.States[tankID]
+	if ts == nil || !ts.Alive || now < ts.DamageImmuneUntil {
+		return
+	}
+	var armor float64
+	if cfg := GetTankConfig(ts.TankID); cfg != nil {
+		armor = cfg.Combat.Armor
+	}
+	dmg := int32(math.Round(CalculateDamage(DamageParams{
+		Raw: float64(npc.Attack), School: "physical", TargetArmor: armor,
+	})))
+	if dmg < 1 {
+		dmg = 1
+	}
+	bs.applyEnvironmentTrueDamageLocked(tankID, dmg, tankPos.X, tankPos.Y, now, result)
+	result.NpcSkills = append(result.NpcSkills, NpcSkillEvent{
+		CasterID: npc.ID, TargetID: tankID, Template: npc.TurretSkill,
+		StartX: npc.X, StartY: npc.Y, DestX: tankPos.X, DestY: tankPos.Y,
+	})
+}
+
+func (bs *BattleState) isTargetUntargetableLocked(s *MemberState, now int64) bool {
+	if s == nil || !s.Alive {
+		return true
+	}
+	return s.DamageImmuneUntil > now ||
+		isAreaExiledOrStasisLocked(s, now) ||
+		(hasActiveEffectLocked(s, BuffEffectStealth, now) && !hasActiveEffectLocked(s, 32, now)) ||
+		hasActiveEffectLocked(s, 21, now)
+}
+
+func (bs *BattleState) attackTauntedNpcTargetLocked(npc *MapNPC, targetID uint32, targetPos *MemberPos, now int64, result *TickResult) {
+	if npc == nil || targetPos == nil {
+		return
+	}
+	switch npc.PvpKind {
+	case "mascot", "mine_spider":
+		return
+	case "lane_creep":
+		_, _, _, _, _, _, _, isMelee := newMap333CreepSpec(npc.Template)
+		if isMelee {
+			bs.creepMeleeStrikeTankLocked(npc, targetID, targetPos, now, result)
+			return
+		}
+		bs.fireNpcBulletLocked(npc, npc.TurretSkill, targetPos.X, targetPos.Y, float64(npc.Attack), "physical", 520, 1000, 0, now, result)
+	case "base_robot":
+		skillID := npc.TurretSkill
+		if skillID == 0 {
+			skillID = 1000165
+		}
+		raw := float64(npc.Attack)
+		if raw <= 0 {
+			raw = 180
+		}
+		bs.fireNpcBulletLocked(npc, skillID, targetPos.X, targetPos.Y, raw, "physical", 700, 1000, 0, now, result)
+	case "robo", "chieftain":
+		school := "energy"
+		if npc.PvpKind == "chieftain" {
+			school = "physical"
+		}
+		raw := 100.0
+		if npc.Attack > 0 {
+			raw = float64(npc.Attack)
+		}
+		bs.fireNpcBulletLocked(npc, npc.TurretSkill, targetPos.X, targetPos.Y, raw, school, 600, 800, 0, now, result)
+	default:
+		if npc.Attack <= 0 {
+			return
+		}
+		bs.fireNpcBulletLocked(npc, npc.TurretSkill, targetPos.X, targetPos.Y, float64(npc.Attack), "physical", 600, 1000, 0, now, result)
+	}
+}
+
+func (bs *BattleState) clearNPCTauntLocked(npc *MapNPC, result *TickResult) {
+	if npc == nil || (npc.TauntCasterID == 0 && npc.TauntUntil == 0) {
+		return
+	}
+	npc.TauntCasterID = 0
+	npc.TauntUntil = 0
+	npc.TauntNextStepAt = 0
+	bs.stopNpcMotionLocked(npc, result)
+	for _, bid := range []uint32{314303, 314304, 314305} {
+		result.Buffs = append(result.Buffs, BuffEvent{Remove: true, TargetID: npc.ID, TemplateID: bid, InstID: bid})
+	}
+}
+
+func (bs *BattleState) tickTauntsLocked(positions map[uint32]*MemberPos, now int64, result *TickResult) {
+	// 1. Taunted player/bot tanks: slow walk toward caster stopping at 72px + forced slot-0 basic attack
+	if len(bs.States) > 0 {
+		ids := make([]uint32, 0, len(bs.States))
+		for id := range bs.States {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		for _, id := range ids {
+			s := bs.States[id]
+			if s == nil || !s.Alive || s.ActiveBuffs == nil {
+				continue
+			}
+			var tauntBuff *ActiveBuff
+			for _, b := range s.ActiveBuffs {
+				if b.EffectType == BuffEffectTaunt && (b.ExpiresAt == 0 || now < b.ExpiresAt) {
+					bc := b
+					tauntBuff = &bc
+					break
+				}
+			}
+			if tauntBuff == nil {
+				continue
+			}
+			cs := bs.States[tauntBuff.CasterID]
+			pos := positions[id]
+			wolfPos := positions[tauntBuff.CasterID]
+			if cs == nil || !cs.Alive || cs.Camp == s.Camp || isInStasisLocked(cs, now) || pos == nil || wolfPos == nil {
+				clearWolfTauntDebuffsLocked(id, s, result)
+				if pos != nil {
+					result.Moves = append(result.Moves, MoveEvent{
+						TargetID: id, DestX: pos.X, DestY: pos.Y, Speed: 0, MoveType: 5,
+					})
+				}
+				continue
+			}
+			if isAreaExiledOrStasisLocked(s, now) {
+				continue
+			}
+
+			dist := math.Hypot(float64(wolfPos.X-pos.X), float64(wolfPos.Y-pos.Y))
+			if now >= s.TauntNextStepAt {
+				s.TauntNextStepAt = now + 100
+				if !hasActiveEffectLocked(s, BuffEffectStun, now) && !hasActiveEffectLocked(s, BuffEffectRoot, now) && dist > 72 {
+					cfg := s.tankConfig()
+					baseSpd := int32(160)
+					if cfg != nil && cfg.MoveSpeed > 0 {
+						baseSpd = int32(cfg.MoveSpeed)
+					}
+					walkSpd := CalcMoveSpeedLocked(s, baseSpd, now)
+					if walkSpd > 0 {
+						stepDist := math.Min(dist-72.0, math.Max(2.0, float64(walkSpd)*0.12))
+						if tauntBuff.ExpiresAt > 0 {
+							remMS := float64(tauntBuff.ExpiresAt - now)
+							if maxRem := float64(walkSpd) * (remMS / 1000.0); maxRem > 0 && maxRem < stepDist {
+								stepDist = maxRem
+							}
+						}
+						if stepDist >= 1.0 {
+							stepX, stepY := Aimed(pos.X, pos.Y, wolfPos.X, wolfPos.Y, int16(math.Round(stepDist)), false)
+							lx, ly := ClipTankMotion(bs.MoveWalls, pos.X, pos.Y, stepX, stepY, bs.MapBounds)
+							if lx != pos.X || ly != pos.Y {
+								actualDist := math.Hypot(float64(lx-pos.X), float64(ly-pos.Y))
+								durMS := int64(math.Round(actualDist * 1000.0 / float64(walkSpd)))
+								if durMS < 100 {
+									durMS = 100
+								}
+								s.TauntNextStepAt = now + durMS
+								result.Moves = append(result.Moves, MoveEvent{
+									TargetID: id, DestX: lx, DestY: ly, Speed: int16(walkSpd), MoveType: 1,
+								})
+							}
+						}
+					}
+				} else if dist <= 72 {
+					result.Moves = append(result.Moves, MoveEvent{
+						TargetID: id, DestX: pos.X, DestY: pos.Y, Speed: 0, MoveType: 5,
+					})
+				}
+			}
+
+			// Forced basic attack (slot 0) toward caster
+			if !bs.isTargetUntargetableLocked(cs, now) &&
+				canCastForcedBasicLocked(s, now) &&
+				(s.Cooldowns == nil || s.Cooldowns[0] <= now) {
+				cfg := s.tankConfig()
+				basicRange := BotBasicRange(bs, s, cfg, now)
+				if basicRange < 192 {
+					basicRange = 192
+				}
+				if dist <= basicRange {
+					if blocked, _ := SegmentHitsWall(bs.Walls, float64(pos.X), float64(pos.Y), float64(wolfPos.X), float64(wolfPos.Y)); !blocked {
+						result.ForcedBasicAttacks = append(result.ForcedBasicAttacks, ForcedBasicEvent{
+							AttackerID: id,
+							TargetID:   tauntBuff.CasterID,
+							DestX:      wolfPos.X,
+							DestY:      wolfPos.Y,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Taunted combat NPCs/monsters: slow walk toward caster + attack caster
+	if len(bs.NPCs) > 0 {
+		npcIDs := make([]uint32, 0, len(bs.NPCs))
+		for id, npc := range bs.NPCs {
+			if npc != nil && (npc.TauntUntil > 0 || npc.TauntCasterID != 0) {
+				npcIDs = append(npcIDs, id)
+			}
+		}
+		sort.Slice(npcIDs, func(i, j int) bool { return npcIDs[i] < npcIDs[j] })
+		for _, id := range npcIDs {
+			npc := bs.NPCs[id]
+			if npc == nil || !npc.Alive || now >= npc.TauntUntil || npc.TauntCasterID == 0 {
+				bs.clearNPCTauntLocked(npc, result)
+				continue
+			}
+			cs := bs.States[npc.TauntCasterID]
+			wolfPos := positions[npc.TauntCasterID]
+			if cs == nil || !cs.Alive || cs.Camp == npc.Camp || isInStasisLocked(cs, now) || wolfPos == nil {
+				bs.clearNPCTauntLocked(npc, result)
+				continue
+			}
+			if npc.MoveSpeed > 0 {
+				bs.advanceNpcLinearMotionLocked(npc, now)
+			}
+			dist := math.Hypot(float64(wolfPos.X-npc.X), float64(wolfPos.Y-npc.Y))
+			if npc.MoveSpeed == 0 && dist > 72 && npc.Speed > 0 && now >= npc.TauntNextStepAt {
+				spd := int16(math.Round(float64(npc.Speed) * 0.15))
+				if spd < 1 {
+					spd = 1
+				}
+				stepDist := math.Min(dist-72.0, math.Max(2.0, float64(spd)*0.12))
+				if stepDist >= 1.0 {
+					tx, ty := Aimed(npc.X, npc.Y, wolfPos.X, wolfPos.Y, int16(math.Round(stepDist)), false)
+					lx, ly := ClipTankMotion(bs.MoveWalls, npc.X, npc.Y, tx, ty, bs.MapBounds)
+					if lx != npc.X || ly != npc.Y {
+						bs.startNpcSegmentMoveLockedEx(npc, Point{X: lx, Y: ly}, spd, 1, now, result)
+						npc.TauntNextStepAt = npc.MoveEndAt
+					} else {
+						npc.TauntNextStepAt = now + 100
+					}
+				}
+			} else if dist <= 72 && npc.MoveSpeed > 0 {
+				bs.stopNpcMotionLocked(npc, result)
+			}
+
+			atkRange := float64(npc.AlertRange)
+			if atkRange <= 0 {
+				atkRange = 192
+			}
+			if !bs.isTargetUntargetableLocked(cs, now) && dist <= atkRange && now >= npc.TurretNextShotAt {
+				if blocked, _ := SegmentHitsWall(bs.Walls, float64(npc.X), float64(npc.Y), float64(wolfPos.X), float64(wolfPos.Y)); !blocked {
+					iv := int64(npc.FireIntervalMS)
+					if iv <= 0 {
+						iv = 1000
+					}
+					npc.TurretNextShotAt = now + iv
+					bs.attackTauntedNpcTargetLocked(npc, npc.TauntCasterID, wolfPos, now, result)
+				}
+			}
+		}
+	}
 }
 
 func (bs *BattleState) tickMascotHealLocked(npc *MapNPC, positions map[uint32]*MemberPos, now int64, result *TickResult) {
@@ -1529,24 +1792,7 @@ func (bs *BattleState) tickLaneCreepLocked(npc *MapNPC, positions map[uint32]*Me
 		_, _, _, _, _, _, _, isMelee := newMap333CreepSpec(npc.Template)
 		if isMelee {
 			if bestTankID != 0 && bestTankPos != nil {
-				ts := bs.States[bestTankID]
-				if ts != nil && ts.Alive && now >= ts.DamageImmuneUntil {
-					var armor float64
-					if cfg := GetTankConfig(ts.TankID); cfg != nil {
-						armor = cfg.Combat.Armor
-					}
-					dmg := int32(math.Round(CalculateDamage(DamageParams{
-						Raw: float64(npc.Attack), School: "physical", TargetArmor: armor,
-					})))
-					if dmg < 1 {
-						dmg = 1
-					}
-					bs.applyEnvironmentTrueDamageLocked(bestTankID, dmg, bestTankPos.X, bestTankPos.Y, now, result)
-					result.NpcSkills = append(result.NpcSkills, NpcSkillEvent{
-						CasterID: npc.ID, TargetID: bestTankID, Template: npc.TurretSkill,
-						StartX: npc.X, StartY: npc.Y, DestX: bestTankPos.X, DestY: bestTankPos.Y,
-					})
-				}
+				bs.creepMeleeStrikeTankLocked(npc, bestTankID, bestTankPos, now, result)
 			} else if bestOther != nil {
 				dmg := int32(math.Round(CalculateDamage(DamageParams{
 					Raw: float64(npc.Attack), School: "physical", TargetArmor: float64(bestOther.Armor),

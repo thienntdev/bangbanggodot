@@ -106,12 +106,6 @@ func prepare(bullet: Dictionary, battle) -> Dictionary:
 		return {}
 	var shooter: Dictionary = battle.actor(int(bullet.get("shooter", 0)))
 	var ex: Dictionary = pack.exhibit(exhibit_id(bullet, battle))
-
-
-
-
-	if not pack.skill(int(bullet.template)).has("r") and not bullet.has("land") and not pack.normal_shot(int(bullet.template)) and not bullet.has("hold"):
-		bullet.dest = edge(bullet.start, bullet.dest, battle.map.extent)
 	var camp: int = int(shooter.get("camp", 0))
 	bullet.tail = (0 if camp == battle.self_camp() else 1) if camp in [1, 2] else 2
 	bullet.ex = ex

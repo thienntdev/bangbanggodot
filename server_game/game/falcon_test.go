@@ -165,18 +165,26 @@ func TestFalconSpawnResult_LowHPPassive_And_EInterrupt(t *testing.T) {
 
 	// E dash + OnTakeDamage CC interrupt cancels 450ms reward & unlocks movement
 	eRes := fl.OnUseSkill(ctx, 1, 0, 900, 500)
-	if !fl.IsMoveLocked(ctx, now+50) {
+	if !fl.IsMoveLocked(now + 50) {
 		t.Fatalf("expected IsMoveLocked=true during E dash")
 	}
 	ccRes := fl.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, PosX: ctx.PosX, PosY: ctx.PosY, Controlled: true}, 999, 10, true)
 	if len(ccRes.Moves) != 1 || ccRes.Moves[0].MoveType != 5 || len(ccRes.Buffs) != 2 {
 		t.Fatalf("expected MoveType 5 stop and buff removals on CC, got %+v", ccRes)
 	}
-	if fl.IsMoveLocked(ctx, now+60) {
+	if fl.IsMoveLocked(now + 60) {
 		t.Fatalf("expected IsMoveLocked=false after CC interrupt")
 	}
 	if reward := eRes.Delayed[0].Run(); len(reward.SlotSwaps) != 0 {
 		t.Fatalf("expected cancelled E dash reward to be empty, got %+v", reward)
+	}
+
+	// Death while enhanced (dashActive=false, enhanced>0) still cleans up buff removals & swaps slot 0 -> 379100
+	eRes2 := fl.OnUseSkill(ctx, 1, 0, 900, 500)
+	_ = eRes2.Delayed[0].Run()
+	deathRes := fl.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, PosX: ctx.PosX, PosY: ctx.PosY, Killed: true}, 999, 9999, true)
+	if len(deathRes.SlotSwaps) != 1 || deathRes.SlotSwaps[0].SkillID != flBasicAttack || len(deathRes.Buffs) != 3 {
+		t.Fatalf("expected enhanced death cleanup to swap slot 0 -> %d and remove 3 enh buffs, got %+v", flBasicAttack, deathRes)
 	}
 }
 

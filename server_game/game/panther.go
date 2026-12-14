@@ -111,12 +111,13 @@ func (p *PantherBehavior) IsMoveLocked(nowMS int64) bool {
 }
 
 func (p *PantherBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dmg int32, isSkill bool) ActionResult {
+	p.mu.Lock()
 	killed := ctx.Killed && !ctx.Rescued
 	ccInterrupted := ctx.Controlled && p.comboKind != "" && p.comboKind != "space"
 	if !killed && !ccInterrupted {
+		p.mu.Unlock()
 		return ActionResult{}
 	}
-	p.mu.Lock()
 	wasSpace := p.comboKind == "space"
 	if killed {
 		p.dead = true
@@ -479,7 +480,7 @@ func (p *PantherBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.dead || p.comboKind != "" {
+	if ctx.SlotOnCD || p.dead || p.comboKind != "" {
 		return ActionResult{}
 	}
 	now := time.Now().UnixMilli()
@@ -492,6 +493,12 @@ func (p *PantherBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       bpBasicAttack,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   bpBasicAttack,
 				StartX:     ctx.PosX,
@@ -707,7 +714,7 @@ func (p *PantherBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			Delayed: delayed,
 		}
 
-	case 10:
+	case 3, 10:
 		if targetID == 0 {
 			return ActionResult{}
 		}

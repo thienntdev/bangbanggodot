@@ -1,67 +1,76 @@
-# Triển khai Go & Kiểm kê Assets: Baymax (`10000073`)
+# Baymax (`10000073`) — Go Implementation Audit
 
-## 1. Đối chiếu Chỉ số & Cấu hình (XML/Python vs Go)
+- **Trạng thái**: `[x]` **APPROVED** (`Parity: 100%` — Gate A–D hoàn tất, `Baymax Gate D Reviewer` `ce68d4ce` Round 2 `APPROVED`)
+- **Nguồn chuẩn đối chiếu (4 mảnh)**:
+  1. Python: [baymax_actions.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py), [battle_runtime.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/battle_runtime.py#L448-L451), [combat_geometry.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/combat_geometry.py#L1-L25)
+  2. XML: [SkillTemplate_table.xml](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/data/xmlpack/SkillTemplate_table.xml), [BuffTemplate_table.xml](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/data/xmlpack/BuffTemplate_table.xml) (`347100..347431`), [skill_effect_data.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/skill_effect_data.go#L631-L636), [buff_data.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_data.go#L1240-L1258)
+  3. Mô tả chiêu (`garage.json`): [garage.json](file:///e:/Thien_Personal/bangbanggodot/server/public/godot/a/l/garage.json) (`10000073`, `347101..347401`)
+  4. Backend Go: [baymax.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go), [actor_behavior.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/actor_behavior.go#L679), [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L2250-L2268), [battle_tick.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L382-L385), [handler_battle.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L117), [bot_ai.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/bot_ai.go#L434), [bot_tank_kits.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/bot_tank_kits.go#L343), [bot_tank_profiles.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/bot_tank_profiles.go#L239)
 
-### 1.1. Chỉ số cơ bản (`TankUpTemplate_table.xml` Lv1 vs `tank_stats.go` / `tank_skills.go`)
+---
 
-| Trường | XML / Python | Go (`tank_stats.go` / `tank_skills.go`) | Trạng thái |
+## 1. Thông số gốc & Mô tả chiêu thức (`garage.json`)
+
+- **Tank ID**: `10000073` — **Baymax** (`cls: 3`, `pos: "Phụ Trợ Bảo Vệ Đánh Lui"`, `hard: 2`, `skills: [347201, 347301, 347101, 347401]`)
+- **Chỉ số Lv1**: `HP 3075`, `MP 100` (`+5 MP/s` / `1000ms`), `Attack 220`, `Pierce 30`, `Armor 192`, `EnergyAtk 107`, `EnergyPen 18`, `EnergyDef 203`, `FireRateMS 1000`, `MoveSpeed 160`, `Range 336`.
+
+### Full Text mô tả chiêu từ `garage.json`:
+- **347101 — Quét Sinh Mệnh**:
+  - Mô tả ngắn: `"Nếu có bạn bè ở gần, kể cả máu của chính bạn, nếu máu của họ giảm xuống dưới 30% thì máu của họ sẽ được phục hồi ngay lập tức."`
+  - Mô tả dài: `"Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: Không#ENTER#Vật thể bay: #COLOR_1bc38e_Không_END##ENTER##ENTER#Khi đồng đội gần Baymax (kể cả bản thân) có máu thấp hơn hoặc bằng #COLOR_00ff00_30%_END#, lập tức hồi cho họ #PH_450%_IC# máu."` (`CD 30000ms`)
+- **347201 — Bom Siêu Năng**:
+  - Mô tả ngắn: `"Thả siêu bom để đẩy lùi kẻ địch"`
+  - Mô tả dài: `"Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: #COLOR_ffae0d_Vật Lý_END##ENTER#Vật thể bay: #COLOR_1bc38e_Có_END##ENTER##ENTER#Thả một quả bom siêu năng vào vị trí chỉ định, gây #PH_200%_IC# Sát Thương Vật Lý lên kẻ địch trong phạm vi, đẩy lùi mục tiêu và giảm 50% tốc độ di chuyển của chúng (giảm dần theo thời gian) trong #COLOR_00ff00_2_END# giây.#ENTER#Nếu trúng mục tiêu sẽ hồi #COLOR_00ff00_25_END# điểm năng lượng.#ENTER##ENTER#Kỹ năng có thể tích lũy #COLOR_00ff00_3_END# lần."` (`CD 6000ms`, `iStackCount 3`, `iStackCoolTime 1250ms`)
+- **347301 — Chiến Binh Siêu Năng**:
+  - Mô tả ngắn: `"Bay đến mục tiêu đồng minh được chỉ định và tạo lá chắn cho mục tiêu đó cũng như đẩy lùi kẻ địch trong phạm vi."`
+  - Mô tả dài: `"Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: #COLOR_ffae0d_Vật Lý_END##ENTER#Vật thể bay: #COLOR_1bc38e_Không_END##ENTER##ENTER#Ban cho đồng đội chỉ định sự bảo hộ từ xa, giảm #COLOR_00ff00_50%_END# sát thương họ phải chịu cho đến khi Baymax tới nơi; đồng thời sau một nhịp tụ lực ngắn, Baymax bay về phía đồng đội đó, gây #PH_266%_IC# #COLOR_ffae0d_Sát Thương Vật Lý_END# lên người trên đường bay và hất tung #COLOR_00ff00_1 giây_END#. Khi tới nơi, bản thân và đồng đội đó nhận khiên hấp thụ sát thương bằng #COLOR_00ff00_50%_END# máu tối đa của Baymax trong #COLOR_00ff00_5 giây_END#, đẩy lùi mọi kẻ địch trong phạm vi, đồng thời biến thành Chiến Binh Siêu Năng trong #COLOR_00ff00_10_END# giây!#ENTER#Ở trạng thái Chiến Binh Siêu Năng, Baymax bay lượn, tốc độ di chuyển cơ bản tăng #COLOR_00ff00_100%_END# nhưng không thể đánh thường; Baymax liên tục gây #PH_50%_IC# #COLOR_ffae0d_Sát Thương Vật Lý_END# lên kẻ địch trong phạm vi và đẩy lùi chúng."` (`CD 25000ms`, `iReadyTime 500ms`)
+- **347401 — Trị Liệu Siêu Năng**:
+  - Mô tả ngắn: `"Chạy một quãng cố định, gây sát thương cho kẻ địch trên đường đi. Càng va chạm với nhiều kẻ địch, bạn sẽ nhận được buff càng mạnh."` *(Chuỗi mô tả ngắn copy-paste nhầm từ tank khác trong asset gốc; mô tả dài & XML/Python mới đúng là dây trị liệu).*
+  - Mô tả dài: `"Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: Không#ENTER#Vật thể bay: #COLOR_1bc38e_Không_END##ENTER##ENTER#Kỹ năng gồm hiệu ứng bị động và chủ động.#ENTER##ENTER##COLOR_fff333_Bị động_END#: Khi đồng đội gần Baymax (kể cả bản thân) có máu thấp hơn hoặc bằng #COLOR_00ff00_30%_END#, lập tức hồi cho họ #PH_450%_IC# máu và giảm #COLOR_00ff00_50%_END# sát thương họ phải chịu trong #COLOR_00ff00_2_END# giây. Hiệu ứng này chỉ kích hoạt một lần trong 30 giây.#ENTER#Mỗi giây hồi #COLOR_00ff00_5_END# điểm năng lượng.#ENTER##ENTER##COLOR_fff333_Chủ động_END#: Tạo dây trị liệu giữa đồng đội chỉ định và bản thân, mỗi giây cả hai hồi #PH_100%_IC# máu; khi trị liệu, mỗi giây tiêu hao #COLOR_00ff00_10_END# điểm năng lượng của Baymax, năng lượng về 0 thì hiệu ứng biến mất.#ENTER##ENTER#Khi khoảng cách hai bên vượt quá #COLOR_00ff00_360_END#, dây trị liệu đứt và việc hồi máu dừng lại. Baymax có thể dùng lại kỹ năng để hủy hiệu ứng."` (`CD 1000ms`, `MPCost 20`)
+
+---
+
+## 2. Gate A — Bảng Trace 1-đối-1 (Python + XML + `garage.json` -> Go)
+
+| Nhánh / Cơ chế | Nguồn chuẩn (Python / XML / `garage.json`) | Cài đặt Go (`file:line`) | Trạng thái |
 |---|---|---|---|
-| HP | `3075` | `3075` | ✅ Khớp |
-| Giáp VL (`Armor`) | `192` | `192` | ✅ Khớp |
-| Công VL (`Attack`) | `220` | `220` | ✅ Khớp |
-| Xuyên VL (`Pierce`) | `30` | `30` | ✅ Khớp |
-| Giáp NL (`EnergyDef`) | `203` | `203` | ✅ Khớp |
-| Công NL (`EnergyAtk`) | `107` | `107` | ✅ Khớp |
-| Xuyên NL (`EnergyPen`) | `18` | `18` | ✅ Khớp |
-| Tốc bắn (`FireRateMS`) | `1000` | `1000` | ✅ Khớp |
-| Tốc chạy (`MoveSpeed`) | `160` | `160` | ✅ Khớp |
-| Tầm bắn (`Range`) | `336` | `336` | ✅ Khớp |
-| MP | `100` | `100` | ✅ Khớp |
-| Slots `{E, Space, Passive, R}` | `{347201, 347301, 347101, 347401}` | `{347201, 347301, 347101, 347401}` | ✅ Khớp |
-
-### 1.2. Dữ liệu Skill & Buff (`skill_effect_data.go` & `buff_data.go`)
-- Đầy đủ tất cả Skill ID (`347100..347421`) và Buff ID (`347101..347421`).
+| Đăng ký tank, init/respawn & hồi charge khi chết | [baymax_actions.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L14-L44) (`__init__..on_spawn`) + [`update`](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L108-L119) + [battle_runtime.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/battle_runtime.py#L448-L451): giữ/hồi E charge ngay cả lúc chết (`DeadTickBehavior`), tái cấp `347103`, khôi phục MP & `NextMPRegenAt`, cấp `CDRPct` cho respawn `spCtx` | [`init`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L83-L87), [`OnSpawn`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L227-L252), [`catchUpEChargesLocked`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L253-L273), [`HasDeadTickWork`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L275-L279), [`OnSpawnResult`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L281-L335), [battle_tick.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L4124), [handler_battle.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2517) | Khớp |
+| Nội tại Quét Sinh Mệnh (`347101`) | [`_emergency`](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L45-L56) + [battle_runtime.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/battle_runtime.py#L1418-L1420) + XML `347101/347102/347103/347104`: quét đồng đội (gồm bản thân) sống `<= 360px` với `HP/MaxHP <= 0.30`, hồi `4.5x` PhysAtk (`HealFlatFrom`), gắn `347104` (2s 50% DR) + `347102` + `347103` (30s CD); gọi **ngay lập tức** khi bản thân hoặc đồng đội nhận sát thương không chí tử, đồng thời quét trong `OnTick`; `+5 MP/s` từ stat | [`tryEmergencyLocked`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L429-L481), [`OnAllyTakeDamage`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L1085-L1092), [`OnTakeDamage`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L1094-L1121), [`OnTick`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L1159-L1162), [`AllyTakeDamageBehavior`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/actor_behavior.go#L679-L681), [`handler_battle.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2768), [`HealFlatFrom`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L2256) | Khớp |
+| Đánh thường (`0 -> 347100`) | `SkillTemplate 347100`: tầm `336px`, `iLifeTime 600ms`, tốc độ `560*0.85=476`, CD qua `BasicFireCooldownMS`, `start==dest` đẩy hướng mặc định; bị `347326` khóa | [`OnUseSkill` Slot 0](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L686-L710) | Khớp |
+| Chiêu E Bom Siêu Năng (`1 -> 347201`) | [`cast` slot 1](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L274-L287), [`_flight`](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L152-L178), [`_event('bay_mp')`](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L179-L186): 3 tích lũy (`6000ms` hồi 1 điểm với CDR, `1250ms` giữa 2 lần thả); phóng `FireEvent` `347201` (exhibit `53031`, tầm `600px`, `500ms` gốc hưởng buff tốc bay `10400233` `+15%`, `IgnoreActors`, `ThroughWalls`, `SkipProjectileBlock`, `SkipDirectDamage`, `BlowOnEnd` phát `m_blowUpVec`); nổ `OnEnd` tạo object `347201` + vòng `120px` `2.0x` VL + đẩy lùi xuyên tâm `120px` + `347213` (2s chậm); trúng >= 1 & còn sống cùng epoch cấp **DUY NHẤT** `347214` (`+25 MP`, không cộng đúp) | [`OnUseSkill` Slot 1](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L712-L807) | Khớp |
+| Chiêu Space Chiến Binh Siêu Năng (`2 -> 347301`) | [`_clear_guard`, `interrupt`, `on_target_death`, `_arrive`](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L75-L151), [`_event('bay_ready'/'bay_dash'/'bay_form')`](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L200-L259), [`cast` slot 2](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L288-L298): `25s` CD, tầm `1200px`, windup `500ms` + guard `347303` (50% DR), kiểm tra `IsMoveLocked`/CC/mục tiêu chết giữa windup & đường bay (`SkillStop 347301` + gỡ `347303`, ngắt giữa dash gọi `ClearTankLeapLanding` tránh kẹt tường/nước); lướt `20ms` bám `GetMemberPosAt` `576 px/s` (`720*0.8`), va chạm đoạn thẳng `36px` `2.66x` + hất tung `347312` (`1s`); tới nơi gỡ `347303`, đẩy xuyên tâm `240px` trong `216px`, khiên `ShieldEvent` `= 50% Baymax MaxHP` (`5s`) cho cả hai, biến hình `10s` (`347324`, `347325` +100% tốc, `347326` khóa bắn), 20 nhịp `500..10000ms` gây `0.5x` + đẩy xuyên tâm `72px` trong `144px` | [`bmInterruptControlBuff`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L190-L217), [`clearGuardBuffLocked`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L343-L353), [`interruptSpaceLocked`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L364-L392), [`arriveSpaceLocked`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L483-L546), [`scheduleDashStepLocked`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L548-L658), [`OnUseSkill` Slot 2](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L809-L962), [`OnControl`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L1044-L1057), [`OnTargetDeath`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L1060-L1082), [`OnTick`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L1123-L1259) | Khớp |
+| Chiêu R Trị Liệu Siêu Năng (`10 -> 347401`) | [`_valid_link`, `_end_link`](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L57-L74), [`_event('bay_link')`](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L187-L199), [`cast` slot 10](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/baymax_actions.py#L260-L264): cast tiêu `20 MP` (qua `SkillConfig 347401`), tầm `336px`, gắn `347401` + `347402` đổi nút hủy (`1000ms` khóa toggle); **hủy thủ công (`347421`) thực hiện được ngay cả khi bị CC/câm lặng**; mỗi `1000ms` nếu `MP >= 1` & `<= 360px` & hai bên sống: trừ `10 MP`, hồi `1.0x PhysAtk` cho cả hai (`HealFlatFrom`); đứt khi `> 360px` / `MP==0` / chết / tái kích hoạt | [`endLinkLocked`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L394-L427), [`OnUseSkill` Toggle & Slot 3/10](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L671-L677), [`Slot 3/10 cast`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L964-L1041), [handler exemption](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L117), [`OnTick` R link](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax.go#L1174-L1221) | Khớp |
 
 ---
 
-## 2. Kiến trúc triển khai Go (`server_game/game/baymax.go`)
+## 3. Gate B — Các sai lệch đã sửa (Tank + Engine + Bot)
 
-- **Struct `BaymaxBehavior`** đăng ký cho `TankID = 10000073`:
-  - `epoch uint64`: vô hiệu hóa các `DelayedAction` cũ khi `OnSpawn`.
-  - `eCharges int` (0..3), `eNextChargeMS int64` (6000ms hồi 1 quả).
-  - `passiveReadyAtMS int64` (ICD 30000ms).
-  - `linkTargetID uint32`, `linkNextTickMS int64`: trạng thái dây hồi máu R (`347401` <-> `347421`).
-  - `formActive bool`, `formUntilMS int64`, `formNextPulseMS int64`: sóng gây sát thương + đẩy lùi mỗi `500 ms` trong `10000 ms` sau Space.
-
-### Bảng đối chiếu Parity Python vs Go
-
-| Cơ chế | Python (`baymax_actions.py`) | Go (`baymax.go`) | Đánh giá |
-|---|---|---|---|
-| Đánh thường (`347100`) | `1.0 * Attack`, physical, `336px`, `560px/s` | `FireEvent` `1.0 * Attack`, physical, `Speed 560` | ✅ Khớp |
-| Nội tại (`347101`) | Quét bản thân & đồng minh `<= 360px` có `HP <= 30%`, hồi `4.5 * Attack` + `347104` (ICD `30s`) | `OnTakeDamage` khi chịu đòn lúc ICD sẵn sàng -> gắn `347103` (`30s`), `347102`, `347104` + hồi máu bản thân | ⚠️ Xấp xỉ (`ActorContext` chưa đọc trực tiếp HP đồng minh xung quanh nên ưu tiên tự bảo vệ bản thân trong `OnTakeDamage`) |
-| Chiêu E (`347201`) | 3 tích trữ (`6000ms`), bay `500ms` nổ `120px`, `2.0 * Attack` + đẩy `120px` + `347213` + hoàn `+25 MP` (`347214`) nếu trúng | `eCharges` (3), `DelayedAction` `500ms` -> `Object 347201` + `AreaHitEvent` `120px` `2.0 * Attack` + `PushTargets` + `347213` + `MPGain: 25` (`347214`) khi `hitCount > 0` | ✅ Khớp |
-| Chiêu Space (`347301`) | Chọn đồng minh `<= 1200px`, gồng `500ms` (`347303`), bay `720px/s` húc `2.66 * Attack` + `347312`, đáp tạo khiên `50% MaxHP` cho 2 người + đẩy `216px` + biến hình `10s` (`347321..347327`) | `DelayedAction` `500ms` -> `MoveType=3` @ `720px/s`, `AreaHitEvent` dọc đường `2.66 * Attack` + `347312`, khi đáp cấp `Shields` `0.50 MaxHP` cho 2 người + đẩy `216px` + `formActive` `10s` phát sóng `0.5 * Attack` mỗi `500ms` | ⚠️ Xấp xỉ (đường bay tới `destX,destY` theo tọa độ tại thời điểm cast thay vì bám theo di chuyển liên tục của đồng minh) |
-| Chiêu R (`347401`/`347421`) | Tốn `20 MP`, nối đồng minh `<= 336px`, đổi slot sang `347421`, mỗi `1s` tốn `10 MP` hồi `1.0 * Attack` cho 2 người, bấm lại để ngắt | Nối `linkTargetID`, gắn `347401` + `347402`, `SlotSwap` `347421`, `OnTick` mỗi `1s` hồi `1.0 * Attack` cho bản thân (`HealSelfMaxPct` tương đương), bấm lại hoặc hết dây trả `347401` | ⚠️ Xấp xỉ (`ActionResult` chưa có `HealTargetID` riêng cho đồng minh; đồng minh nhận buff `347401`) |
+1. **Engine dùng chung**:
+   - Thêm [`HealFlatFrom(charID, casterID, rawHeal, nowMS)`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L2256) và nối vào [`handler_battle.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L812) để hồi máu từ Baymax sang đồng minh tôn trọng Wounds/chống hồi.
+   - Bổ sung reset `state.NextMPRegenAt = now + int64(state.MPRecInterv)` khi hồi sinh trong [`battle_tick.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L4124).
+   - Điền đủ `PhysAttack`, `HP`, `MaxHP`, `MP`, `HasMP`, `CDRPct` vào respawn `spCtx` ([`handler_battle.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2517-L2530)) và `PhysAttack` / `DashWalls` / `DynamicWater` vào các hook [`OnControl`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L340-L412), [`OnTick`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2076-L2123), [`OnTakeDamage`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2660-L2685), [`OnTargetDeath`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2812-L2845).
+   - Thêm [`AllyTakeDamageBehavior`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/actor_behavior.go#L679-L681) và nối vào vòng `result.TakeDamages` tại [`handler_battle.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2768) (chỉ cấp đủ ngữ cảnh & trigger khi đồng đội không chết sau đòn đánh).
+   - Mở miễn trừ `CanCastSlot` cho nút hủy R `347421` (`347402` đang bật) tại [`handler_battle.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L117), trong khi cast R ban đầu vẫn bị chặn bởi CC/câm lặng.
+   - Thêm `BotMoveLocked` trên [`BattleState`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L384) + kiểm tra trong [`bot_ai.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/bot_ai.go#L434) và [`handler_battle.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2052) để mọi bot `MoveLockable` đứng yên suốt tụ lực windup.
+2. **Logic Baymax (`baymax.go`) & Bot**:
+   - Viết lại hoàn chỉnh theo `baymax_actions.py` + XML + `garage.json`: thêm `DeadTickBehavior` + `catchUpEChargesLocked` cho hồi charge khi chết, đổi chiêu E sang `FireEvent` + `BlowOnEnd` + `OnEnd` (hiển thị đạn/nổ `53031` và hưởng buff map `10400233`), bỏ nhận đúp `+50 MP`, đẩy xuyên tâm E/Space, sửa `interruptSpaceLocked` gọi `ClearTankLeapLanding`, lướt `20ms` theo `GetMemberPosAt`, khiên 50% MaxHP của Baymax, 20 nhịp form, dây trị liệu R chuẩn + hủy thủ công dưới CC.
+   - Sửa [`bot_tank_kits.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/bot_tank_kits.go#L343) (`!botHasBuff(c.bot, 347402, c.nowMS)`) và [`bot_tank_profiles.go`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/bot_tank_profiles.go#L239) (`347302, 347324`).
 
 ---
 
-## 3. Kiểm kê Assets, Âm thanh & Skin (`server/public/godot/a/`)
+## 4. Gate C — Unit Tests, Dispatch Tests & Kết quả Build/Test
 
-| Loại | Tên file / Key | Dùng cho Skill / Buff / Skin ID | Trạng thái | Ghi chú |
-|---|---|---|---|---|
-| Model | `c/6348.json`, `c/6348-0.webp` | Model Baymax | Đã dùng | Khung model tank |
-| Đạn & Nổ (`e/bullet/`, `e/blow/`) | `bullet_dabai01@6`, `dabaibaozha01@6`, `dabaibaozha` (+ `101`, `201`) | `347100`, `347201` + các skin | Đã dùng | Bản gốc và biến thể skin |
-| Buff (`e/buff/`, `e/link/`) | `buff_dabai01`, `03`, `003`, `004`, `buff_dabai_k`, `buff_dabai02.*` (link) | `347102`, `347302`, `347324`, `347401` | Đã dùng | Đầy đủ hiệu ứng dây & biến hình |
-| Thi triển (`e/use/`) | `skill_dabai002`, `101`, `201` | E, Space, R | Đã dùng | Hiệu ứng cast |
-| Icon (`i/s/`, `i/s4/`, `i/b/`) | `skill_baymax_*`, `skill_dabai21..23`, `buff_dabai*` | UI Skill & Buff | Đã dùng | Hiển thị giao diện |
-| Lobby & Item (`l/t/`, `l/it/`, `e/face/`) | `dabai03..104`, `ds_dabai`, `gift_dabai`, `dabaiegg`, `upitem_dabai_A/S` | Shop / Nâng cấp / Avatar | Đã dùng | Tài nguyên sảnh |
-| Âm thanh (`s/f/`) | *(không có file `.mp3` riêng cho `dabai` / `baymax`)* | — | Chưa có asset | Dùng âm thanh chung |
-
----
-
-## 4. Unit Test (`server_game/game/baymax_test.go`)
-
-- Kiểm tra đăng ký `NewTankBehavior(10000073)` và cấp `347101`.
-- Kiểm tra E (`347201`) 3 tích trữ, nổ `120px` `2.0 * Attack` + đẩy lùi + hoàn `25 MP` khi `hitCount > 0`.
-- Kiểm tra Space (`347301`) gồng `500ms` + bay + khiên `50% MaxHP` cho 2 người + sóng `0.5 * Attack` trong `10s`.
-- Kiểm tra R (`347401` <-> `347421`) nối dây và ngắt dây.
+- **Unit Tests** ([baymax_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax_test.go)):
+  1. [`TestBaymaxRegistrationBasicAndRespawnPersistence`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax_test.go#L68) *(kiểm chứng cả `HasDeadTickWork` & hồi E charge khi đang chết)*
+  2. [`TestBaymaxPassiveLowestRatioAllyAndDamageReduction`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax_test.go#L143)
+  3. [`TestBaymaxSkillE_ChargesCDRRingPushRadialAnd25MPNoDouble`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax_test.go#L194) *(kiểm chứng `FireEvent 347201` + `BlowOnEnd` + `OnEnd`)*
+  4. [`TestBaymaxSpace_GuardWindupCCMatrixHomingDashShieldsAnd20FormPulses`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax_test.go#L273) *(kiểm chứng cả `ClearTankLeapLanding` kẹt tường khi bị Trói giữa dash)*
+  5. [`TestBaymaxSkillR_DualHealTetherDistanceMPZeroAndTargetDeath`](file:///e:/Thien_Personal/bangbanggodot/server_game/game/baymax_test.go#L409)
+- **Dispatch Tests** ([baymax_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/baymax_dispatch_test.go)):
+  1. [`TestBaymaxDispatch_PassiveEmergencyAllyAndSlot0ScaledCD`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/baymax_dispatch_test.go#L179) *(kiểm chứng cả `OnAllyTakeDamage` cứu tức thời ngay sau hit trước khi có `OnTick`)*
+  2. [`TestBaymaxDispatch_EBombRadialPushAnd25MPRefund`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/baymax_dispatch_test.go#L239) *(kiểm chứng wire `1562` `SyncSceneFire` `347201` và tăng tốc bay `+15%` dưới buff `10400233`)*
+  3. [`TestBaymaxDispatch_SpaceLiveMovingAllyChaseShieldAndInterrupt`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/baymax_dispatch_test.go#L294) *(kiểm chứng cả ngắt windup lẫn ngắt giữa đường lướt `MoveType=3` bởi Trói `331204`)*
+  4. [`TestBaymaxDispatch_RLinkDualHealMPCostToggleAndDeathBreak`](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/baymax_dispatch_test.go#L395) *(kiểm chứng thêm hủy dây R khi bị `334411` CC/câm lặng, trong khi cast R mới vẫn bị chặn)*
+- **Kết quả chạy sau lần sửa code cuối**:
+  - `cd server_game; go test -v -count=1 -run TestBaymax ./game ./handler`: PASS (`game 0.223s`, `handler 5.762s`, `exit 0`).
+  - `cd server_game; go build ./...; if ($LASTEXITCODE -eq 0) { go test -count=1 ./... }`: **PASS toàn bộ repo** (`bangbang-server/game 2.965s`, `bangbang-server/handler 176.359s`, `bangbang-server/protocol 1.063s`, `exit 0`).

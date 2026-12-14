@@ -76,6 +76,9 @@ func (h *HulkBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 }
 
 func (h *HulkBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, skillID uint32, targetX, targetY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -118,20 +121,118 @@ func (h *HulkBehavior) useBasic(ctx *ActorContext) ActionResult {
 	}
 }
 
+func hulkLandingPos(walls, dashWalls, dynamicWater []WallRect, startX, startY, targetX, targetY int16, bounds ArenaBounds) (int16, int16) {
+	obstacleWalls := dashWalls
+	if len(obstacleWalls) == 0 {
+		obstacleWalls = walls
+	}
+	return ClearTankLeapLanding(obstacleWalls, dynamicWater, startX, startY, targetX, targetY, bounds)
+}
+
 func (h *HulkBehavior) useSkillE(ctx *ActorContext) ActionResult {
 	startX, startY := ctx.PosX, ctx.PosY
 	intendedX, intendedY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 408, false)
-	landX, landY := ClearTankLanding(ctx.Walls, startX, startY, intendedX, intendedY, ctx.Bounds)
-	dist := math.Hypot(float64(landX-startX), float64(landY-startY))
-	speed := int16(math.Round(dist * 2.0))
-	if speed < 1 {
-		speed = 1
-	}
+	landX, landY := hulkLandingPos(ctx.Walls, ctx.DashWalls, ctx.DynamicWater, startX, startY, intendedX, intendedY, ctx.Bounds)
 
 	epoch := h.castEpoch
 	h.eReadyUntil = time.Now().UnixMilli() + 100
 	actorID := ctx.ActorID
 	camp := ctx.Camp
+	castWalls := ctx.Walls
+	castDashWalls := ctx.DashWalls
+	castBounds := ctx.Bounds
+
+	runJump := func(live *DelayedContext) ActionResult {
+		h.mu.Lock()
+		cancelled := h.castEpoch != epoch
+		if !cancelled {
+			h.eReadyUntil = 0
+		}
+		h.mu.Unlock()
+		if cancelled {
+			return ActionResult{}
+		}
+		jStartX, jStartY := startX, startY
+		jLandX, jLandY := landX, landY
+		if live != nil {
+			if live.Controlled {
+				return ActionResult{
+					SkillStops: []SkillStopEvent{{CasterID: actorID, SkillID: hulkSkillE}},
+				}
+			}
+			jStartX, jStartY = live.PosX, live.PosY
+			jBounds := live.Bounds
+			if jBounds.Right <= jBounds.Left || jBounds.Bottom <= jBounds.Top {
+				jBounds = castBounds
+			}
+			jDash := live.DashWalls
+			if len(jDash) == 0 && len(castDashWalls) > 0 && len(castWalls) == 0 {
+				jDash = castDashWalls
+			}
+			jLandX, jLandY = hulkLandingPos(castWalls, jDash, live.DynamicWater, jStartX, jStartY, landX, landY, jBounds)
+		}
+		dist := math.Hypot(float64(jLandX-jStartX), float64(jLandY-jStartY))
+		speed := int16(math.Round(dist * 2.0))
+		if speed < 1 {
+			speed = 1
+		}
+		var jump ActionResult
+		jump.Moves = []MoveEvent{{
+			TargetID: actorID,
+			DestX:    jLandX,
+			DestY:    jLandY,
+			Speed:    speed,
+			MoveType: 4,
+		}}
+		jump.Skills = []SkillEvent{{
+			Template: hulkSkillE,
+			StartX:   jStartX,
+			StartY:   jStartY,
+			DestX:    jLandX,
+			DestY:    jLandY,
+		}}
+		jump.Buffs = []BuffEvent{{
+			TargetID: actorID, TemplateID: hulkBuffEJump, InstID: hulkBuffEJump, Stacks: 1, DurationMS: 500,
+		}}
+		jump.Delayed = []DelayedAction{{
+			DelayMS: 500,
+			Run: func() ActionResult {
+				h.mu.Lock()
+				cancelled2 := h.castEpoch != epoch
+				h.mu.Unlock()
+				if cancelled2 {
+					return ActionResult{}
+				}
+				return ActionResult{
+					Buffs: []BuffEvent{{
+						TargetID: actorID, TemplateID: hulkBuffEJump, InstID: hulkBuffEJump, Remove: true,
+					}},
+					Objects: []ObjectEvent{{
+						Template:        hulkSkillELand,
+						PosX:            jLandX,
+						PosY:            jLandY,
+						Camp:            camp,
+						OwnerID:         actorID,
+						LifeMS:          416,
+						DestroyOnExpire: true,
+					}},
+					AreaHits: []AreaHitEvent{{
+						Shape:      "circle",
+						Template:   hulkSkillE,
+						StartX:     jLandX,
+						StartY:     jLandY,
+						DestX:      jLandX,
+						DestY:      jLandY,
+						Radius:     168,
+						School:     "physical",
+						DamageMult: 1.55,
+						OnHitBuffs: []uint32{hulkBuffEStun},
+					}},
+				}
+			},
+		}}
+		return jump
+	}
 
 	return ActionResult{
 		BypassMPCost: true,
@@ -156,71 +257,10 @@ func (h *HulkBehavior) useSkillE(ctx *ActorContext) ActionResult {
 		Delayed: []DelayedAction{{
 			DelayMS: 100,
 			Run: func() ActionResult {
-				h.mu.Lock()
-				cancelled := h.castEpoch != epoch
-				if !cancelled {
-					h.eReadyUntil = 0
-				}
-				h.mu.Unlock()
-				if cancelled {
-					return ActionResult{}
-				}
-				var jump ActionResult
-				jump.Moves = []MoveEvent{{
-					TargetID: actorID,
-					DestX:    landX,
-					DestY:    landY,
-					Speed:    speed,
-					MoveType: 4,
-				}}
-				jump.Skills = []SkillEvent{{
-					Template: hulkSkillE,
-					StartX:   startX,
-					StartY:   startY,
-					DestX:    landX,
-					DestY:    landY,
-				}}
-				jump.Buffs = []BuffEvent{{
-					TargetID: actorID, TemplateID: hulkBuffEJump, InstID: hulkBuffEJump, Stacks: 1, DurationMS: 500,
-				}}
-				jump.Delayed = []DelayedAction{{
-					DelayMS: 500,
-					Run: func() ActionResult {
-						h.mu.Lock()
-						cancelled2 := h.castEpoch != epoch
-						h.mu.Unlock()
-						if cancelled2 {
-							return ActionResult{}
-						}
-						return ActionResult{
-							Buffs: []BuffEvent{{
-								TargetID: actorID, TemplateID: hulkBuffEJump, InstID: hulkBuffEJump, Remove: true,
-							}},
-							Objects: []ObjectEvent{{
-								Template:        hulkSkillELand,
-								PosX:            landX,
-								PosY:            landY,
-								Camp:            camp,
-								OwnerID:         actorID,
-								LifeMS:          416,
-								DestroyOnExpire: true,
-							}},
-							AreaHits: []AreaHitEvent{{
-								Shape:      "circle",
-								Template:   hulkSkillE,
-								StartX:     landX,
-								StartY:     landY,
-								DestX:      landX,
-								DestY:      landY,
-								Radius:     168,
-								School:     "physical",
-								DamageMult: 1.55,
-								OnHitBuffs: []uint32{hulkBuffEStun},
-							}},
-						}
-					},
-				}}
-				return jump
+				return runJump(nil)
+			},
+			RunEx: func(live *DelayedContext) ActionResult {
+				return runJump(live)
 			},
 		}},
 	}

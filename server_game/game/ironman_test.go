@@ -158,13 +158,13 @@ func TestIronManSpaceBeamChannelAndCancel(t *testing.T) {
 		t.Fatalf("unexpected Space beam tick: %+v", beamTick.AreaHits)
 	}
 
-	// Tick at +1000ms -> unlocks early cancel 363601
+	// Tick at +1000ms -> unlocks early cancel 363601 while keeping 20s server cooldown
 	beh.mu.Lock()
 	t1000 := beh.chanUnlockMS
 	beh.mu.Unlock()
 	unlockTick := beh.OnTick(ctx, t1000)
-	if !beh.cancelReady || len(unlockTick.SlotSwaps) != 1 || unlockTick.SlotSwaps[0].SkillID != ironSkillCancel {
-		t.Fatalf("expected early cancel 363601 unlock at 1000ms, got %+v", unlockTick)
+	if !beh.cancelReady || len(unlockTick.SlotSwaps) != 1 || unlockTick.SlotSwaps[0].SkillID != ironSkillCancel || !unlockTick.SlotSwaps[0].KeepServerCooldown {
+		t.Fatalf("expected early cancel 363601 unlock with KeepServerCooldown at 1000ms, got %+v", unlockTick)
 	}
 
 	// Manual cancel preserves remaining Space cooldown

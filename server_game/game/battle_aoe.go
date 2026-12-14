@@ -16,6 +16,12 @@ func (s *MemberState) aoeBaseRaw(power, mult float64, school string, now int64) 
 		flatBuildATK = float64(s.BonusEnergyATK)
 	}
 	effAtk := (power+flatBuildATK)*(1+s.BonusPctATK+AttrBonusLocked(s, now, AttrAllAtk, atkParam)) + AttrFlatBonusLocked(s, now, AttrAllAtk, atkParam)
+	if school != "energy" {
+		effAtk += AttrLoanFlatBonusLocked(s, now, AttrAllAtk)
+	}
+	if effAtk < 0 {
+		effAtk = 0
+	}
 	return effAtk * mult
 }
 
@@ -108,7 +114,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			if !state.Alive || state.Camp == ownerCamp || memberID == ownerID {
 				continue
 			}
-			if hasActiveBuffTemplateLocked(state, 371306, now) || hasActiveBuffTemplateLocked(state, 371401, now) || hasActiveBuffTemplateLocked(state, 367303, now) || hasActiveBuffTemplateLocked(state, 357402, now) {
+			if isAreaExiledOrStasisLocked(state, now) || hasActiveBuffTemplateLocked(state, 316107, now) {
 				continue
 			}
 			if ev.HitSet != nil && ev.HitSet[memberID] {
@@ -204,7 +210,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 		if !state.Alive || state.Camp == ownerCamp || memberID == ownerID {
 			continue
 		}
-		if hasActiveBuffTemplateLocked(state, 371306, now) || hasActiveBuffTemplateLocked(state, 371401, now) || hasActiveBuffTemplateLocked(state, 367303, now) || hasActiveBuffTemplateLocked(state, 357402, now) {
+		if isAreaExiledOrStasisLocked(state, now) || hasActiveBuffTemplateLocked(state, 316107, now) {
 			continue
 		}
 		if ev.HitSet != nil && ev.HitSet[memberID] {
@@ -326,6 +332,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				}
 			}
 		}
+		if ev.StunnedOrThrownMult > 0 {
+			if hasActiveEffectLocked(state, BuffEffectStun, now) || (ev.StunnedOrThrownBuff != 0 && hasActiveBuffTemplateLocked(state, ev.StunnedOrThrownBuff, now)) {
+				hitRaw *= ev.StunnedOrThrownMult
+			}
+		}
 		if ev.LowHPThreshold > 0 && ev.LowHPBonusMult > 0 && state.MaxHP > 0 && float64(state.HP) <= float64(state.MaxHP)*ev.LowHPThreshold {
 			hitRaw *= ev.LowHPBonusMult
 		}
@@ -356,6 +367,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			defBonusFlat += float64(state.BonusEnergyArmor)
 		} else {
 			defBonusFlat += float64(state.BonusArmor)
+			if ev.School != "true" {
+				defBonusFlat += AttrLoanFlatBonusLocked(state, now, AttrAllArmor)
+			}
 		}
 		reductions, incomingBonus := DamageModifiersLocked(state, ev.Basic, now)
 		if hasAttacker {
@@ -402,7 +416,14 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				damage = 1
 			}
 			damage, immune = applyDefenseModifiersEx(attacker, state, damage, now, ev.School, ev.Basic)
-			if !immune && absorbSkillDamageToHeal(state, memberID, damage, !ev.Basic, now, &result) {
+			if !immune && ev.MinSwapOffset > 0 && damage > 0 {
+				if damage <= ev.MinSwapOffset {
+					damage = 0
+				} else {
+					damage -= ev.MinSwapOffset
+				}
+			}
+			if !immune && damage > 0 && absorbSkillDamageToHeal(state, memberID, damage, !ev.Basic, now, &result) {
 				immune = true
 			}
 			if !immune && damage > 0 && bs.checkPreDamageBlockLocked(state, memberID, ownerID, ev.Basic, ev.Periodic, ev.School, damage, now, &result) {
@@ -484,7 +505,25 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 						destX, destY = pos.X, pos.Y
 					}
 				}
-				px, py := ClipTankMotion(bs.MoveWalls, pos.X, pos.Y, destX, destY, bs.MapBounds)
+				var px, py int16
+				if ev.PushOverWalls {
+					solidWalls := bs.Walls
+					if len(solidWalls) == 0 {
+						solidWalls = bs.MoveWalls
+					}
+					_, dashWalls := bs.skillWallsSnapshotLocked(now)
+					landWalls := dashWalls
+					if len(landWalls) == 0 {
+						landWalls = bs.MoveWalls
+					}
+					maxSpan := ev.PushThrowMaxSpan
+					if maxSpan <= 0 {
+						maxSpan = DefaultMaxThrowWallSpan
+					}
+					px, py, _ = ClearThrowLanding(solidWalls, landWalls, pos.X, pos.Y, destX, destY, bs.MapBounds, maxSpan)
+				} else {
+					px, py = ClipTankMotion(bs.MoveWalls, pos.X, pos.Y, destX, destY, bs.MapBounds)
+				}
 				if ev.WallSlamMissingPct > 0 && (px != destX || py != destY) {
 					if ev.WallSlamDelayed {
 						slamDur := int64(20)
@@ -519,12 +558,23 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 						}
 					}
 				}
+				pushSpeed := ev.PushSpeed
+				pDist := math.Hypot(float64(px-pos.X), float64(py-pos.Y))
+				if ev.PushThrowDurationMS > 0 {
+					if pDist > 0 {
+						pushSpeed = int16(math.Max(1, math.Round(pDist*1000.0/float64(ev.PushThrowDurationMS))))
+					} else {
+						pushSpeed = 0
+					}
+				}
 				if nav := bs.BotNav[memberID]; nav != nil {
-					if ev.PushSpeed > 0 {
-						pDist := math.Hypot(float64(px-pos.X), float64(py-pos.Y))
-						pDur := int64(math.Round(pDist * 1000.0 / float64(ev.PushSpeed)))
-						if pDur < 20 {
-							pDur = 20
+					if pushSpeed > 0 && pDist > 0 {
+						pDur := int64(ev.PushThrowDurationMS)
+						if pDur <= 0 {
+							pDur = int64(math.Round(pDist * 1000.0 / float64(pushSpeed)))
+							if pDur < 20 {
+								pDur = 20
+							}
 						}
 						nav.FloatX, nav.FloatY = float64(pos.X), float64(pos.Y)
 						nav.MotionStartX, nav.MotionStartY = pos.X, pos.Y
@@ -542,14 +592,39 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					}
 				}
 				result.Moves = append(result.Moves, MoveEvent{
-					TargetID: memberID,
-					DestX:    px,
-					DestY:    py,
-					Speed:    ev.PushSpeed,
-					MoveType: ev.PushMoveType,
+					TargetID:        memberID,
+					FromX:           pos.X,
+					FromY:           pos.Y,
+					DestX:           px,
+					DestY:           py,
+					Speed:           pushSpeed,
+					MoveType:        ev.PushMoveType,
+					UseThrowPacket:  ev.PushUseThrowPacket,
+					ThrowDurationMS: ev.PushThrowDurationMS,
+					ThrowType:       ev.PushThrowType,
 				})
+				if ev.PushBuff > 0 {
+					bf := BuffEvent{TargetID: memberID, CasterID: ownerID, TemplateID: ev.PushBuff, InstID: ev.PushBuff, Stacks: 1}
+					if applied, _, stacks := bs.applyBuffLocked(bf, ownerID, now); applied {
+						var dur uint32
+						if tpl, ok := GetBuffTemplate(ev.PushBuff); ok && tpl.PersistTime > 0 {
+							dur = uint32(tpl.PersistTime)
+						}
+						result.Buffs = append(result.Buffs, BuffEvent{
+							TargetID:   memberID,
+							CasterID:   ownerID,
+							TemplateID: ev.PushBuff,
+							InstID:     ev.PushBuff,
+							Stacks:     stacks,
+							DurationMS: dur,
+						})
+					}
+				}
 			}
 		}
+		rescuedOnPrimary := false
+		var targetActualDmg int32
+		var targetKilled bool
 		if !ev.NoDamage && executeNow {
 			if tryKiritoPreLethalRescueLocked(state, memberID, ownerID, ev.School, !ev.Basic, state.Shield+state.HP, true, now, &result) {
 				continue
@@ -568,6 +643,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			hpBefore := state.HP
 			state.HP = 0
 			hpLoss := hpBefore
+			targetActualDmg += hpLoss
 			bs.recordAssistDamageLocked(memberID, ownerID, hpLoss, now)
 			if hasAttacker {
 				attacker.DamageOut += hpLoss
@@ -586,10 +662,12 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				})
 			}
 			if checkDeathRescueExLocked(state, memberID, hpBefore, now, &result) {
+				rescuedOnPrimary = true
 				if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 					result.TakeDamages[n-1].Rescued = true
 				}
 			} else {
+				targetKilled = true
 				if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 					result.TakeDamages[n-1].Killed = true
 				}
@@ -640,6 +718,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					state.HP = 0
 				}
 				hpLoss = hpBefore - state.HP
+				targetActualDmg += shieldAbsorbed + hpLoss
 				if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 					result.TakeDamages[n-1].HPLoss = hpLoss
 				}
@@ -689,10 +768,12 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 
 				if state.HP <= 0 {
 					if checkDeathRescueExLocked(state, memberID, hpBefore, now, &result) {
+						rescuedOnPrimary = true
 						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 							result.TakeDamages[n-1].Rescued = true
 						}
 					} else {
+						targetKilled = true
 						if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 							result.TakeDamages[n-1].Killed = true
 						}
@@ -700,7 +781,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					}
 				}
 			}
-			if (ev.ExtraTrueMissingPct > 0 || ev.ExtraTrueMaxHPPct > 0 || ev.ExtraTrueCurrentPct > 0 || ev.ExtraTrueRaw > 0 || (ev.MarkTrueMaxHPPct > 0 && hasMark && preHitHP > state.HP)) && state.Alive && !IsSchoolImmuneLocked(state, "true", now) && state.DamageImmuneUntil <= now {
+			if !rescuedOnPrimary && (ev.ExtraTrueMissingPct > 0 || ev.ExtraTrueMaxHPPct > 0 || ev.ExtraTrueCurrentPct > 0 || ev.ExtraTrueRaw > 0 || (ev.MarkTrueMaxHPPct > 0 && hasMark && preHitHP > state.HP)) && state.Alive && !IsSchoolImmuneLocked(state, "true", now) && state.DamageImmuneUntil <= now {
 				var extraRaw float64
 				if ev.ExtraTrueMissingPct > 0 && preHitMissing > 0 {
 					extraRaw += float64(preHitMissing) * ev.ExtraTrueMissingPct * markFactor / splitDiv
@@ -728,10 +809,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				if extraDmg < 1 {
 					extraDmg = 1
 				}
-				if bs.checkPreDamageBlockLocked(state, memberID, ownerID, false, ev.Periodic, "true", extraDmg, now, &result) {
+				extraIsBasic := ev.NoDamage && ev.Basic
+				if bs.checkPreDamageBlockLocked(state, memberID, ownerID, extraIsBasic, ev.Periodic, "true", extraDmg, now, &result) {
 					extraDmg = 0
 				}
-				if extraDmg > 0 && tryKiritoPreLethalRescueLocked(state, memberID, ownerID, "true", true, extraDmg, false, now, &result) {
+				if extraDmg > 0 && tryKiritoPreLethalRescueLocked(state, memberID, ownerID, "true", !extraIsBasic, extraDmg, false, now, &result) {
 					extraDmg = 0
 				}
 				if extraDmg > 0 {
@@ -740,7 +822,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 						AttackerID: ownerID,
 						Damage:     extraDmg,
 						School:     "true",
-						IsSkill:    true,
+						IsSkill:    !extraIsBasic,
 					})
 					exHPBefore := state.HP
 					exShield, exBrokenIDs := absorbShieldLocked(state, memberID, &extraDmg, now, &result)
@@ -759,6 +841,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 						state.HP = 0
 					}
 					exLoss := exHPBefore - state.HP
+					targetActualDmg += exShield + exLoss
 					if exLoss > 0 {
 						if hpLoss == 0 {
 							hpLossHits++
@@ -795,6 +878,7 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 								result.TakeDamages[n-1].Rescued = true
 							}
 						} else {
+							targetKilled = true
 							if n := len(result.TakeDamages); n > 0 && result.TakeDamages[n-1].TargetID == memberID {
 								result.TakeDamages[n-1].Killed = true
 							}
@@ -803,6 +887,14 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					}
 				}
 			}
+			}
+			if targetActualDmg > 0 || targetKilled {
+				result.AreaTargetOutcomes = append(result.AreaTargetOutcomes, AreaTargetOutcome{
+					TargetID:  memberID,
+					TargetGen: state.Generation,
+					ActualDmg: targetActualDmg,
+					Killed:    targetKilled,
+				})
 			}
 		}
 	}
@@ -862,58 +954,65 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				continue
 			}
 		}
-			var npcDmg int32
-			if npc.Type == 3 || npc.Type == 4 || npc.Type == 6 || npc.PvpKind != "" {
-				dmgF := npcRaw
-				if ev.TargetMissingPct > 0 {
-					missing := npc.MaxHP - npc.HP
-					if missing < 0 {
-						missing = 0
-					}
-					dmgF = float64(missing) * ev.TargetMissingPct / splitDiv
-				}
-				if ev.EdgeFalloff > 0 && ev.Radius > 0 {
-					d := math.Hypot(float64(npc.X)-sx, float64(npc.Y)-sy)
-					f := 1.0 - ev.EdgeFalloff*(d/float64(ev.Radius))
-					if f < 0 {
-						f = 0
-					}
-					dmgF *= f
-				}
-				if ev.LowHPThreshold > 0 && ev.LowHPBonusMult > 0 && npc.MaxHP > 0 && float64(npc.HP) <= float64(npc.MaxHP)*ev.LowHPThreshold {
-					dmgF *= ev.LowHPBonusMult
-				}
-				if ev.StructureDmgMult > 0 && isStructure {
-					dmgF *= ev.StructureDmgMult
-				}
-				if ev.MinionDmgMult > 0 && npc.Type == 6 {
-					dmgF *= ev.MinionDmgMult
-				}
-				targetArmor := float64(npc.Armor)
-				if ev.School == "energy" && npc.EnergyArmor > 0 {
-					targetArmor = float64(npc.EnergyArmor)
-				}
-				npcInverseArmor := hasAttacker && attacker.TankID == 10000078 && ev.School == "physical"
-				if !ev.IgnoreArmor && ev.School != "true" && targetArmor > 0 {
-					if npcInverseArmor {
-						ea := EffectiveArmorEx(targetArmor, 0, 0, 0, 0, 0)
-						if ea > 0 {
-							dmgF *= 1.0 + ea/(ArmorConstant+ea)
-						}
-					} else {
-						ea := EffectiveArmorEx(targetArmor, 0, 0, 0, 0, pierce)
-						dmgF *= ArmorMultiplier(ea)
-					}
-				}
-				if npc.PvpKind == "bomb_cart" && bs.isBombCartEscortedLocked(npc, positions, now) {
-					dmgF *= 0.10
-				}
-				npcDmg = int32(math.Round(dmgF))
-			} else {
-				npcDmg = npc.MaxHP / 4
+			if ev.HitSet != nil {
+				ev.HitSet[npcID] = true
 			}
-			if npcDmg < 1 {
-				npcDmg = 1
+			var npcDmg int32
+			if ev.NoDamage {
+				npcDmg = 0
+			} else {
+				if npc.Type == 3 || npc.Type == 4 || npc.Type == 6 || npc.PvpKind != "" || bs.Mode.PveState != nil {
+					dmgF := npcRaw
+					if ev.TargetMissingPct > 0 {
+						missing := npc.MaxHP - npc.HP
+						if missing < 0 {
+							missing = 0
+						}
+						dmgF = float64(missing) * ev.TargetMissingPct / splitDiv
+					}
+					if ev.EdgeFalloff > 0 && ev.Radius > 0 {
+						d := math.Hypot(float64(npc.X)-sx, float64(npc.Y)-sy)
+						f := 1.0 - ev.EdgeFalloff*(d/float64(ev.Radius))
+						if f < 0 {
+							f = 0
+						}
+						dmgF *= f
+					}
+					if ev.LowHPThreshold > 0 && ev.LowHPBonusMult > 0 && npc.MaxHP > 0 && float64(npc.HP) <= float64(npc.MaxHP)*ev.LowHPThreshold {
+						dmgF *= ev.LowHPBonusMult
+					}
+					if ev.StructureDmgMult > 0 && isStructure {
+						dmgF *= ev.StructureDmgMult
+					}
+					if ev.MinionDmgMult > 0 && npc.Type == 6 {
+						dmgF *= ev.MinionDmgMult
+					}
+					targetArmor := float64(npc.Armor)
+					if ev.School == "energy" && npc.EnergyArmor > 0 {
+						targetArmor = float64(npc.EnergyArmor)
+					}
+					npcInverseArmor := hasAttacker && attacker.TankID == 10000078 && ev.School == "physical"
+					if !ev.IgnoreArmor && ev.School != "true" && targetArmor > 0 {
+						if npcInverseArmor {
+							ea := EffectiveArmorEx(targetArmor, 0, 0, 0, 0, 0)
+							if ea > 0 {
+								dmgF *= 1.0 + ea/(ArmorConstant+ea)
+							}
+						} else {
+							ea := EffectiveArmorEx(targetArmor, 0, 0, 0, 0, pierce)
+							dmgF *= ArmorMultiplier(ea)
+						}
+					}
+					if npc.PvpKind == "bomb_cart" && bs.isBombCartEscortedLocked(npc, positions, now) {
+						dmgF *= 0.10
+					}
+					npcDmg = int32(math.Round(dmgF))
+				} else {
+					npcDmg = npc.MaxHP / 4
+				}
+				if npcDmg < 1 {
+					npcDmg = 1
+				}
 			}
 			if npc.IncomingDmgMult > 0 {
 				npcDmg = int32(math.Round(float64(npcDmg) * npc.IncomingDmgMult))
@@ -924,8 +1023,23 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				preNPCMissing = 0
 			}
 			npc.HP -= npcDmg
-			if ev.ExtraTrueMissingPct > 0 && npc.HP > 0 && (npc.Type == 3 || npc.Type == 4 || npc.Type == 6 || npc.PvpKind != "") && preNPCMissing > 0 {
-				exF := float64(preNPCMissing) * ev.ExtraTrueMissingPct / splitDiv
+			if npc.HP < 0 {
+				npc.HP = 0
+			}
+			if (ev.ExtraTrueMissingPct > 0 || (ev.ExtraTrueMaxHPPct > 0 && !isStructure) || ev.ExtraTrueCurrentPct > 0 || ev.ExtraTrueRaw > 0) && npc.HP > 0 && (npc.Type == 3 || npc.Type == 4 || npc.Type == 6 || npc.Type == 7 || npc.PvpKind != "" || bs.Mode.PveState != nil) {
+				var exF float64
+				if ev.ExtraTrueMissingPct > 0 && preNPCMissing > 0 {
+					exF += float64(preNPCMissing) * ev.ExtraTrueMissingPct / splitDiv
+				}
+				if ev.ExtraTrueMaxHPPct > 0 && !isStructure && npc.MaxHP > 0 {
+					exF += float64(npc.MaxHP) * ev.ExtraTrueMaxHPPct / splitDiv
+				}
+				if ev.ExtraTrueCurrentPct > 0 && npcHPBefore > 0 {
+					exF += float64(npcHPBefore) * ev.ExtraTrueCurrentPct / splitDiv
+				}
+				if ev.ExtraTrueRaw > 0 {
+					exF += ev.ExtraTrueRaw
+				}
 				if ev.StructureDmgMult > 0 && isStructure {
 					exF *= ev.StructureDmgMult
 				}
@@ -937,6 +1051,9 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				}
 				if ex := int32(math.Round(exF)); ex > 0 {
 					npc.HP -= ex
+					if npc.HP < 0 {
+						npc.HP = 0
+					}
 					npcDmg += ex
 				}
 			}
@@ -949,6 +1066,22 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					hpLossHits++
 				}
 			}
+			if ev.TauntMonstersMS > 0 && npc.HP > 0 && npc.Alive && ownerID != 0 && bs.isMonsterNPCLocked(npc) {
+				bs.stopNpcMotionLocked(npc, &result)
+				npc.TauntCasterID = ownerID
+				npc.TauntUntil = now + ev.TauntMonstersMS
+				npc.TauntNextStepAt = now
+				for _, bid := range []uint32{314303, 314304, 314305} {
+					result.Buffs = append(result.Buffs, BuffEvent{
+						TargetID:   npc.ID,
+						CasterID:   ownerID,
+						TemplateID: bid,
+						InstID:     bid,
+						Stacks:     1,
+						DurationMS: uint32(ev.TauntMonstersMS),
+					})
+				}
+			}
 			if npc.HP <= 0 {
 				npc.HP = 0
 				npc.Alive = false
@@ -957,11 +1090,27 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					bs.onPvpNPCDeathLocked(ownerID, npc, now, &result)
 				}
 			}
-			if ev.Lifesteal > 0 && npcHPBefore > npc.HP {
-				if ev.NPCLifesteal {
-					totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal
-				} else if ev.NonTankLifestealHalf {
-					totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal * 0.5
+			if npcActual := npcHPBefore - npc.HP; npcActual > 0 || (!npc.Alive && npcHPBefore > 0) {
+				result.AreaTargetOutcomes = append(result.AreaTargetOutcomes, AreaTargetOutcome{
+					TargetID:    npc.ID,
+					ActualDmg:   npcActual,
+					Killed:      !npc.Alive && npcHPBefore > 0,
+					IsNPC:       true,
+					IsStructure: isStructure,
+				})
+			}
+			if (ev.Lifesteal > 0 || ev.Basic) && npcHPBefore > npc.HP {
+				if ev.Lifesteal > 0 {
+					if ev.NPCLifesteal {
+						totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal
+					} else if ev.NonTankLifestealHalf {
+						totalLifesteal += float64(npcHPBefore-npc.HP) * ev.Lifesteal * 0.5
+					}
+				}
+				if ev.Basic && hasAttacker && attacker.Alive && npc.Type != 1 && (npc.Type != 6 || bs.isMonsterNPCLocked(npc)) {
+					if basicVamp := attacker.BasicLifesteal + AttrBonusLocked(attacker, now, AttrLifesteal); basicVamp > 0 {
+						totalLifesteal += float64(npcHPBefore-npc.HP) * basicVamp
+					}
 				}
 			}
 			result.HpChanges = append(result.HpChanges, HpChangeEvent{
@@ -1057,6 +1206,12 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 			if !state.Alive || state.Camp != ownerCamp {
 				continue
 			}
+			if isAreaExiledOrStasisLocked(state, now) {
+				continue
+			}
+			if ev.SkipCasterHeal && memberID == ownerID {
+				continue
+			}
 			if ev.TargetID != 0 && memberID != ev.TargetID {
 				continue
 			}
@@ -1074,7 +1229,11 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 				}
 			}
 			if ev.AllyHealMult > 0 {
-				heal := int32(math.Round(power * ev.AllyHealMult))
+				healRaw := power * ev.AllyHealMult
+				if hasAttacker {
+					healRaw = attacker.aoeBaseRaw(power, ev.AllyHealMult, ev.School, now)
+				}
+				heal := int32(math.Round(healRaw))
 				if heal > 0 {
 					bs.ApplyHealLocked(memberID, heal, ownerID, now, &result)
 				}
@@ -1091,20 +1250,22 @@ func (bs *BattleState) ApplyAreaHit(ownerID uint32, ownerCamp uint8, ev AreaHitE
 					bs.ApplyHealLocked(memberID, heal, ownerID, now, &result)
 				}
 			}
-			for _, bid := range ev.AllyBuffs {
-				if ok, instID, stacks := bs.applyBuffLocked(BuffEvent{TargetID: memberID, TemplateID: bid, InstID: bid, Stacks: 1}, ownerID, now); ok {
-					var dur uint32
-					if tpl, hasTpl := GetBuffTemplate(bid); hasTpl && tpl.PersistTime > 0 {
-						dur = uint32(tpl.PersistTime)
+			if !ev.SkipCasterAllyBuffs || memberID != ownerID {
+				for _, bid := range ev.AllyBuffs {
+					if ok, instID, stacks := bs.applyBuffLocked(BuffEvent{TargetID: memberID, TemplateID: bid, InstID: bid, Stacks: 1}, ownerID, now); ok {
+						var dur uint32
+						if tpl, hasTpl := GetBuffTemplate(bid); hasTpl && tpl.PersistTime > 0 {
+							dur = uint32(tpl.PersistTime)
+						}
+						result.Buffs = append(result.Buffs, BuffEvent{
+							TargetID:   memberID,
+							CasterID:   ownerID,
+							TemplateID: bid,
+							InstID:     instID,
+							Stacks:     stacks,
+							DurationMS: dur,
+						})
 					}
-					result.Buffs = append(result.Buffs, BuffEvent{
-						TargetID:   memberID,
-						CasterID:   ownerID,
-						TemplateID: bid,
-						InstID:     instID,
-						Stacks:     stacks,
-						DurationMS: dur,
-					})
 				}
 			}
 		}

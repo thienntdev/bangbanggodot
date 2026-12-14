@@ -168,6 +168,9 @@ func (p *PikachuBehavior) applyMarkLocked(targetID uint32, count int, now int64,
 }
 
 func (p *PikachuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ensureMapsLocked()

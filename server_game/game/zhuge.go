@@ -158,12 +158,22 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 	z.mu.Lock()
 	defer z.mu.Unlock()
 
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
+
 	now := time.Now().UnixMilli()
 	epoch := z.epoch
 
 	if slotNo == 0 {
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       zgBasicAttack,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   zgBasicAttack,
 				StartX:     ctx.PosX,
@@ -178,7 +188,7 @@ func (z *ZhugeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		}
 	}
 
-	if slotNo == 10 {
+	if slotNo == 3 || slotNo == 10 {
 		buffs := make([]BuffEvent, 0, len(zgAllWeatherBuffs)+6)
 		for _, bid := range zgAllWeatherBuffs {
 			buffs = append(buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: bid})

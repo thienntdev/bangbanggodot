@@ -219,6 +219,9 @@ func (c *CaptainBehavior) eCooldownEventLocked(now int64, gcdMS uint32, exact bo
 }
 
 func (c *CaptainBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 

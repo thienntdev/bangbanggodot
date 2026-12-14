@@ -50,7 +50,7 @@ func init() {
 func (g *GiongBehavior) IsMoveLocked(nowMS int64) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.readySlot != 0
+	return g.readySlot == 10
 }
 
 func (g *GiongBehavior) OnSpawn(ctx *ActorContext) {
@@ -84,7 +84,7 @@ func (g *GiongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if g.readySlot != 0 {
+	if ctx.SlotOnCD || g.readySlot != 0 {
 		return ActionResult{}
 	}
 
@@ -113,10 +113,16 @@ func (g *GiongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				}
 			}
 		}
-		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, int16(baseRange), false)
+		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, int16(baseRange), true)
 		return ActionResult{
 			BypassMPCost: true,
-			Buffs:        removeBuffs,
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       giongBasicNormal,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
+			Buffs: removeBuffs,
 			Fires: []FireEvent{{
 				Template:         tmpl,
 				StartX:           ctx.PosX,
@@ -128,6 +134,7 @@ func (g *GiongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				School:           "physical",
 				Basic:            true,
 				HitRadius:        36,
+				BlowOnEnd:        g.shotCount == 0,
 				SkipDirectDamage: skipDirect,
 			}},
 		}
@@ -152,10 +159,36 @@ func (g *GiongBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		}
 	case 2:
 		return g.useSkillSpace(ctx, targetID, destX, destY, now)
-	case 10:
+	case 3, 10:
 		return g.useSkillR(ctx, destX, destY, now)
 	}
 	return ActionResult{}
+}
+
+func findGiongSpaceTarget(ctx *ActorContext, targetID uint32, maxRange float64) (int16, int16, bool) {
+	for _, a := range ctx.Actors {
+		if a.ID == targetID {
+			if !a.Alive || a.Camp == ctx.Camp || a.Untargetable {
+				return 0, 0, false
+			}
+			if maxRange > 0 && math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) > maxRange {
+				return 0, 0, false
+			}
+			return a.X, a.Y, true
+		}
+	}
+	for _, n := range ctx.NPCs {
+		if n.ID == targetID {
+			if !n.Alive || n.Camp == ctx.Camp || n.Untargetable || n.IsStructure {
+				return 0, 0, false
+			}
+			if maxRange > 0 && math.Hypot(float64(n.X-ctx.PosX), float64(n.Y-ctx.PosY)) > maxRange {
+				return 0, 0, false
+			}
+			return n.X, n.Y, true
+		}
+	}
+	return 0, 0, false
 }
 
 func (g *GiongBehavior) useSkillSpace(ctx *ActorContext, targetID uint32, destX, destY int16, now int64) ActionResult {
@@ -163,21 +196,12 @@ func (g *GiongBehavior) useSkillSpace(ctx *ActorContext, targetID uint32, destX,
 		return ActionResult{}
 	}
 	tx, ty := destX, destY
-	if len(ctx.Actors) > 0 {
-		found := false
-		for _, a := range ctx.Actors {
-			if a.ID == targetID {
-				if !a.Alive || a.Camp == ctx.Camp || a.Untargetable || math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY)) > 960 {
-					return ActionResult{}
-				}
-				tx, ty = a.X, a.Y
-				found = true
-				break
-			}
-		}
-		if !found {
+	if len(ctx.Actors) > 0 || len(ctx.NPCs) > 0 {
+		foundX, foundY, ok := findGiongSpaceTarget(ctx, targetID, 960)
+		if !ok {
 			return ActionResult{}
 		}
+		tx, ty = foundX, foundY
 	} else if math.Hypot(float64(destX-ctx.PosX), float64(destY-ctx.PosY)) > 960 {
 		return ActionResult{}
 	}
@@ -192,12 +216,6 @@ func (g *GiongBehavior) useSkillSpace(ctx *ActorContext, targetID uint32, destX,
 	return ActionResult{
 		BypassMPCost: true,
 		Cooldowns:    []CooldownEvent{{SlotNo: 2, SkillID: giongSkillSpace, CooldownMS: 25000}},
-		Moves: []MoveEvent{{
-			TargetID: 0,
-			DestX:    ctx.PosX,
-			DestY:    ctx.PosY,
-			MoveType: 5,
-		}},
 		Skills: []SkillEvent{{
 			Template: giongSkillSpace,
 			TargetID: targetID,
@@ -251,10 +269,11 @@ func (g *GiongBehavior) useSkillR(ctx *ActorContext, destX, destY int16, now int
 func (g *GiongBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
 	switch template {
 	case giongBasicBamboo, giongSkillR:
-		res := ActionResult{
-			Buffs: []BuffEvent{{
+		var res ActionResult
+		if template == giongSkillR {
+			res.Buffs = []BuffEvent{{
 				TargetID: targetID, TemplateID: giongBuffBlastFX, InstID: giongBuffBlastFX, Stacks: 1, DurationMS: 500,
-			}},
+			}}
 		}
 		if len(ctx.Actors) == 0 && len(ctx.NPCs) == 0 {
 			res.AreaHits = []AreaHitEvent{{
@@ -273,51 +292,43 @@ func (g *GiongBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID
 			}}
 			return res
 		}
+		matchedTarget := false
+		appendBambooHit := func(id uint32, d float64) {
+			if d > 144 {
+				return
+			}
+			if id == targetID {
+				matchedTarget = true
+			}
+			res.AreaHits = append(res.AreaHits, AreaHitEvent{
+				Shape:       "circle",
+				Template:    template,
+				TargetID:    id,
+				StartX:      ctx.TargetX,
+				StartY:      ctx.TargetY,
+				DestX:       ctx.TargetX,
+				DestY:       ctx.TargetY,
+				Radius:      144,
+				ExactCenter: true,
+				School:      "physical",
+				DamageMult:  2.5 - 1.25*d/144.0,
+				Basic:       true,
+			})
+		}
 		for _, a := range ctx.Actors {
 			if !a.Alive || a.Camp == ctx.Camp {
 				continue
 			}
-			d := math.Hypot(float64(a.X-ctx.TargetX), float64(a.Y-ctx.TargetY))
-			if d <= 144 {
-				ratio := 2.5 - 1.25*d/144.0
-				res.AreaHits = append(res.AreaHits, AreaHitEvent{
-					Shape:       "circle",
-					Template:    template,
-					TargetID:    a.ID,
-					StartX:      ctx.TargetX,
-					StartY:      ctx.TargetY,
-					DestX:       ctx.TargetX,
-					DestY:       ctx.TargetY,
-					Radius:      144,
-					ExactCenter: true,
-					School:      "physical",
-					DamageMult:  ratio,
-					Basic:       true,
-				})
-			}
+			appendBambooHit(a.ID, math.Hypot(float64(a.X-ctx.TargetX), float64(a.Y-ctx.TargetY)))
 		}
 		for _, n := range ctx.NPCs {
 			if !n.Alive || n.Camp == ctx.Camp {
 				continue
 			}
-			d := math.Hypot(float64(n.X-ctx.TargetX), float64(n.Y-ctx.TargetY))
-			if d <= 144 {
-				ratio := 2.5 - 1.25*d/144.0
-				res.AreaHits = append(res.AreaHits, AreaHitEvent{
-					Shape:       "circle",
-					Template:    template,
-					TargetID:    n.ID,
-					StartX:      ctx.TargetX,
-					StartY:      ctx.TargetY,
-					DestX:       ctx.TargetX,
-					DestY:       ctx.TargetY,
-					Radius:      144,
-					ExactCenter: true,
-					School:      "physical",
-					DamageMult:  ratio,
-					Basic:       true,
-				})
-			}
+			appendBambooHit(n.ID, math.Hypot(float64(n.X-ctx.TargetX), float64(n.Y-ctx.TargetY)))
+		}
+		if !matchedTarget && targetID != 0 {
+			appendBambooHit(targetID, 0)
 		}
 		return res
 
@@ -457,15 +468,12 @@ func (g *GiongBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			return res
 		}
 		if g.readySlot == 2 {
-			targetAlive := len(ctx.Actors) == 0
+			targetAlive := len(ctx.Actors) == 0 && len(ctx.NPCs) == 0
 			tx, ty := g.readyDestX, g.readyDestY
-			for _, a := range ctx.Actors {
-				if a.ID == g.spaceTargetID {
-					if a.Alive {
-						targetAlive = true
-						tx, ty = a.X, a.Y
-					}
-					break
+			if !targetAlive {
+				if foundX, foundY, ok := findGiongSpaceTarget(ctx, g.spaceTargetID, 0); ok {
+					targetAlive = true
+					tx, ty = foundX, foundY
 				}
 			}
 			if !targetAlive {
@@ -480,18 +488,21 @@ func (g *GiongBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 				g.readyAtMS = 0
 				g.spaceTargetID = 0
 				res.Fires = append(res.Fires, FireEvent{
-					Template:            giongSkillSpace,
-					StartX:              ctx.PosX,
-					StartY:              ctx.PosY,
-					DestX:               tx,
-					DestY:               ty,
-					Speed:               320,
-					School:              "physical",
-					TargetID:            tid,
-					HomingInterceptable: true,
-					ThroughWalls:        true,
-					HitRadius:           36,
-					SkipDirectDamage:    true,
+					Template:             giongSkillSpace,
+					StartX:               ctx.PosX,
+					StartY:               ctx.PosY,
+					DestX:                tx,
+					DestY:                ty,
+					Speed:                320,
+					LifeMS:               3000,
+					KeepAliveFullLife:    true,
+					School:               "physical",
+					TargetID:             tid,
+					HomingInterceptable:  true,
+					ThroughWalls:         true,
+					OnlyEnemyAndMonsters: true,
+					HitRadius:            36,
+					SkipDirectDamage:     true,
 				})
 			}
 		} else if g.readySlot == 10 && nowMs >= g.readyAtMS {

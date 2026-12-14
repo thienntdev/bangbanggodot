@@ -81,6 +81,12 @@ func (m *MulanBehavior) resetStateLocked() {
 	m.marks = make(map[uint32]mlMarkState)
 }
 
+func (m *MulanBehavior) IsMoveLocked(nowMs int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.chargeActive || m.dashActive
+}
+
 func (m *MulanBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -109,8 +115,8 @@ func (m *MulanBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 			{TargetID: ctx.ActorID, TemplateID: 374102, Stacks: 1},
 		},
 		SlotSwaps: []SlotSwapEvent{
-			{SlotNo: 2, SkillID: mlSkillSpace, CooldownMS: 0, KeepServerCooldown: true},
-			{SlotNo: 10, SkillID: mlSkillR, CooldownMS: 0, KeepServerCooldown: true},
+			{SlotNo: 2, SkillID: mlSkillSpace, CooldownMS: 0, PreserveCooldown: true},
+			{SlotNo: 10, SkillID: mlSkillR, CooldownMS: 0, PreserveCooldown: true},
 		},
 	}
 }
@@ -180,8 +186,8 @@ func (m *MulanBehavior) markTargetLocked(casterID, targetID uint32, now int64) A
 	delete(m.marks, targetID)
 	buffs = append(buffs,
 		BuffEvent{TargetID: targetID, TemplateID: mlBuffSil, Stacks: 1, DurationMS: 1000},
-		BuffEvent{TargetID: targetID, TemplateID: mlBuffDebAtk, Stacks: 1, DurationMS: 3000},
-		BuffEvent{TargetID: targetID, TemplateID: mlBuffDebSpd, Stacks: 1, DurationMS: 3000},
+		BuffEvent{TargetID: targetID, TemplateID: mlBuffDebAtk, Stacks: 1, DurationMS: 2000},
+		BuffEvent{TargetID: targetID, TemplateID: mlBuffDebSpd, Stacks: 1, DurationMS: 2000},
 		BuffEvent{TargetID: casterID, TemplateID: mlBuffSelfCC, Stacks: 1, DurationMS: 1250},
 		BuffEvent{TargetID: casterID, TemplateID: mlBuffSelfRed, Stacks: 1, DurationMS: 1250},
 	)
@@ -509,7 +515,8 @@ func (m *MulanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 	if m.chargeActive && slotNo == 2 {
 		return m.releaseChargeLocked(ctx.ActorID, ctx.PosX, ctx.PosY, now, epoch)
 	}
-	if m.chargeActive || m.dashActive {
+	isR2 := (slotNo == 3 || slotNo == 10) && m.r2UntilMS > now
+	if m.chargeActive || m.dashActive || (ctx.SlotOnCD && !isR2) {
 		return ActionResult{}
 	}
 
@@ -520,6 +527,12 @@ func (m *MulanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		}
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       mlBasicAttack,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   mlBasicAttack,
 				StartX:     ctx.PosX,
@@ -680,7 +693,7 @@ func (m *MulanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		}
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: mlSkillSpace, StartX: ctx.PosX, StartY: ctx.PosY, DestX: destX, DestY: destY, Ready: 1}},
-			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: mlSkillSpace, CooldownMS: 20000}},
+			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: mlSkillSpace, CooldownMS: 20000, ServerOnly: true}},
 			Buffs:     buffs,
 			SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: mlSkillSpRel, CooldownMS: 0, KeepServerCooldown: true}},
 			Delayed: []DelayedAction{{
@@ -700,7 +713,7 @@ func (m *MulanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			}},
 		}
 
-	case 10:
+	case 3, 10:
 		if m.r2UntilMS > now {
 			// R2: find lowest-HP enemy within 600px carrying 374405 mark
 			var chosen *ActorPosSnapshot
@@ -756,7 +769,7 @@ func (m *MulanBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				Skills:         []SkillEvent{{Template: mlSkillR2, TargetID: chosenID, StartX: startX, StartY: startY, DestX: lx, DestY: ly}},
 				Moves:          []MoveEvent{{TargetID: 0, DestX: lx, DestY: ly, Speed: 720, MoveType: 3}},
 				Buffs:          buffs,
-				SlotSwaps:      []SlotSwapEvent{{SlotNo: 10, SkillID: mlSkillR, CooldownMS: 0, PreserveCooldown: true}},
+				SlotSwaps:      []SlotSwapEvent{{SlotNo: 10, SkillID: mlSkillR, PreserveCooldown: true, KeepServerCooldown: true}},
 				Delayed: []DelayedAction{
 					m.buildDashStepLocked(ctx, 10, dGen, epoch, startX, startY, lx, ly, dx, dy, 720, now, now+dashDur, now+dashDur, now, chosenID, false, make(map[uint32]bool)),
 				},

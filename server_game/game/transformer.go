@@ -129,7 +129,7 @@ func (t *TransformerBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 	defer t.mu.Unlock()
 	t.ensureMapsLocked()
 
-	if t.readySlot != 0 {
+	if ctx.SlotOnCD || t.readySlot != 0 {
 		return ActionResult{}
 	}
 
@@ -139,6 +139,12 @@ func (t *TransformerBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       tfBasicNormal,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   tfBasicNormal,
 				StartX:     ctx.PosX,
@@ -158,7 +164,7 @@ func (t *TransformerBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 			return ActionResult{}
 		}
 		return t.useReadySkillLocked(ctx, 2, tfSkillSpace, 20000, 960, destX, destY, now)
-	case 10:
+	case 3, 10:
 		if t.rCount <= 0 {
 			return ActionResult{}
 		}
@@ -173,7 +179,8 @@ func (t *TransformerBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 }
 
 func (t *TransformerBehavior) useReadySkillLocked(ctx *ActorContext, slot uint8, skillID uint32, cdMS uint32, maxRange int16, destX, destY int16, now int64) ActionResult {
-	tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, maxRange, false)
+	fixed := slot == 10
+	tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, maxRange, fixed)
 	t.readySlot = slot
 	t.readyAtMS = now + 100
 	t.readyDestX = tx
@@ -395,31 +402,39 @@ func (t *TransformerBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResul
 				mult := 0.0
 				pierce := false
 				skipDirect := true
+				explodeOnExpire := true
+				blowOnEnd := true
 				hitRadius := 36.0
 				structMult := 0.75
+				tx, ty = Aimed(ctx.PosX, ctx.PosY, tx, ty, 720, slot == 10)
 				if slot == 10 {
 					sid = tfSkillR
 					mult = 1.92
 					pierce = true
 					skipDirect = false
+					explodeOnExpire = false
+					blowOnEnd = false
 					hitRadius = 84.0
 					structMult = 0.0
 				}
 				res.Skills = append(res.Skills, SkillEvent{Template: sid, StartX: ctx.PosX, StartY: ctx.PosY, DestX: tx, DestY: ty})
 				res.Fires = append(res.Fires, FireEvent{
-					Template:         sid,
-					StartX:           ctx.PosX,
-					StartY:           ctx.PosY,
-					DestX:            tx,
-					DestY:            ty,
-					Speed:            1029,
-					DamageMult:       mult,
-					School:           "energy",
-					Piercing:         pierce,
-					ThroughWalls:     true,
-					SkipDirectDamage: skipDirect,
-					HitRadius:        hitRadius,
-					StructureDmgMult: structMult,
+					Template:          sid,
+					StartX:            ctx.PosX,
+					StartY:            ctx.PosY,
+					DestX:             tx,
+					DestY:             ty,
+					Speed:             1029,
+					DamageMult:        mult,
+					School:            "energy",
+					Piercing:          pierce,
+					ThroughWalls:      true,
+					OnlyCombatTargets: true,
+					SkipDirectDamage:  skipDirect,
+					ExplodeOnExpire:   explodeOnExpire,
+					BlowOnEnd:         blowOnEnd,
+					HitRadius:         hitRadius,
+					StructureDmgMult:  structMult,
 				})
 			}
 		}

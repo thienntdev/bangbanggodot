@@ -431,9 +431,10 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 			}
 			dx := goalX - nav.FloatX
 			dy := goalY - nav.FloatY
-			wantMove := !holdForHeal && math.Hypot(dx, dy) > minStopDist && bs.canMoveLocked(botID, nowMS)
+			canMove := bs.canMoveLocked(botID, nowMS) && !bs.BotMoveLocked[botID]
+			wantMove := !holdForHeal && math.Hypot(dx, dy) > minStopDist && canMove
 
-			if bs.canMoveLocked(botID, nowMS) && (!wantMove || (decision != nil && !decision.Retreat)) {
+			if canMove && (!wantMove || (decision != nil && !decision.Retreat)) {
 				evX, evY, shouldEvade := eliteEvade(
 					nav.FloatX, nav.FloatY,
 					goalX, goalY,
@@ -444,7 +445,7 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 				}
 			}
 
-			if !wantMove && bs.canMoveLocked(botID, nowMS) {
+			if !wantMove && canMove {
 				for _, eb := range bs.Bullets {
 					if eb.Camp == bot.Camp {
 						continue
@@ -549,13 +550,15 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 				nav.MotionStartX, nav.MotionStartY = bpos.X, bpos.Y
 				nav.MotionDestX, nav.MotionDestY = bpos.X, bpos.Y
 				nav.MotionEndAt = nowMS
-				moves = append(moves, BotMoveEvent{
-					BotID:     botID,
-					X:         bpos.X,
-					Y:         bpos.Y,
-					MoveSpeed: 0,
-					Direction: nav.LastSentDir,
-				})
+				if !hasActiveEffectLocked(bot, BuffEffectTaunt, nowMS) {
+					moves = append(moves, BotMoveEvent{
+						BotID:     botID,
+						X:         bpos.X,
+						Y:         bpos.Y,
+						MoveSpeed: 0,
+						Direction: nav.LastSentDir,
+					})
+				}
 			}
 		}
 
@@ -646,7 +649,7 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 		basicRange := BotBasicRange(bs, bot, cfg, nowMS)
 		if !acted && !holdStealth && fallbackTargetID != 0 && bestDist <= basicRange &&
 			botCanAttemptSlot(bs, nav, botID, bot, cfg, 0, false, nowMS) &&
-			BotHasClearShot(bs, float64(bpos.X), float64(bpos.Y), aimX, aimY) {
+			(botBasicThroughWalls(bot) || BotHasClearShot(bs, float64(bpos.X), float64(bpos.Y), aimX, aimY)) {
 			kitCtx.markAttempt(0)
 			skills = append(skills, BotSkillEvent{
 				BotID:    botID,
@@ -659,4 +662,9 @@ func (bs *BattleState) TickBots(positions map[uint32]*MemberPos, nowMS int64, ne
 		}
 	}
 	return moves, fires, skills
+}
+
+// botBasicThroughWalls reports whether bot's basic attack ignores static bullet walls.
+func botBasicThroughWalls(bot *MemberState) bool {
+	return bot != nil && (bot.TankID == 10000041 || bot.TankID == 10000113)
 }

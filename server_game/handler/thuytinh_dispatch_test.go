@@ -132,3 +132,84 @@ func TestThuyTinhDispatchWallMarksShatterAndIceRescue(t *testing.T) {
 		t.Fatalf("expected ClearImmune: true to clear DamageImmuneUntil when breaking ice early")
 	}
 }
+
+func TestThuyTinhDispatch_EWallToggleWireSwapKeepsCooldown(t *testing.T) {
+	roomMgr := game.NewRoomManager()
+	store := game.NewStore()
+	broadcast := game.NewBroadcaster()
+	cap := &captureSender{}
+	broadcast.Register(7901, cap)
+	c := &WSConn{
+		roomMgr:   roomMgr,
+		store:     store,
+		broadcast: broadcast,
+		role:      "test",
+	}
+
+	room := roomMgr.CreateRoom("thuytinh-cd", 1, 1, 1, 0, 7901, nil)
+	roomMgr.AddMember(room.ID, 7902, nil, 2)
+	roomMgr.SetMemberTank(room.ID, 7901, 10000079)
+	roomMgr.SetMemberTank(room.ID, 7902, 10000019)
+	beh := roomMgr.InitMemberBehavior(room.ID, 7901, 10000079)
+	roomMgr.InitMemberBehavior(room.ID, 7902, 10000019)
+	roomMgr.SetMemberPos(room.ID, 7901, 500, 500)
+	roomMgr.SetMemberPos(room.ID, 7902, 700, 500)
+
+	bs := game.NewBattleState(180000)
+	bs.MapBounds = game.ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000}
+	bs.AddMember(7901, 2500, 1, 10000079, 500, 500)
+	bs.AddMember(7902, 5000, 2, 10000019, 700, 500)
+	bs.IntroUntil = 0
+	now := time.Now().UnixMilli()
+	bs.StartTime = now - 5000
+	room.Battle = bs
+
+	c.dispatchActionResult(room, 7901, 10000079, 0, beh.(game.SpawnResultBehavior).OnSpawnResult(&game.ActorContext{
+		ActorID: 7901, TankID: 10000079, Camp: 1, PosX: 500, PosY: 500, Config: game.GetTankConfig(10000079),
+	}))
+	cap.drain()
+
+	// 1. Slot 0 enforces BasicFireCooldownMS & rejects immediate spam.
+	if !c.executeActorSkill(room, 7901, 10000079, 0, 0, 700, 500, now) {
+		t.Fatalf("expected basic attack #1 to succeed")
+	}
+	if c.executeActorSkill(room, 7901, 10000079, 0, 0, 700, 500, now+10) {
+		t.Fatalf("expected back-to-back Slot 0 cast to be rejected")
+	}
+	cap.drain()
+
+	// 2. Place E wall -> server gets 10s CD on slot 1, wire 1579 swaps slot 1 -> 353501 keeping server CD.
+	if !c.executeActorSkill(room, 7901, 10000079, 1, 0, 700, 500, now+20) {
+		t.Fatalf("expected E wall cast to succeed")
+	}
+	swaps, _ := collectWireSwapAndCD(t, cap.drain())
+	if len(swaps) != 1 || swaps[0].SlotNo != 1 || swaps[0].SkillID != 353501 {
+		t.Fatalf("expected wire 1579 swap -> 353501 on wall placement, got %+v", swaps)
+	}
+	if cds := bs.GetActiveCooldowns(7901, time.Now().UnixMilli()); cds[1] <= time.Now().UnixMilli()+7000 {
+		t.Fatalf("expected server slot 1 10s CD during active wall, got %v", cds)
+	}
+
+	// 3. Cancel wall (353501) -> wire 1579 reverts -> 353201 keeping ~10s CD & blocks immediate E recast.
+	if !c.executeActorSkill(room, 7901, 10000079, 1, 0, 700, 500, now+100) {
+		t.Fatalf("expected E wall cancel (353501) to succeed")
+	}
+	swaps, _ = collectWireSwapAndCD(t, cap.drain())
+	afterCancel := time.Now().UnixMilli()
+	if len(swaps) != 1 || swaps[0].SlotNo != 1 || swaps[0].SkillID != 353201 || swaps[0].EndTimeMS <= uint64(afterCancel+7000) {
+		t.Fatalf("expected wire 1579 revert -> 353201 preserving >7s CD, got %+v", swaps)
+	}
+	if c.executeActorSkill(room, 7901, 10000079, 1, 0, 700, 500, afterCancel+20) {
+		t.Fatalf("expected E recast immediately after wall cancel to be blocked by cooldown")
+	}
+
+	// 4. R via slot 3 alias -> executes R and emits wire 1572 normalized to SlotNo=10.
+	cap.drain()
+	if !c.executeActorSkill(room, 7901, 10000079, 3, 0, 700, 500, afterCancel+30) {
+		t.Fatalf("expected ThuyTinh R via slot 3 to succeed")
+	}
+	_, rCDs := collectWireSwapAndCD(t, cap.drain())
+	if len(rCDs) != 1 || rCDs[0].SlotNo != 10 || rCDs[0].SkillID != 353101 {
+		t.Fatalf("expected R wire 1572 normalized to SlotNo=10, got %+v", rCDs)
+	}
+}

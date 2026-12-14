@@ -104,7 +104,7 @@ func (f *FalconBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (f *FalconBehavior) IsMoveLocked(ctx *ActorContext, nowMs int64) bool {
+func (f *FalconBehavior) IsMoveLocked(nowMs int64) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.dashActive && nowMs < f.dashForceUntil
@@ -113,8 +113,35 @@ func (f *FalconBehavior) IsMoveLocked(ctx *ActorContext, nowMs int64) bool {
 func (f *FalconBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !ctx.Controlled && !ctx.AttackerDead {
+	if ctx == nil || (!ctx.Controlled && !ctx.Killed) {
 		return ActionResult{}
+	}
+	if ctx.Killed {
+		f.epoch++
+		wasDash := f.dashActive
+		wasEnh := f.enhanced > 0
+		f.dashActive = false
+		f.dashForceUntil = 0
+		f.enhanced = 0
+		f.reloading = false
+		f.reloadEndAt = 0
+		var res ActionResult
+		if wasDash {
+			res.Moves = []MoveEvent{{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5}}
+			res.Buffs = append(res.Buffs,
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEDash},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEDash2},
+			)
+		}
+		if wasEnh {
+			res.Buffs = append(res.Buffs,
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEEnh1},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEEnh2},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEEnh3},
+			)
+			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: flBasicAttack, PreserveCooldown: true}}
+		}
+		return res
 	}
 	if !f.dashActive {
 		return ActionResult{}
@@ -151,6 +178,15 @@ func (f *FalconBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer f.mu.Unlock()
 
 	var res ActionResult
+	if ctx.Controlled && f.dashActive {
+		f.dashActive = false
+		f.dashForceUntil = 0
+		res.Moves = append(res.Moves, MoveEvent{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5})
+		res.Buffs = append(res.Buffs,
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEDash},
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEDash2},
+		)
+	}
 
 	if f.reloading && nowMs >= f.reloadEndAt {
 		f.reloading = false
@@ -222,6 +258,15 @@ func (f *FalconBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 	}
 
 	var res ActionResult
+	if ctx.Controlled && f.dashActive {
+		f.dashActive = false
+		f.dashForceUntil = 0
+		res.Moves = append(res.Moves, MoveEvent{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5})
+		res.Buffs = append(res.Buffs,
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEDash},
+			BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffEDash2},
+		)
+	}
 
 	// Precision stacks: 1 -> 2 -> 3 -> 4 (armor reversal buff 379113)
 	if now >= f.precisionExpAt {
@@ -310,6 +355,9 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	now := time.Now().UnixMilli()
 	epoch := f.epoch
 	startX, startY := ctx.PosX, ctx.PosY
@@ -355,6 +403,11 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: flBasicAttack, PreserveCooldown: true})
 			}
 		}
+		cdSkill := tpl
+		if enh && f.enhanced == 0 {
+			cdSkill = flBasicAttack
+		}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: cdSkill, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true}}
 		if f.mp < 10 {
 			rel := f.startReloadLocked(ctx, now)
 			res.Buffs = append(res.Buffs, rel.Buffs...)
@@ -362,7 +415,10 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		return res
 
 	case 1:
-		tx, ty := Aimed(startX, startY, destX, destY, 336, true)
+		if startX == destX && startY == destY {
+			return ActionResult{}
+		}
+		tx, ty := Aimed(startX, startY, destX, destY, 336, false)
 		lx, ly := ClearTankLanding(ctx.Walls, startX, startY, tx, ty, ctx.Bounds)
 		dashDur := int64(math.Round(math.Hypot(float64(lx-startX), float64(ly-startY)) * 1000.0 / 720.0))
 		f.dashActive = true
@@ -425,7 +481,7 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}},
 		}
 
-	case 10:
+	case 3, 10:
 		rx, ry := destX, destY
 		dx, dy := float64(destX-startX), float64(destY-startY)
 		if dist := math.Hypot(dx, dy); dist > 600 {

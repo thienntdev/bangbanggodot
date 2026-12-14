@@ -115,7 +115,7 @@ func (f *FireGodBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	}
 }
 
-func (f *FireGodBehavior) IsMoveLocked(ctx *ActorContext, nowMs int64) bool {
+func (f *FireGodBehavior) IsMoveLocked(nowMs int64) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return (f.readyActive && nowMs < f.readyUntil) || (f.jumpActive && nowMs < f.jumpUntil)
@@ -124,22 +124,34 @@ func (f *FireGodBehavior) IsMoveLocked(ctx *ActorContext, nowMs int64) bool {
 func (f *FireGodBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isBasic bool) ActionResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !ctx.Controlled && !ctx.AttackerDead {
+	if !ctx.Controlled && !ctx.Killed {
 		return ActionResult{}
 	}
 	var res ActionResult
 	if f.readyActive {
 		f.readyActive = false
 		f.readyUntil = 0
-		res.SkillStops = append(res.SkillStops, SkillStopEvent{SkillID: fgSkillE})
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: fgSkillE})
 	}
 	if f.jumpActive {
 		f.jumpActive = false
 		f.jumpUntil = 0
 		res.Moves = append(res.Moves, MoveEvent{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5})
 	}
-	if ctx.AttackerDead {
+	if ctx.Killed {
+		f.epoch++
 		f.trailEndAt = 0
+		if f.meleeStage >= 0 {
+			f.meleeStage = -1
+			f.meleeExpireAt = 0
+			res.Buffs = append(res.Buffs,
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: fgBuffRStage},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: fgBuffRStage + 1},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: fgBuffRStage + 2},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: fgBuffRAura},
+			)
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: fgBasicAttack, PreserveCooldown: true})
+		}
 	}
 	return res
 }
@@ -219,6 +231,18 @@ func (f *FireGodBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer f.mu.Unlock()
 
 	var res ActionResult
+	if ctx.Controlled {
+		if f.readyActive {
+			f.readyActive = false
+			f.readyUntil = 0
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: fgSkillE})
+		}
+		if f.jumpActive {
+			f.jumpActive = false
+			f.jumpUntil = 0
+			res.Moves = append(res.Moves, MoveEvent{TargetID: 0, DestX: ctx.PosX, DestY: ctx.PosY, Speed: 0, MoveType: 5})
+		}
+	}
 
 	if f.meleeStage >= 0 && f.meleeExpireAt > 0 && nowMs >= f.meleeExpireAt {
 		f.meleeStage = -1
@@ -385,7 +409,7 @@ func (f *FireGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.readyActive || f.jumpActive {
+	if ctx.SlotOnCD || f.readyActive || f.jumpActive {
 		return ActionResult{}
 	}
 
@@ -395,9 +419,11 @@ func (f *FireGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 
 	switch slotNo {
 	case 0:
+		fireCD := BasicFireCooldownMS(ctx)
 		if f.meleeStage < 0 || f.meleeStage > 2 {
 			tx, ty := Aimed(startX, startY, destX, destY, 480, false)
 			return ActionResult{
+				Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: fgBasicAttack, CooldownMS: fireCD, ExactCooldown: true}},
 				Fires: []FireEvent{{
 					Template:   fgBasicAttack,
 					StartX:     startX,
@@ -438,6 +464,7 @@ func (f *FireGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		}
 
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: nextSlotSkill, CooldownMS: fireCD, ExactCooldown: true}},
 			Skills:    []SkillEvent{{Template: skillID, StartX: startX, StartY: startY, DestX: destX, DestY: destY}},
 			Buffs:     buffs,
 			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nextSlotSkill, PreserveCooldown: true}},
@@ -499,6 +526,12 @@ func (f *FireGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 						}
 						f.readyActive = false
 						f.readyUntil = 0
+						if cctx != nil && cctx.Controlled {
+							f.mu.Unlock()
+							return ActionResult{
+								SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: fgSkillE}},
+							}
+						}
 						f.jumpActive = true
 						f.jumpUntil = time.Now().UnixMilli() + 550
 						f.mu.Unlock()
@@ -668,7 +701,7 @@ func (f *FireGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			}},
 		}
 
-	case 10:
+	case 3, 10:
 		trailBuff := f.beginTrailLocked(ctx, now)
 		f.meleeStage = 0
 		f.meleeExpireAt = now + 2000

@@ -122,4 +122,13 @@ func TestNightWingDispatchProximityScalingRReturnAndWound(t *testing.T) {
 	if !retHit || bs.States[enemyID].HP >= hpBeforeRet {
 		t.Fatalf("expected R return dart 390411 to hit enemy and deal real damage (retHit=%v, before=%d, after=%d)", retHit, hpBeforeRet, bs.States[enemyID].HP)
 	}
+
+	// 4. Casting R via slot 3 alias also succeeds and sets SlotNo=10 cooldown
+	bs.ClearSlotCooldown(nwID, 10)
+	if !c.executeActorSkill(room, nwID, 10000114, 3, 0, 900, 500, time.Now().UnixMilli()+4000) {
+		t.Fatalf("expected NightWing R via slot 3 to succeed")
+	}
+	if !bs.IsSlotOnCooldown(nwID, 10, time.Now().UnixMilli()+100) {
+		t.Fatalf("expected slot 10 server CD active after R cast via slot 3")
+	}
 }

@@ -212,7 +212,8 @@ func (c *CaoCaoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	defer c.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if (c.readyUntilMS > 0 && now < c.readyUntilMS) ||
+	if ctx.SlotOnCD ||
+		(c.readyUntilMS > 0 && now < c.readyUntilMS) ||
 		(c.dashUntilMS > 0 && now < c.dashUntilMS) ||
 		(c.hostageUntilMS > 0 && now < c.hostageUntilMS) {
 		return ActionResult{}
@@ -223,6 +224,12 @@ func (c *CaoCaoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	case 0:
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       ccBasicAttack,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   ccBasicAttack,
 				StartX:     ctx.PosX,
@@ -544,7 +551,7 @@ func (c *CaoCaoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			}},
 		}
 
-	case 10:
+	case 3, 10:
 		aura := c.startAuraLocked(ctx, now)
 		return ActionResult{
 			Skills: []SkillEvent{{

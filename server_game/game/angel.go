@@ -77,11 +77,29 @@ func (a *AngelBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	}
 }
 
+func (a *AngelBehavior) IsMoveLocked(nowMs int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pullPending && nowMs < a.pullAtMS
+}
+
 func (a *AngelBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
-	if ctx == nil || !ctx.Killed {
+	if ctx == nil || (!ctx.Killed && !ctx.Controlled) {
 		return ActionResult{}
 	}
 	a.mu.Lock()
+	if !ctx.Killed {
+		if a.pullPending && ctx.Controlled {
+			a.pullPending = false
+			a.epoch++
+			a.mu.Unlock()
+			return ActionResult{
+				SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: agFallenE}},
+			}
+		}
+		a.mu.Unlock()
+		return ActionResult{}
+	}
 	wasPull := a.pullPending
 	wasFallen := a.fallen
 	a.epoch++
@@ -98,10 +116,10 @@ func (a *AngelBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damag
 	}
 	if wasFallen {
 		res.SlotSwaps = []SlotSwapEvent{
-			{SlotNo: 0, SkillID: agHolyBasic},
-			{SlotNo: 1, SkillID: agHolyE},
-			{SlotNo: 2, SkillID: agHolySpace},
-			{SlotNo: 10, SkillID: agHolyR},
+			{SlotNo: 0, SkillID: agHolyBasic, PreserveCooldown: true},
+			{SlotNo: 1, SkillID: agHolyE, PreserveCooldown: true},
+			{SlotNo: 2, SkillID: agHolySpace, PreserveCooldown: true},
+			{SlotNo: 10, SkillID: agHolyR, PreserveCooldown: true},
 		}
 	}
 	return res
@@ -121,10 +139,17 @@ func (a *AngelBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 	now := time.Now().UnixMilli()
 	switch slotNo {
 	case 0:
+		fireCD := BasicFireCooldownMS(ctx)
 		if a.fallen {
 			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 			return ActionResult{
 				BypassMPCost: true,
+				Cooldowns: []CooldownEvent{{
+					SlotNo:        0,
+					SkillID:       agFallenBasic,
+					CooldownMS:    fireCD,
+					ExactCooldown: true,
+				}},
 				Fires: []FireEvent{{
 					Template:   agFallenBasic,
 					StartX:     ctx.PosX,
@@ -141,6 +166,12 @@ func (a *AngelBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       agHolyBasic,
+				CooldownMS:    fireCD,
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   agHolyBasic,
 				StartX:     ctx.PosX,
@@ -302,7 +333,7 @@ func (a *AngelBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 				MoveType: 4,
 			}},
 			Cooldowns: []CooldownEvent{
-				{SlotNo: slotNo, SkillID: agHolyR, CooldownMS: 8000},
+				{SlotNo: 10, SkillID: agHolyR, CooldownMS: 8000},
 				{SlotNo: 1, SkillID: agHolyE, CooldownMS: 0},
 			},
 			Buffs: []BuffEvent{
@@ -316,20 +347,20 @@ func (a *AngelBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			res.Cooldowns[0].SkillID = agFallenR
 			res.Cooldowns[1].SkillID = agFallenE
 			res.SlotSwaps = []SlotSwapEvent{
-				{SlotNo: 0, SkillID: agFallenBasic},
-				{SlotNo: 1, SkillID: agFallenE},
-				{SlotNo: 2, SkillID: agFallenSpace},
-				{SlotNo: slotNo, SkillID: agFallenR},
+				{SlotNo: 0, SkillID: agFallenBasic, PreserveCooldown: true},
+				{SlotNo: 1, SkillID: agFallenE, PreserveCooldown: true},
+				{SlotNo: 2, SkillID: agFallenSpace, PreserveCooldown: true},
+				{SlotNo: 10, SkillID: agFallenR, PreserveCooldown: true},
 			}
 			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: agBuffHolyDR})
 		} else {
 			res.DamageReducePct = 0.25
 			res.DamageReduceMS = 600000
 			res.SlotSwaps = []SlotSwapEvent{
-				{SlotNo: 0, SkillID: agHolyBasic},
-				{SlotNo: 1, SkillID: agHolyE},
-				{SlotNo: 2, SkillID: agHolySpace},
-				{SlotNo: slotNo, SkillID: agHolyR},
+				{SlotNo: 0, SkillID: agHolyBasic, PreserveCooldown: true},
+				{SlotNo: 1, SkillID: agHolyE, PreserveCooldown: true},
+				{SlotNo: 2, SkillID: agHolySpace, PreserveCooldown: true},
+				{SlotNo: 10, SkillID: agHolyR, PreserveCooldown: true},
 			}
 			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: agBuffHolyDR, InstID: agBuffHolyDR, Stacks: 1, DurationMS: 0})
 		}
@@ -400,6 +431,11 @@ func (a *AngelBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer a.mu.Unlock()
 
 	var res ActionResult
+	if ctx != nil && (ctx.Controlled || ctx.Silenced) && a.pullPending {
+		a.pullPending = false
+		a.epoch++
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: agFallenE})
+	}
 	if a.pullPending && nowMs >= a.pullAtMS {
 		a.pullPending = false
 		res.Skills = append(res.Skills, SkillEvent{

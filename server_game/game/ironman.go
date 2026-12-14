@@ -122,6 +122,9 @@ func (im *IronManBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	im.shieldActive = true
 	im.shieldReturnMS = 0
 	return ActionResult{
+		SlotSwaps: []SlotSwapEvent{{
+			SlotNo: 2, SkillID: ironSkillSpace, PreserveCooldown: true,
+		}},
 		Buffs: []BuffEvent{{
 			TargetID: ctx.ActorID, TemplateID: ironBuffShield, InstID: ironBuffShield, Stacks: 1,
 		}},
@@ -129,6 +132,13 @@ func (im *IronManBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 			TargetID: ctx.ActorID, MaxHPPct: 0.30,
 		}},
 	}
+}
+
+// IsMoveLocked reports whether Iron Man is in a stationary windup or channeling Space.
+func (im *IronManBehavior) IsMoveLocked(nowMS int64) bool {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	return im.channeling || im.readySkill != 0
 }
 
 func resolveIronManAim(ctx *ActorContext, targetX, targetY int16) (int16, int16) {
@@ -154,8 +164,14 @@ func (im *IronManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 	defer im.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if im.readySkill != 0 || (im.channeling && slotNo != 2) {
-		return ActionResult{} // Python: blocked('attack', now) while ready or channeling Space
+	if im.channeling {
+		if slotNo != 2 || !im.cancelReady {
+			return ActionResult{} // Python: blocked('attack', now) until cancel_available (1000ms)
+		}
+		return im.useSkillSpace(ctx, now, targetX, targetY)
+	}
+	if im.readySkill != 0 || ctx.SlotOnCD {
+		return ActionResult{} // Python: blocked('attack', now) while ready or on cooldown
 	}
 	ax, ay := resolveIronManAim(ctx, targetX, targetY)
 	if slotNo != 1 && !(im.channeling && slotNo == 2) && ax == ctx.PosX && ay == ctx.PosY {
@@ -164,7 +180,7 @@ func (im *IronManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 
 	// Grant initial passive shield on first combat action if OnSpawnResult wasn't dispatched (e.g. unit tests)
 	var initRes ActionResult
-	if !im.shieldActive && im.shieldReturnMS == 0 && im.shieldHP > 0 {
+	if !ctx.IsBorrowed && !im.shieldActive && im.shieldReturnMS == 0 && im.shieldHP > 0 {
 		im.shieldActive = true
 		im.shieldMaxHP = ironManMaxShieldHP(ctx)
 		im.shieldHP = im.shieldMaxHP
@@ -195,8 +211,20 @@ func (im *IronManBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 
 func (im *IronManBehavior) useBasic(ctx *ActorContext, aimX, aimY int16) ActionResult {
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, aimX, aimY, 480, true)
+	fireCD := ctx.FireIntervalMS
+	exactCD := true
+	if fireCD == 0 {
+		fireCD = 900
+		if ctx.Config != nil && ctx.Config.FireRateMS > 0 {
+			fireCD = uint32(ctx.Config.FireRateMS)
+		}
+		exactCD = false
+	}
 	return ActionResult{
 		BypassMPCost: true,
+		Cooldowns: []CooldownEvent{{
+			SlotNo: 0, SkillID: ironBasicNormal, CooldownMS: fireCD, ExactCooldown: exactCD,
+		}},
 		Fires: []FireEvent{{
 			Template:   ironBasicNormal,
 			StartX:     ctx.PosX,
@@ -336,9 +364,7 @@ func (im *IronManBehavior) useSkillE(ctx *ActorContext, aimX, aimY int16) Action
 func (im *IronManBehavior) useSkillSpace(ctx *ActorContext, now int64, aimX, aimY int16) ActionResult {
 	if im.channeling {
 		if !im.cancelReady {
-			im.chanDestX = aimX
-			im.chanDestY = aimY
-			return ActionResult{BypassCooldown: true, BypassMPCost: true}
+			return ActionResult{}
 		}
 		res := im.stopChannelLocked(ctx)
 		res.BypassCooldown = true
@@ -486,15 +512,16 @@ func (im *IronManBehavior) useSkillR(ctx *ActorContext, aimX, aimY int16) Action
 					DestY:    aimY,
 				}},
 				Fires: []FireEvent{{
-					Template:   ironSkillR,
-					StartX:     startX,
-					StartY:     startY,
-					DestX:      destX,
-					DestY:      destY,
-					Speed:          800,
-					DamageMult:     2.67,
-					School:         "physical",
-					SkipStructures: true,
+					Template:             ironSkillR,
+					StartX:               startX,
+					StartY:               startY,
+					DestX:                destX,
+					DestY:                destY,
+					Speed:                750,
+					DamageMult:           2.67,
+					School:               "physical",
+					OnlyEnemyAndMonsters: true,
+					SkipStructures:       true,
 				}},
 			}
 		},
@@ -563,15 +590,16 @@ func (im *IronManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 				})
 			}
 			res.AreaHits = []AreaHitEvent{{
-				Shape:      "circle",
-				Template:   ironBuffShield,
-				StartX:     ctx.PosX,
-				StartY:     ctx.PosY,
-				DestX:      ctx.PosX,
-				DestY:      ctx.PosY,
-				Radius:     300,
-				School:     "physical",
-				DamageMult: 2.36,
+				Shape:          "circle",
+				Template:       ironBuffShield,
+				StartX:         ctx.PosX,
+				StartY:         ctx.PosY,
+				DestX:          ctx.PosX,
+				DestY:          ctx.PosY,
+				Radius:         300,
+				School:         "physical",
+				DamageMult:     2.36,
+				SkipStructures: true,
 			}}
 		}
 	}
@@ -613,7 +641,7 @@ func (im *IronManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	}
 
 	// 1. Passive shield return after 15000ms
-	if !im.shieldActive && im.shieldReturnMS > 0 && nowMS >= im.shieldReturnMS {
+	if (ctx == nil || !ctx.IsBorrowed) && !im.shieldActive && im.shieldReturnMS > 0 && nowMS >= im.shieldReturnMS {
 		im.shieldActive = true
 		im.shieldMaxHP = ironManMaxShieldHP(ctx)
 		im.shieldHP = im.shieldMaxHP
@@ -627,12 +655,19 @@ func (im *IronManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 
 	// 2. Space channel beam ticks (every 200ms up to 4000ms) & early cancel unlock (at 1000ms)
 	if im.channeling {
+		if ctx.Controlled {
+			stopRes := im.stopChannelLocked(ctx)
+			res.Buffs = append(res.Buffs, stopRes.Buffs...)
+			res.SlotSwaps = append(res.SlotSwaps, stopRes.SlotSwaps...)
+			res.SkillStops = append(res.SkillStops, stopRes.SkillStops...)
+			return res
+		}
 		if !im.cancelReady && nowMS >= im.chanUnlockMS {
 			im.cancelReady = true
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID: ctx.ActorID, TemplateID: ironSkillCancel, InstID: ironSkillCancel, Stacks: 1, DurationMS: 3000,
 			})
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: ironSkillCancel})
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: ironSkillCancel, KeepServerCooldown: true})
 		}
 
 		if nowMS >= im.chanNextTick && nowMS <= im.chanEndMS {

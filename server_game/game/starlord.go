@@ -232,6 +232,9 @@ func (s *StarLordBehavior) applyBurnForTargetsLocked(ctx *ActorContext, hitTarge
 }
 
 func (s *StarLordBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

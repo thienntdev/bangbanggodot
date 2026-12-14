@@ -133,10 +133,10 @@ func TestShadowbladeSkillEChargesBounceAndInterrupt(t *testing.T) {
 		t.Fatalf("expected 3rd E charge to be blocked")
 	}
 
-	// Enhanced basic fires 383211, bounces to 2002 (383221) with 0.75x decay
+	// Enhanced basic fires 383211 (SkipDirectDamage=true), bounces to 2002 (383221, SkipDirectDamage=true) with 0.75x decay
 	enh := sb.OnUseSkill(ctx, 0, 0, 800, 500)
-	if len(enh.Fires) != 1 || enh.Fires[0].Template != sbBasicEnh || !enh.Fires[0].ThroughWalls {
-		t.Fatalf("expected enhanced shot %d, got %+v", sbBasicEnh, enh.Fires)
+	if len(enh.Fires) != 1 || enh.Fires[0].Template != sbBasicEnh || !enh.Fires[0].ThroughWalls || !enh.Fires[0].SkipDirectDamage {
+		t.Fatalf("expected enhanced shot %d with SkipDirectDamage, got %+v", sbBasicEnh, enh.Fires)
 	}
 	hitCtx := *ctx
 	hitCtx.TargetX, hitCtx.TargetY = 600, 500
@@ -144,8 +144,8 @@ func TestShadowbladeSkillEChargesBounceAndInterrupt(t *testing.T) {
 	if len(hit0.AreaHits) != 1 || hit0.AreaHits[0].Radius != 96 || math.Abs(hit0.AreaHits[0].DamageMult-1.97*1.5) > 1e-6 {
 		t.Fatalf("unexpected enhanced hit0 blast: %+v", hit0.AreaHits)
 	}
-	if len(hit0.Fires) != 1 || hit0.Fires[0].Template != sbBasicBounce || hit0.Fires[0].TargetID != 2002 {
-		t.Fatalf("expected bounce FireEvent to 2002, got %+v", hit0.Fires)
+	if len(hit0.Fires) != 1 || hit0.Fires[0].Template != sbBasicBounce || hit0.Fires[0].TargetID != 2002 || !hit0.Fires[0].SkipDirectDamage {
+		t.Fatalf("expected bounce FireEvent to 2002 with SkipDirectDamage, got %+v", hit0.Fires)
 	}
 	hit1 := sb.OnBulletHit(&hitCtx, sbBasicBounce, 2002)
 	if len(hit1.AreaHits) != 1 || math.Abs(hit1.AreaHits[0].DamageMult-1.97*0.75*1.5) > 1e-6 {

@@ -102,3 +102,75 @@ func TestSniperDispatch_MarkTrueDmg_ESpeedOnHit_SpaceSkipStruct_AndRMine(t *test
 		t.Fatalf("expected R mine blast to damage 202, HP=%d (before=%d)", bs.States[202].HP, hpBeforeMine)
 	}
 }
+
+func TestSniperDispatch_Space3ShotsWireSwapSlot0CDAndDeathRevert(t *testing.T) {
+	roomMgr := game.NewRoomManager()
+	store := game.NewStore()
+	broadcast := game.NewBroadcaster()
+	cap := &captureSender{}
+	broadcast.Register(101, cap)
+	c := &WSConn{
+		roomMgr:   roomMgr,
+		store:     store,
+		broadcast: broadcast,
+		role:      "test",
+	}
+
+	room := roomMgr.CreateRoom("sniper-cd", 1, 1, 1, 0, 101, nil)
+	roomMgr.AddMember(room.ID, 202, nil, 2)
+	roomMgr.SetMemberTank(room.ID, 101, 10000101)
+	roomMgr.SetMemberTank(room.ID, 202, 10000019)
+	beh := roomMgr.InitMemberBehavior(room.ID, 101, 10000101)
+	roomMgr.InitMemberBehavior(room.ID, 202, 10000019)
+	roomMgr.SetMemberPos(room.ID, 101, 500, 500)
+	roomMgr.SetMemberPos(room.ID, 202, 900, 500)
+
+	bs := game.NewBattleState(180000)
+	bs.MapBounds = game.ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000}
+	bs.AddMember(101, 4000, 1, 10000101, 500, 500)
+	bs.AddMember(202, 10000, 2, 10000019, 900, 500)
+	bs.IntroUntil = 0
+	now := time.Now().UnixMilli()
+	bs.StartTime = now - 5000
+	room.Battle = bs
+
+	c.dispatchActionResult(room, 101, 10000101, 0, beh.(game.SpawnResultBehavior).OnSpawnResult(&game.ActorContext{
+		RoomID: room.ID, ActorID: 101, TankID: 10000101, Camp: 1, PosX: 500, PosY: 500, Config: game.GetTankConfig(10000101),
+	}))
+	cap.drain()
+
+	// 1. Slot 0 enforces BasicFireCooldownMS and rejects spam.
+	if !c.executeActorSkill(room, 101, 10000101, 0, 0, 900, 500, now) {
+		t.Fatalf("expected Sniper basic shot #1")
+	}
+	if !bs.IsSlotOnCooldown(101, 0, time.Now().UnixMilli()) {
+		t.Fatalf("expected Slot 0 on CD after basic shot")
+	}
+	if c.executeActorSkill(room, 101, 10000101, 0, 0, 900, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected zero-delay Slot 0 spam to fail")
+	}
+	bs.ClearSlotCooldown(101, 0)
+	cap.drain()
+
+	// 2. Space activation swaps slot 0 -> 376310 & puts Space CD; Shot 1 -> 376320; Shot 2 -> 376330; Shot 3 -> 376100 keeping Slot 0 CD!
+	if !c.executeActorSkill(room, 101, 10000101, 2, 0, 900, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Sniper Space activation")
+	}
+	swaps, _ := collectWireSwapAndCD(t, cap.drain())
+	if len(swaps) != 1 || swaps[0].SlotNo != 0 || swaps[0].SkillID != 376310 {
+		t.Fatalf("expected Space wire 1579 swap -> 376310, got %+v", swaps)
+	}
+	if !c.executeActorSkill(room, 101, 10000101, 0, 0, 900, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Space Shot 1 (376310)")
+	}
+	swaps, cds := collectWireSwapAndCD(t, cap.drain())
+	if len(swaps) != 1 || swaps[0].SlotNo != 0 || swaps[0].SkillID != 376320 {
+		t.Fatalf("expected Shot 1 wire 1579 -> 376320, got %+v", swaps)
+	}
+	if len(cds) == 0 || cds[0].SlotNo != 0 || cds[0].SkillID != 376320 || cds[0].EndTimeMS <= uint64(time.Now().UnixMilli()+500) {
+		t.Fatalf("expected Shot 1 wire 1572 -> 376320 keeping 1250ms CD, got %+v", cds)
+	}
+	if c.executeActorSkill(room, 101, 10000101, 0, 0, 900, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Shot 2 before 1250ms interval to be blocked")
+	}
+}

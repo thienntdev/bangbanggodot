@@ -97,11 +97,54 @@ func (s *SonTinhBehavior) OnSpawn(ctx *ActorContext) {
 	s.curses = nil
 }
 
+// OnSpawnResult initializes Sơn Tinh's passive buff and restores base slot mappings preserving CDs.
+func (s *SonTinhBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
+	s.mu.Lock()
+	s.spawnBuffSent = true
+	s.mu.Unlock()
+	return ActionResult{
+		Buffs: []BuffEvent{{
+			TargetID:   ctx.ActorID,
+			TemplateID: sonPassiveBuff,
+			Stacks:     1,
+			DurationMS: 0,
+		}},
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 0, SkillID: sonBasicSpear, PreserveCooldown: true},
+			{SlotNo: 2, SkillID: sonSkillSpace, PreserveCooldown: true},
+		},
+	}
+}
+
 // IsMoveLocked returns true while Sơn Tinh is in a 100ms ready windup (Boulder or Space).
 func (s *SonTinhBehavior) IsMoveLocked(nowMs int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readyActive && nowMs < s.readyAtMS
+}
+
+func newSonBoulderAreaHit(cx, cy int16, excludeTargetID uint32, lifesteal float64, hitSet map[uint32]bool) AreaHitEvent {
+	return AreaHitEvent{
+		Shape:               "circle",
+		Template:            sonBasicBoulder,
+		ExcludeTargetID:     excludeTargetID,
+		StartX:              cx,
+		StartY:              cy,
+		DestX:               cx,
+		DestY:               cy,
+		Radius:              120,
+		ExactCenter:         true,
+		School:              "physical",
+		DamageMult:          1.0,
+		IgnoreArmor:         true,
+		ExtraTrueMissingPct: 0.03,
+		StructureDmgMult:    0.25,
+		Basic:               true,
+		Lifesteal:           lifesteal,
+		NPCLifesteal:        lifesteal > 0,
+		HitSet:              hitSet,
+		OnHitBuffs:          []uint32{sonPassiveMark, sonBuffSlow},
+	}
 }
 
 func (s *SonTinhBehavior) fireBasicVolleyLocked(ctx *ActorContext, now int64, isBoulder bool, destX, destY int16) ActionResult {
@@ -116,12 +159,67 @@ func (s *SonTinhBehavior) fireBasicVolleyLocked(ctx *ActorContext, now int64, is
 		speed = int16(828)
 	}
 	lifesteal := 0.25
-	if s.rageEndPending && now < s.rageEndMS {
+	rage := s.rageEndPending && now < s.rageEndMS
+	if rage {
 		lifesteal = 0.50
 	}
 	tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, int16(rng), false)
+
+	// In Stone form (326331), boulders are lobbed to the aimed cursor point (<=552px),
+	// pass over frontline units/obstacles/walls, and always detonate on landing (each E fan boulder splashes too).
+	if isBoulder {
+		throwDist := math.Hypot(float64(tx-ctx.PosX), float64(ty-ctx.PosY))
+		if throwDist > rng {
+			throwDist = rng
+		}
+		angles := []float64{0}
+		var volleyHits map[uint32]bool
+		if rage {
+			angles = []float64{0, -15, 15}
+			volleyHits = make(map[uint32]bool)
+		}
+		baseAngle := math.Atan2(float64(ty-ctx.PosY), float64(tx-ctx.PosX))
+		var res ActionResult
+		for _, deg := range angles {
+			dx, dy := tx, ty
+			if deg != 0 && throwDist > 0 {
+				rad := baseAngle + deg*math.Pi/180.0
+				dx = ctx.PosX + int16(math.Round(math.Cos(rad)*throwDist))
+				dy = ctx.PosY + int16(math.Round(math.Sin(rad)*throwDist))
+			}
+			hits := volleyHits
+			ls := lifesteal
+			res.Fires = append(res.Fires, FireEvent{
+				Template:            sonBasicBoulder,
+				StartX:              ctx.PosX,
+				StartY:              ctx.PosY,
+				DestX:               dx,
+				DestY:               dy,
+				Speed:               speed,
+				DamageMult:          dmgMult,
+				School:              "physical",
+				Basic:               true,
+				Lifesteal:           ls,
+				PreMissingPct:       0.03,
+				IgnoreArmor:         true,
+				IgnoreActors:        true,
+				ThroughWalls:        true,
+				SkipProjectileBlock: true,
+				SkipDirectDamage:    true,
+				BlowOnEnd:           true,
+				StructureDmgMult:    0.25,
+				OnEnd: func(endX, endY int16) ActionResult {
+					return ActionResult{
+						AreaHits: []AreaHitEvent{newSonBoulderAreaHit(endX, endY, 0, ls, hits)},
+					}
+				},
+			})
+		}
+		return res
+	}
+
 	var res ActionResult
-	if s.rageEndPending && now < s.rageEndMS {
+	if rage {
 		atk := 100.0
 		if ctx.PhysAttack > 0 {
 			atk = ctx.PhysAttack
@@ -138,48 +236,36 @@ func (s *SonTinhBehavior) fireBasicVolleyLocked(ctx *ActorContext, now int64, is
 			rad := baseAngle + deg*math.Pi/180.0
 			dx := ctx.PosX + int16(math.Round(math.Cos(rad)*rng))
 			dy := ctx.PosY + int16(math.Round(math.Sin(rad)*rng))
-			structMult := 0.0
-			if isBoulder {
-				structMult = 0.25
-			}
 			res.Fires = append(res.Fires, FireEvent{
-				Template:         tpl,
-				StartX:           ctx.PosX,
-				StartY:           ctx.PosY,
-				DestX:            dx,
-				DestY:            dy,
-				Speed:            speed,
-				DamageMult:       dmgMult,
-				School:           "physical",
-				Basic:            true,
-				Lifesteal:        lifesteal,
-				PreMissingPct:    0.03,
-				StopAtWalls:      true,
-				IgnoreArmor:      isBoulder,
-				StructureDmgMult: structMult,
-				Budget:           budget,
+				Template:      tpl,
+				StartX:        ctx.PosX,
+				StartY:        ctx.PosY,
+				DestX:         dx,
+				DestY:         dy,
+				Speed:         speed,
+				DamageMult:    dmgMult,
+				School:        "physical",
+				Basic:         true,
+				Lifesteal:     lifesteal,
+				PreMissingPct: 0.03,
+				StopAtWalls:   true,
+				Budget:        budget,
 			})
 		}
 	} else {
-		structMult := 0.0
-		if isBoulder {
-			structMult = 0.25
-		}
 		res.Fires = append(res.Fires, FireEvent{
-			Template:         tpl,
-			StartX:           ctx.PosX,
-			StartY:           ctx.PosY,
-			DestX:            tx,
-			DestY:            ty,
-			Speed:            speed,
-			DamageMult:       dmgMult,
-			School:           "physical",
-			Basic:            true,
-			Lifesteal:        lifesteal,
-			PreMissingPct:    0.03,
-			StopAtWalls:      true,
-			IgnoreArmor:      isBoulder,
-			StructureDmgMult: structMult,
+			Template:      tpl,
+			StartX:        ctx.PosX,
+			StartY:        ctx.PosY,
+			DestX:         tx,
+			DestY:         ty,
+			Speed:         speed,
+			DamageMult:    dmgMult,
+			School:        "physical",
+			Basic:         true,
+			Lifesteal:     lifesteal,
+			PreMissingPct: 0.03,
+			StopAtWalls:   true,
 		})
 	}
 	return res
@@ -223,8 +309,8 @@ func (s *SonTinhBehavior) endFormLocked(ctx *ActorContext) ActionResult {
 			CooldownMS: 30000,
 		}},
 		SlotSwaps: []SlotSwapEvent{
-			{SlotNo: 0, SkillID: sonBasicSpear},
-			{SlotNo: 2, SkillID: sonSkillSpace},
+			{SlotNo: 0, SkillID: sonBasicSpear, PreserveCooldown: true},
+			{SlotNo: 2, SkillID: sonSkillSpace, PreserveCooldown: true},
 		},
 	}
 	for _, bid := range append([]uint32{sonSkillSpace, 326306, 326307, 326308}, sonActiveBuffs...) {
@@ -251,6 +337,9 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	defer s.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	switch slotNo {
 	case 0:
 		if s.formPhase == "gathering" || s.readyActive {
@@ -266,6 +355,12 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			s.readyTargetID = targetID
 			return ActionResult{
 				BypassMPCost: true,
+				Cooldowns: []CooldownEvent{{
+					SlotNo:        0,
+					SkillID:       sonBasicBoulder,
+					CooldownMS:    BasicFireCooldownMS(ctx),
+					ExactCooldown: true,
+				}},
 				Skills: []SkillEvent{{
 					Template: sonBasicBoulder,
 					TargetID: targetID,
@@ -287,6 +382,12 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		}
 		res := s.fireBasicVolleyLocked(ctx, now, false, destX, destY)
 		res.BypassMPCost = true
+		res.Cooldowns = []CooldownEvent{{
+			SlotNo:        0,
+			SkillID:       sonBasicSpear,
+			CooldownMS:    BasicFireCooldownMS(ctx),
+			ExactCooldown: true,
+		}}
 		return res
 
 	case 1:
@@ -352,7 +453,7 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		return ActionResult{
 			BypassMPCost: true,
 			Cooldowns: []CooldownEvent{{
-				SlotNo:     slotNo,
+				SlotNo:     10,
 				SkillID:    sonSkillR,
 				CooldownMS: 10000,
 			}},
@@ -365,12 +466,14 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				DestY:    ty,
 			}},
 			Objects: []ObjectEvent{{
-				Template: sonSkillR,
-				PosX:     tx,
-				PosY:     ty,
-				Camp:     ctx.Camp,
-				OwnerID:  ctx.ActorID,
-				LifeMS:   1000,
+				Template:        sonSkillR,
+				ObjectKind:      4,
+				PosX:            tx,
+				PosY:            ty,
+				Camp:            ctx.Camp,
+				OwnerID:         ctx.ActorID,
+				LifeMS:          1000,
+				DestroyOnExpire: true,
 			}},
 		}
 	}
@@ -382,39 +485,35 @@ func (s *SonTinhBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 	if template != sonBasicSpear && template != sonBasicBoulder {
 		return ActionResult{}
 	}
-	res := ActionResult{
-		Buffs: []BuffEvent{{
+	var res ActionResult
+	if targetID != 0 {
+		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID:   targetID,
 			TemplateID: sonPassiveMark,
 			Stacks:     1,
 			DurationMS: 100,
-		}},
+		})
 	}
 	if template == sonBasicBoulder {
-		res.Buffs = append(res.Buffs, BuffEvent{
-			TargetID:   targetID,
-			TemplateID: sonBuffSlow,
-			Stacks:     1,
-			DurationMS: 1000,
-		})
-		res.AreaHits = append(res.AreaHits, AreaHitEvent{
-			Shape:               "circle",
-			Template:            sonBasicBoulder,
-			ExcludeTargetID:     targetID,
-			StartX:              ctx.TargetX,
-			StartY:              ctx.TargetY,
-			DestX:               ctx.TargetX,
-			DestY:               ctx.TargetY,
-			Radius:              120,
-			ExactCenter:         true,
-			School:              "physical",
-			DamageMult:          1.0,
-			IgnoreArmor:         true,
-			ExtraTrueMissingPct: 0.03,
-			StructureDmgMult:    0.25,
-			Basic:               true,
-			OnHitBuffs:          []uint32{sonPassiveMark, sonBuffSlow},
-		})
+		if targetID != 0 {
+			res.Buffs = append(res.Buffs, BuffEvent{
+				TargetID:   targetID,
+				TemplateID: sonBuffSlow,
+				Stacks:     1,
+				DurationMS: 1000,
+			})
+		}
+		cx, cy := ctx.HitX, ctx.HitY
+		if cx == 0 && cy == 0 {
+			cx, cy = ctx.TargetX, ctx.TargetY
+		}
+		ls := 0.25
+		s.mu.Lock()
+		if s.rageEndPending && time.Now().UnixMilli() < s.rageEndMS {
+			ls = 0.50
+		}
+		s.mu.Unlock()
+		res.AreaHits = append(res.AreaHits, newSonBoulderAreaHit(cx, cy, targetID, ls, nil))
 	}
 	return res
 }
@@ -432,6 +531,20 @@ func (s *SonTinhBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		res.Buffs = append(res.Buffs, endRes.Buffs...)
 	}
 	if ctx.Killed {
+		if s.formPhase == "gathering" {
+			s.formPhase = ""
+			s.savedHP = 0
+			res.ClearImmune = true
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 2, SkillID: sonSkillSpace, PreserveCooldown: true})
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+				SlotNo:     2,
+				SkillID:    sonSkillSpace,
+				CooldownMS: 30000,
+			})
+			for _, bid := range append([]uint32{sonSkillSpace}, sonGatherBuffs...) {
+				res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: bid, InstID: bid})
+			}
+		}
 		if s.readyActive {
 			tpl := sonBasicBoulder
 			if s.readySlot == 2 {
@@ -470,7 +583,7 @@ func (s *SonTinhBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	}
 
 	if s.readyActive {
-		if ctx.Controlled || ctx.AttackerDead {
+		if ctx.Controlled || ctx.Silenced || ctx.AttackerDead {
 			slot := s.readySlot
 			s.readyActive = false
 			tpl := sonBasicBoulder
@@ -588,8 +701,9 @@ func (s *SonTinhBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		if nowMs >= s.formActiveMS {
 			s.formPhase = "active"
 			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
-				SlotNo:  0,
-				SkillID: sonBasicBoulder,
+				SlotNo:           0,
+				SkillID:          sonBasicBoulder,
+				PreserveCooldown: true,
 			})
 			for _, bid := range sonActiveBuffs {
 				dur := uint32(12000)

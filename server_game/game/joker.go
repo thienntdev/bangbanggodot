@@ -262,6 +262,9 @@ func (j *JokerBehavior) makeTearPollAction(track *jkTearTrack) DelayedAction {
 }
 
 func (j *JokerBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 

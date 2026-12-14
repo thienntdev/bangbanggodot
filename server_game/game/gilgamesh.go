@@ -165,6 +165,9 @@ func (g *GilgameshBehavior) recordMarkLocked(ctx *ActorContext, targetID uint32,
 }
 
 func (g *GilgameshBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 

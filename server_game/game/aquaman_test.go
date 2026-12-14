@@ -168,8 +168,8 @@ func TestAquamanSpaceChargeShieldAndRelease(t *testing.T) {
 	if len(start.Moves) != 1 || start.Moves[0].Speed != 0 || start.Moves[0].MoveType != 5 {
 		t.Fatalf("expected stop MoveEvent on Space charge start, got %+v", start.Moves)
 	}
-	if len(start.SlotSwaps) != 1 || start.SlotSwaps[0].SkillID != aquaSkillSpaceRel {
-		t.Fatalf("expected Space slot swap to 385321, got %+v", start.SlotSwaps)
+	if len(start.SlotSwaps) != 2 || start.SlotSwaps[0].SkillID != aquaBasicEnhanced || start.SlotSwaps[1].SkillID != aquaSkillSpaceRel || !start.SlotSwaps[1].KeepServerCooldown {
+		t.Fatalf("expected Space slot swaps to 385111 and 385321 (KeepServerCooldown), got %+v", start.SlotSwaps)
 	}
 
 	// Early recast before 750ms should not release

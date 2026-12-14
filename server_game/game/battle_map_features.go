@@ -137,6 +137,10 @@ func (bs *BattleState) ClearDynamicWaterWalls(ownerID uint32) {
 func (bs *BattleState) SkillWallsSnapshot(nowMS int64) (bulletWalls, dashWalls []WallRect) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
+	return bs.skillWallsSnapshotLocked(nowMS)
+}
+
+func (bs *BattleState) skillWallsSnapshotLocked(nowMS int64) (bulletWalls, dashWalls []WallRect) {
 	npcWalls := StaticNPCObstacleWalls(bs.NPCs)
 	var dynWalls []WallRect
 	for _, dw := range bs.MapFeat.DynamicWalls {

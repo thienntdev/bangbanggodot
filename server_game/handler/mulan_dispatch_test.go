@@ -92,3 +92,91 @@ func TestMulanDispatch_Passive5Hit_ELivePos_SpaceSkipStruct_R1R2(t *testing.T) {
 		t.Fatalf("expected R CD to be preserved after R2 cast, got %v", cds)
 	}
 }
+
+func TestMulanDispatch_Slot0CDAndSpaceWireSwapDeathRevert(t *testing.T) {
+	roomMgr := game.NewRoomManager()
+	store := game.NewStore()
+	broadcast := game.NewBroadcaster()
+	cap := &captureSender{}
+	broadcast.Register(101, cap)
+	c := &WSConn{
+		roomMgr:   roomMgr,
+		store:     store,
+		broadcast: broadcast,
+		role:      "test",
+	}
+
+	room := roomMgr.CreateRoom("mulan-cd", 1, 1, 1, 0, 101, nil)
+	roomMgr.AddMember(room.ID, 202, nil, 2)
+	roomMgr.SetMemberTank(room.ID, 101, 10000099)
+	roomMgr.SetMemberTank(room.ID, 202, 10000019)
+	beh := roomMgr.InitMemberBehavior(room.ID, 101, 10000099)
+	roomMgr.InitMemberBehavior(room.ID, 202, 10000019)
+	roomMgr.SetMemberPos(room.ID, 101, 500, 500)
+	roomMgr.SetMemberPos(room.ID, 202, 620, 500)
+
+	bs := game.NewBattleState(180000)
+	bs.MapBounds = game.ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000}
+	bs.AddMember(101, 4000, 1, 10000099, 500, 500)
+	bs.AddMember(202, 10000, 2, 10000019, 620, 500)
+	bs.IntroUntil = 0
+	now := time.Now().UnixMilli()
+	bs.StartTime = now - 5000
+	room.Battle = bs
+
+	c.dispatchActionResult(room, 101, 10000099, 0, beh.(game.SpawnResultBehavior).OnSpawnResult(&game.ActorContext{
+		RoomID: room.ID, ActorID: 101, TankID: 10000099, Camp: 1, PosX: 500, PosY: 500, Config: game.GetTankConfig(10000099),
+	}))
+	cap.drain()
+
+	// 1. Slot 0 enforces BasicFireCooldownMS and rejects spam.
+	if !c.executeActorSkill(room, 101, 10000099, 0, 0, 620, 500, now) {
+		t.Fatalf("expected Mulan basic shot #1 to succeed")
+	}
+	if !bs.IsSlotOnCooldown(101, 0, time.Now().UnixMilli()) {
+		t.Fatalf("expected Slot 0 on CD after basic attack")
+	}
+	if c.executeActorSkill(room, 101, 10000099, 0, 0, 620, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected back-to-back basic attack spam to be rejected")
+	}
+	cap.drain()
+
+	// 2. Space charge start -> 20s server CD + IsMoveLocked=true + wire 1579 swap slot 2 -> 374321; release -> 374301 keeping >15s CD & blocking recast.
+	if !c.executeActorSkill(room, 101, 10000099, 2, 0, 800, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Space charge start")
+	}
+	if !beh.(game.MoveLockable).IsMoveLocked(time.Now().UnixMilli() + 20) {
+		t.Fatalf("expected Mulan IsMoveLocked=true while charging Space")
+	}
+	swaps, _ := collectWireSwapAndCD(t, cap.drain())
+	if len(swaps) != 1 || swaps[0].SlotNo != 2 || swaps[0].SkillID != 374321 {
+		t.Fatalf("expected wire 1579 swap -> 374321, got %+v", swaps)
+	}
+	if !c.executeActorSkill(room, 101, 10000099, 2, 0, 800, 500, time.Now().UnixMilli()+50) {
+		t.Fatalf("expected Space manual release")
+	}
+	if beh.(game.MoveLockable).IsMoveLocked(time.Now().UnixMilli() + 50) {
+		t.Fatalf("expected Mulan IsMoveLocked=false after Space release")
+	}
+	swaps, _ = collectWireSwapAndCD(t, cap.drain())
+	afterRel := time.Now().UnixMilli()
+	if len(swaps) != 1 || swaps[0].SlotNo != 2 || swaps[0].SkillID != 374301 || swaps[0].EndTimeMS <= uint64(afterRel+15000) {
+		t.Fatalf("expected release wire 1579 -> 374301 keeping >15s CD, got %+v", swaps)
+	}
+	if c.executeActorSkill(room, 101, 10000099, 2, 0, 800, 500, afterRel+20) {
+		t.Fatalf("expected Space recast immediately after release to be blocked")
+	}
+
+	// 3. Death while Space charge active swaps slot 2 back to 374301 preserving CD.
+	bs.ClearSlotCooldown(101, 2)
+	if !c.executeActorSkill(room, 101, 10000099, 2, 0, 800, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected 2nd Space charge start")
+	}
+	cap.drain()
+	deathRes := beh.OnTakeDamage(&game.ActorContext{ActorID: 101, TankID: 10000099, Camp: 1, PosX: 500, PosY: 500, Killed: true}, 202, 9999, true)
+	c.dispatchActionResult(room, 101, 10000099, 0, deathRes)
+	swaps, _ = collectWireSwapAndCD(t, cap.drain())
+	if len(swaps) == 0 || swaps[0].SlotNo != 2 || swaps[0].SkillID != 374301 || swaps[0].EndTimeMS <= uint64(time.Now().UnixMilli()+15000) {
+		t.Fatalf("expected death during Space charge to revert -> 374301 preserving CD, got %+v", swaps)
+	}
+}

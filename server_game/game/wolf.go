@@ -102,6 +102,9 @@ func (w *WolfBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 }
 
 func (w *WolfBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -139,12 +142,17 @@ func (w *WolfBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 
 func (w *WolfBehavior) useSkillE(ctx *ActorContext, destX, destY int16) ActionResult {
 	tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 360, true)
-	dx, dy := ClipTankMotion(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
+	dashWalls := ctx.DashWalls
+	if len(dashWalls) == 0 {
+		dashWalls = ctx.Walls
+	}
+	dx, dy := ClearTankLeapLanding(dashWalls, ctx.DynamicWater, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
 	dist := math.Hypot(float64(dx-ctx.PosX), float64(dy-ctx.PosY))
 	dashMS := int64(math.Round(dist * 1000.0 / 720.0))
 	if dashMS < 50 {
 		dashMS = 50
 	}
+	buffDurMS := uint32(GetGamePace().ScaleDashDuration(dashMS))
 	missingHP, skillVamp := wolfSelfStats(ctx)
 	actorID := ctx.ActorID
 
@@ -165,56 +173,68 @@ func (w *WolfBehavior) useSkillE(ctx *ActorContext, destX, destY int16) ActionRe
 			MoveType: 3,
 		}},
 		Buffs: []BuffEvent{{
-			TargetID: actorID, TemplateID: wolfBuffEDash, InstID: wolfBuffEDash, Stacks: 1, DurationMS: uint32(dashMS),
+			TargetID: actorID, TemplateID: wolfBuffEDash, InstID: wolfBuffEDash, Stacks: 1, DurationMS: buffDurMS,
 		}},
 		DashImpacts: []DashImpactEvent{{
-			Camp:        ctx.Camp,
-			StartX:      ctx.PosX,
-			StartY:      ctx.PosY,
-			DestX:       dx,
-			DestY:       dy,
-			Radius:      36,
-			DurationMS:  dashMS,
-			RequireBuff: wolfBuffEDash,
+			Camp:            ctx.Camp,
+			StartX:          ctx.PosX,
+			StartY:          ctx.PosY,
+			DestX:           dx,
+			DestY:           dy,
+			Radius:          36,
+			DurationMS:      dashMS,
+			RequireBuff:     wolfBuffEDash,
+			IncludeMonsters: true,
+			SkipOnMiss:      true,
 			OnImpact: func(impactX, impactY, stopX, stopY int16) ActionResult {
+				return buildWolfEImpact(actorID, 0, missingHP, skillVamp, impactX, impactY, stopX, stopY)
+			},
+			OnImpactTarget: func(targetID uint32, impactX, impactY, stopX, stopY int16) ActionResult {
+				return buildWolfEImpact(actorID, targetID, missingHP, skillVamp, impactX, impactY, stopX, stopY)
+			},
+		}},
+	}
+}
+
+func buildWolfEImpact(actorID, targetID uint32, missingHP, skillVamp float64, impactX, impactY, stopX, stopY int16) ActionResult {
+	return ActionResult{
+		Moves: []MoveEvent{{
+			DestX: stopX, DestY: stopY, Speed: 0, MoveType: 5,
+		}},
+		Buffs: []BuffEvent{{
+			TargetID: actorID, TemplateID: wolfBuffEDash, InstID: wolfBuffEDash, Remove: true,
+		}},
+		Skills: []SkillEvent{{
+			Template: wolfSkillEHit,
+			StartX:   impactX,
+			StartY:   impactY,
+			DestX:    impactX,
+			DestY:    impactY,
+		}},
+		AreaHits: []AreaHitEvent{{
+			Shape:                  "circle",
+			Template:               wolfSkillEHit,
+			StartX:                 impactX,
+			StartY:                 impactY,
+			DestX:                  impactX,
+			DestY:                  impactY,
+			Radius:                 72,
+			School:                 "physical",
+			TargetID:               targetID,
+			DamageMult:             1.67,
+			ExtraTrueRaw:           0.05 * missingHP,
+			ExtraTrueCurrentPct:    0.05,
+			Lifesteal:              skillVamp,
+			NPCLifesteal:           true,
+			CountNPCHitsInCallback: true,
+			OnHitBuffs:             []uint32{wolfBuffESlow, wolfBuffEHitFX},
+			OnAreaHit: func(hitCount int) ActionResult {
+				if hitCount <= 0 {
+					return ActionResult{}
+				}
 				return ActionResult{
-					Moves: []MoveEvent{{
-						DestX: stopX, DestY: stopY, Speed: 0, MoveType: 5,
-					}},
 					Buffs: []BuffEvent{{
-						TargetID: actorID, TemplateID: wolfBuffEDash, InstID: wolfBuffEDash, Remove: true,
-					}},
-					Skills: []SkillEvent{{
-						Template: wolfSkillEHit,
-						StartX:   impactX,
-						StartY:   impactY,
-						DestX:    impactX,
-						DestY:    impactY,
-					}},
-					AreaHits: []AreaHitEvent{{
-						Shape:               "circle",
-						Template:            wolfSkillEHit,
-						StartX:              impactX,
-						StartY:              impactY,
-						DestX:               impactX,
-						DestY:               impactY,
-						Radius:              72,
-						School:              "physical",
-						DamageMult:          1.67,
-						ExtraTrueRaw:        0.05 * missingHP,
-						ExtraTrueCurrentPct: 0.05,
-						Lifesteal:           skillVamp,
-						OnHitBuffs:          []uint32{wolfBuffESlow, wolfBuffEHitFX},
-						OnAreaHit: func(hitCount int) ActionResult {
-							if hitCount <= 0 {
-								return ActionResult{}
-							}
-							return ActionResult{
-								Buffs: []BuffEvent{{
-									TargetID: actorID, TemplateID: wolfBuffSpeed, InstID: wolfBuffSpeed, Stacks: 1, DurationMS: 1500,
-								}},
-							}
-						},
+						TargetID: actorID, TemplateID: wolfBuffSpeed, InstID: wolfBuffSpeed, Stacks: 1, DurationMS: 1500,
 					}},
 				}
 			},
@@ -235,25 +255,26 @@ func (w *WolfBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 			DestY:    ctx.PosY,
 		}},
 		AreaHits: []AreaHitEvent{{
-			Shape:               "circle",
-			Template:            wolfSkillSpace,
-			StartX:              ctx.PosX,
-			StartY:              ctx.PosY,
-			DestX:               ctx.PosX,
-			DestY:               ctx.PosY,
-			Radius:              192,
-			School:              "physical",
-			DamageMult:          2.68,
-			ExtraTrueRaw:        0.10 * missingHP,
-			ExtraTrueCurrentPct: 0.05,
-			Lifesteal:           skillVamp,
-			OnHitBuffs:          []uint32{wolfBuffTaunt, wolfBuffTauntMove, wolfBuffTauntSlow},
-			PushTargets:         true,
-			PushDestX:           ctx.PosX,
-			PushDestY:           ctx.PosY,
-			PushStopDist:        72,
-			PushSpeed:           24,
-			PushMoveType:        1,
+			Shape:                  "circle",
+			Template:               wolfSkillSpace,
+			StartX:                 ctx.PosX,
+			StartY:                 ctx.PosY,
+			DestX:                  ctx.PosX,
+			DestY:                  ctx.PosY,
+			Radius:                 192,
+			School:                 "physical",
+			DamageMult:             2.68,
+			ExtraTrueRaw:           0.10 * missingHP,
+			ExtraTrueCurrentPct:    0.05,
+			Lifesteal:              skillVamp,
+			NPCLifesteal:           true,
+			CountNPCHitsInCallback: true,
+			TauntMonstersMS:        3000,
+			OnHitBuffs:             []uint32{wolfBuffTaunt},
+			ConditionalBuffs: []BuffEvent{
+				{TemplateID: wolfBuffTauntMove, InstID: wolfBuffTauntMove, Stacks: 1, DurationMS: 3000, RequireBuff: wolfBuffTaunt},
+				{TemplateID: wolfBuffTauntSlow, InstID: wolfBuffTauntSlow, Stacks: 1, DurationMS: 3000, RequireBuff: wolfBuffTaunt},
+			},
 			OnAreaHit: func(hitCount int) ActionResult {
 				if hitCount <= 0 {
 					return ActionResult{}
@@ -308,10 +329,12 @@ func (w *WolfBehavior) buildRAOE(ctx *ActorContext) ActionResult {
 			DestY:               ctx.PosY,
 			Radius:              168,
 			School:              "physical",
-			DamageMult:          1.0,
-			ExtraTrueRaw:        0.05 * missingHP,
-			ExtraTrueCurrentPct: 0.05,
-			Lifesteal:           skillVamp,
+			DamageMult:             1.0,
+			ExtraTrueRaw:           0.05 * missingHP,
+			ExtraTrueCurrentPct:    0.05,
+			Lifesteal:              skillVamp,
+			NPCLifesteal:           true,
+			CountNPCHitsInCallback: true,
 			OnAreaHit: func(hitCount int) ActionResult {
 				if hitCount <= 0 {
 					return ActionResult{}

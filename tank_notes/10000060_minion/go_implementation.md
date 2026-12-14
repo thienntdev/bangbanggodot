@@ -1,30 +1,85 @@
-# Minion (`TankID = 10000060`) — Thiết kế & Triển khai Go
+# Minion (`TankID = 10000060`) — Đối chiếu 4 nguồn & Triển khai Go
 
-## 1. Kiến trúc `MinionBehavior`
+## 1. Thông tin chung & Chỉ số cấu hình
 
-- **File triển khai:** [minion.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go)
-- **File test:** [minion_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion_test.go)
-- **Đăng ký:** `RegisterTankBehavior(10000060, ...)` trong `init()`.
-
-### Các cơ chế xử lý trong Go
-- **Đánh thường (`slot 0`, `335100`):** Bắn `FireEvent` vật lý `1.0 * Attack`, tầm `480px`.
-- **Chiêu E (`slot 1`, `335201` -> `20006`, `335211`):**
-  - Quản lý `eCount` (tối đa `2` lần), nạp mỗi lần `6000ms`, giãn cách `1000ms`.
-  - Đặt pháo đài `20006` (`LifeMS: 20000`, `DestroyOnExpire: true`), bắn `335211` (`0.5x` vật lý) mỗi `1000ms` trong `OnTick` và thả linh kiện `335101` (`LifeMS: 5000`) khi kết thúc.
-- **Chiêu Space (`slot 2`, `335301` -> `20007`):**
-  - Cooldown `25000ms`, đặt chuẩn bị `335301, 335304` (`LifeMS: 1000`).
-  - Sau `+1000ms` (`OnTick`): nổ `AreaHitEvent` `240px` gây `3.98 * Attack` vật lý, đặt thiết bị `20007` (`LifeMS: 3000`), giảm `25%` sát thương nhận (`335315`, `DamageReducePct: 0.25`, `DamageReduceMS: 3000`), gắn `335311..335314` và thả `335101` khi hết `3000ms`.
-- **Chiêu R (`slot 3/10`, `335401`):**
-  - Cooldown `8000ms`, vận sức `600ms` (`readyActive`), sau `600ms` (`OnTick`) quét `AreaHitEvent` hình chữ nhật `600x96px` (`1.99x` vật lý) + đóng băng `335402` (`1250ms`).
+- **Tank ID:** `10000060` (`Minion`, `cls = 1`, `type = 1`, `pos = "Pháp Sư Triệu Tập Sát Thương Nhóm"`, `desc = "BEE DO BEE DO BEE DO !"`) theo [garage.json](file:///e:/Thien_Personal/bangbanggodot/server/public/godot/a/l/garage.json).
+- **Bộ kỹ năng đăng ký (`skills`):** `E = 335201` (Gelu Paor!), `Space = 335301` (BEE DO BEE DO!), `Bị động = 335101` (Dong~Wastel!), `R = 335401` (Dong~Wastel!), đánh thường `335100` (Banana) ([tank_skills.go#L41](file:///e:/Thien_Personal/bangbanggodot/server_game/game/tank_skills.go#L41)).
+- **Chỉ số gốc ([tank_stats.go#L58](file:///e:/Thien_Personal/bangbanggodot/server_game/game/tank_stats.go#L58)):** `HP = 2250`, `Armor = 180`, `Attack = 234`, `Pierce = 30`, `EnergyDef = 153`, `EnergyAtk = 107`, `EnergyPen = 18`, `FireRateMS = 1000`, `MoveSpeed = 165`, `MP = 100` (hồi `5 MP / 1000ms` qua [handler_battle.go#L1730](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L1730) & [battle_tick.go#L457](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L457), chặn khi dính `329304` tại [buff_system.go#L1721](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L1721)), `Range = 480`.
+- **Danh sách Skin ([skin_catalog.go#L170-L175](file:///e:/Thien_Personal/bangbanggodot/server_game/game/skin_catalog.go#L170-L175), [#L480-L486](file:///e:/Thien_Personal/bangbanggodot/server_game/game/skin_catalog.go#L480-L486), [#L839-L845](file:///e:/Thien_Personal/bangbanggodot/server_game/game/skin_catalog.go#L839-L845)):**
+  - `10504`, `10506` (`2906111/2906121`), `10507` (`2906112/2906122`): dùng bộ ID gốc `335*`.
+  - `10508` (`2906201`): ánh xạ `335* -> 411*`, `20006 -> 20008`, `20007 -> 20009`.
+  - `10676` (`2906113`): ánh xạ `335* -> 499*`, `20006 -> 20018`, `20007 -> 20019`.
+- **Giải thích ID liên quan:** `335100` (Banana), `335101` (linh kiện rơi trên mặt đất), `335103` (khiên hấp thụ giảm dần `100%` Attack trong `5s`), `335201` (E), `20006` (NPC tháp pháo hỏa tiễn), `335221` (hiệu ứng mất `5%` máu/s của tháp), `335211` (đạn truy đuổi của tháp), `335212` (cộng dồn `+2.5%`/tầng tối đa `40` tầng), `335301` (Space chuẩn bị `1s` & nổ), `335304` (vòng cảnh báo `4s`), `20007` (thiết bị BEE DO), `335321` (vòng FX thiết bị `3s`), `335311` (`+25%` đòn `335100`), `335312` (`+25%` đạn `335211`), `335313`/`335314` (`-75%` tốc chạy/tốc đánh `3s` rìa `240..264px`), `335315` (`-25%` sát thương nhận `500ms`), `335401` (R laser `600x96`), `335402` (đóng băng `1.25s`).
 
 ---
 
-## 2. Ánh xạ Buff / Skill ID sử dụng trong Go
+## 2. Bảng đối chiếu 4 nguồn & Gate A Trace
 
-| ID | Tên | Vai trò trong Go |
-| --- | --- | --- |
-| `335100` | Banana | Đánh thường vật lý (`1.0x`) |
-| `335101` | Linh kiện (Dong~Wastel!) | Vật thể rơi ra khi pháo đài/thiết bị kết thúc (`5000ms`) |
-| `335201`, `335211`, `20006` | Gelu Paor! | Pháo đài hỏa tiễn (`20s`) bắn `0.5x`/s, tích 2 lần |
-| `335301`, `335304`, `20007`, `335311..335315` | BEE DO BEE DO! | Nổ `240px` (`3.98x`) + thiết bị giảm tốc `75%` & giảm `25%` sát thương |
-| `335401`, `335402` | Súng Đóng Băng | Tia `600x96px` (`1.99x`) + đóng băng `1250ms` |
+### FULL TEXT mô tả từ `garage.json` & quy tắc ưu tiên
+- **`335101` (Bị động - Dong~Wastel!):**
+  - Ngắn: `"Khi vật được triệu hồi chết, các bộ phận sẽ rơi ra ngoài. Tự mình cầm lên sẽ giảm khả năng hồi chiêu của tất cả các Kỹ Năng đi 5 giây."`
+  - Dài: `"Tháp tên lửa của 【E - Gelu Paor!】 và thiết bị nổ của 【Space - BEE DO BEE DO!】 khi biến mất sẽ rơi ra linh kiện. Bản thân nhặt linh kiện sẽ giảm 4 giây hồi chiêu mọi kỹ năng. Chỉ nhặt được linh kiện của chính mình."`
+- **`335201` (E - Gelu Paor!):**
+  - Ngắn: `"Tạo một tháp pháo có khả năng tấn công tại vị trí được chỉ định. Kỹ Năng này có thể được tích lũy 2 lần"`
+  - Dài: `"Dựng một tháp tên lửa tại vị trí chỉ định; tháp bắn đạn truy đuổi tấn công kẻ địch, gây 50% Sát Thương Vật Lý (sát thương tăng dần theo số lần mục tiêu bị tấn công). Tháp tên lửa có 100% máu của Minion, máu của tháp giảm dần theo thời gian. Kỹ năng có thể tích lũy, tối đa 3 lần."`
+- **`335301` (Space - BEE DO BEE DO!):**
+  - Ngắn: `"Một khu vực hình tròn được hình thành tại vị trí được chỉ định. Kẻ địch đi qua rìa sẽ bị sát thương và bị chậm lại."`
+  - Dài: `"Dựng một thiết bị nổ tại vị trí chỉ định; sau 1 giây gây 398% Sát Thương Vật Lý lên kẻ địch trong phạm vi. Quanh thiết bị có một vòng cảnh giới tồn tại 3 giây; kẻ địch đi qua vòng cảnh giới sẽ bị thu nhỏ, trong 3 giây giảm 75% tốc độ di chuyển và 75% tốc độ đánh. Minion và tháp gây thêm 25% sát thương lên mục tiêu chịu ảnh hưởng của thiết bị, đồng thời thiết bị giúp Minion giảm 25% sát thương phải chịu. Sát thương gây lên công trình giảm 50%."`
+- **`335401` (R - Dong~Wastel!):**
+  - Ngắn: `"Sau khi sạc, tia laser sẽ bắn theo hướng xác định, gây hư hỏng khu vực."`
+  - Dài: `"Bị động: Minion có hệ năng lượng, năng lượng tối đa 100 điểm, mỗi giây hồi 5 điểm. Khi đồng đội hoặc tháp được triệu hồi chết sẽ rơi ra linh kiện, đồng đội hoặc bản thân đều nhặt được; khi linh kiện được nhặt, Minion giảm 10% hồi chiêu mọi kỹ năng, hồi 10 điểm năng lượng và nhận khiên hấp thụ 100% sát thương (hiệu quả khiên giảm dần theo thời gian) trong 5 giây. Đồng đội nhặt cũng nhận khiên tạm thời, nhưng hiệu quả và thời gian tồn tại chỉ bằng một nửa. Chủ động: Kích hoạt súng tia đóng băng; súng cần thời gian chuẩn bị khá dài (trong thời gian đó không thể di chuyển hoặc tấn công). Thi triển thành công sẽ gây 199% Sát Thương Vật Lý lên mục tiêu địch trong vùng chữ nhật phía trước và đóng băng mục tiêu 1,25 giây."`
+
+| Hạng mục sai khác | Python (`minion_actions.py`) | XML / `garage.json` | Triển khai Go & căn cứ |
+| --- | --- | --- | --- |
+| Số lần tích trữ E (`335201`) | `2` | `iStackCount=3`, `"tối đa 3 lần"` | **Theo `garage.json` + XML: `3` lần (`mnMaxCharges = 3`)**. |
+| Máu tháp `20006` | `0.60 * MaxHP` | `"100% máu của Minion"` | **Theo `garage.json`: `1.0 * MaxHP`** kèm giáp `PhysArmor`/`EnergyArmor`. |
+| Bị động `335101` vs đoạn mô tả cũ trên `335401` | `20006`/`20007` rơi `335101`, chỉ Minion nhặt `<=72px`, `-4000ms` mọi chiêu, `+10 MP`, khiên `335103` (`100% ATK`, `5s`, `-10%/s`) | `335101`: `-4s` mọi kỹ năng, `"Chỉ nhặt được linh kiện của chính mình"`; `335401`: đoạn bị động cũ đồng đội nhặt `-10%`, nửa khiên | **Theo slot nội tại chính thức `335101` + Python + `Effect 335102..335104`**: giữ `335101` tự nhặt `-4000ms` + `+10 MP` + khiên `335103` `100%` ATK giảm `10%/s` trong `5s`, kết hợp MP `100` & hồi `+5 MP/s` của `335401`. |
+
+### Bảng Trace 1-đối-1 Python & XML/Garage -> Go
+| Chức năng / Nhánh | Chuẩn (Python / XML / Garage) | Cài đặt Go (`file:line`) | Kết quả |
+| --- | --- | --- | --- |
+| Shared Engine Helpers | `MarkStackBuff`, `ShieldEvent.DecayOnly`, `CooldownEvent.ClearCooldown`, `BuffEvent.AllowNPCTarget`, `GroundDropTracker.PollMatching`, chặn MP regen trong `329304`, `ShrinkNamedShield`, `applyBulletTargetMarkMultLocked`, `isTurretTemplate` (`20006/20008/20018/20017`), `applyNPCBuffLocked` | [actor_behavior.go#L77-L78](file:///e:/Thien_Personal/bangbanggodot/server_game/game/actor_behavior.go#L77-L78), [#L205](file:///e:/Thien_Personal/bangbanggodot/server_game/game/actor_behavior.go#L205), [#L222](file:///e:/Thien_Personal/bangbanggodot/server_game/game/actor_behavior.go#L222), [#L284](file:///e:/Thien_Personal/bangbanggodot/server_game/game/actor_behavior.go#L284), [map_objects.go#L95](file:///e:/Thien_Personal/bangbanggodot/server_game/game/map_objects.go#L95), [ground_drop.go#L100](file:///e:/Thien_Personal/bangbanggodot/server_game/game/ground_drop.go#L100), [buff_system.go#L479-L481](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L479-L481), [#L655](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L655), [#L1721](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L1721), [battle_tick.go#L159-L160](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L159-L160), [#L776-L816](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L776-L816), [#L1597](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L1597), [#L3923](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L3923), [#L4788-L4833](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L4788-L4833), [handler_battle.go#L647-L648](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L647-L648), [#L702](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L702), [#L937-L938](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L937-L938), [#L1136](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L1136) | Đạt |
+| Lifecycle / Stasis | `eCount=3` chỉ reset lúc khởi tạo hoặc `RoundReset`, bảo lưu qua chết thường; `HasDeadTickWork`; `SnapshotCooldowns`/`RestoreCooldowns` cho `329304` | [minion.go#L181-L233](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L181-L233), [minion.go#L314-L351](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L314-L351) | Đạt |
+| Đánh thường (`slot 0`, `335100`) | Từ chối `dest == pos`, kéo dài `480px`, `Speed=565`, `LifeMS=850`, `Basic=true`, `ExactCooldown: BasicFireCooldownMS`, `MarkBuff 335311` (`1.25x`, `MarkRequireCaster: true`) | [minion.go#L396-L425](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L396-L425) | Đạt |
+| Chiêu E (`slot 1`, `335201`) & tháp `20006` | Check `eCount > 0`, `MP >= 30`, `Bounds`, `dist <= 480`, `tankBodyClear(Walls/DynamicWater)` trước khi trừ lần/MP; `ExactCooldown 1000ms` (kèm `ClearCooldown` khi hồi `0->1`) & `ScaleCooldownMS(6000, CDR)`; `20006` `RegisterNPC`, `SpawnHP = 100% MaxHP`, `SpawnArmor/EnergyArmor`, `5%/s` decay (`335221`), bắn mỗi `1000ms` mục tiêu gần nhất `<=480px` qua `mnTurretHasLOS`, đạn `335211` `Basic: true, Speed: 706, LifeMS: 850, TargetID, 0.5x`, `MarkBuff 335312 (+25%)` + `MarkStackBuff 335212 (+2.5%/stack x40, 1500ms, AllowNPCTarget)` qua `OnBulletHit`; chết sớm hoặc hết `20s` rơi `335101` | [minion.go#L235-L248](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L235-L248), [minion.go#L273-L292](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L273-L292), [minion.go#L426-L508](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L426-L508), [minion.go#L726-L766](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L726-L766), [minion.go#L892-L950](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L892-L950) | Đạt |
+| Chiêu Space (`slot 2`, `335301`) & `20007` | CD `25000ms`, check `Bounds` & `dist <= 600`; spawn `335301` (`1s`) + `335304` (`4s`, `SkipAutoRemove`); tại `+1s`: xóa `335301`, nổ `240px` (`ExactCenter: true`, `3.98x`, `StructureDmgMult: 0.50`), spawn `20007` (`SpawnHP=1`, `InitBuffs: [335321]`), chạy `_device_area` mỗi `100ms` (`<=240px` -> `335311/335312` cả Tank & NPC qua `AllowNPCTarget`, `240..264px` -> `335313/335314`, Minion `<=264px` -> `335315` `500ms`), chạy kể cả khi chết và rơi `335101` tại `+4s` | [minion.go#L509-L572](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L509-L572), [minion.go#L683-L724](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L683-L724), [minion.go#L952-L1026](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L952-L1026) | Đạt |
+| Nhặt linh kiện (`335101` -> `335103`) | Quét `PollMatching` trước khi spawn mới trong `OnTick`, `72px` chỉ Minion sống & `!SelfExiled` & đúng `spawnGen`; `+10 MP`, `-4000ms` Slot `2`/`10` + `eNextChargeMS`, `eCooldownEventLocked` kèm `ClearCooldown` mở khóa slot `1` khi hồi `0->1`; khiên `335103` (`100% ATK`, `5s`) + `4` `DelayedAction` kiểm `BuffVersion` để `DecayOnly` `-10%/s` | [minion.go#L664-L681](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L664-L681), [minion.go#L768-L842](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L768-L842), [minion.go#L867-L890](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L867-L890) | Đạt |
+| Chiêu R (`slot 3/10`, `335401`) | Chuẩn hóa `SlotNo: 10`, CD `8000ms`, khóa di chuyển `600ms` (`Ready: 1`); bị CC/stasis/chết ngắt qua `OnControl`/`OnTick`/`RunEx` (`SkillStop 335401`, break CD `ScaleCooldownMS(3000, cdrPct)` kèm `ExactCooldown: true`); nổ qua `DelayedAction.RunEx` bám `live.PosX/PosY`, tia `600x96px` (`ExactCenter: true`, `1.99x`) + đóng băng `335402` (`1250ms`) | [minion.go#L294-L312](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L294-L312), [minion.go#L353-L376](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L353-L376), [minion.go#L573-L662](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion.go#L573-L662) | Đạt |
+
+---
+
+## 3. Bảng kiểm kê Assets, Skin & Âm thanh theo từng chiêu
+
+Nguồn kiểm kê: [index.json](file:///e:/Thien_Personal/bangbanggodot/server/public/godot/a/e/index.json), `SkillTemplate_table.xml`, `BuffTemplate_table.xml` và [skin_catalog.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/skin_catalog.go).
+
+| Chiêu | Asset / FX / Âm thanh / Icon | Thời điểm phát | Hiển thị trên ai | Trạng thái trong Go |
+| --- | --- | --- | --- | --- |
+| Đánh thường (`335100`) | Đạn `12001` (skin `10508 -> 411100 -> 12101`, `10676 -> 499100 -> 12201`) | Khi `slot 0` bắn `335100` | Từ Minion tới mục tiêu | Đã hỗ trợ (`FireEvent 335100`, `TranslateSkinSkill`) |
+| Bị động (`335101`, `335103`) | Icon `sklii_minions01.jpg` / `skill_minions01_pf02.jpg`; SceneItem `335101` (skin `411101`/`499101`); buff khiên `335103` -> `buff/buff_boshi01_pf01` (skin `499103` -> `buff/buff_haiwang_k01`) | `335101` rơi `5s` khi `20006`/`20007` mất; `335103` gắn `5s` khi nhặt `335101` | SceneItem trên đất; Buff trên Minion | Đã hỗ trợ (`ObjectEvent 335101`, `BuffEvent` + `ShieldEvent 335103`, `TranslateSkinObject/Buff`) |
+| Chiêu E (`335201`, `20006`, `335211`) | Icon `sklii_minions02.jpg`; Skill FX `12011` (`12211`); AINpc `20006` (skin `20008`/`20018`); buff `335221`; đạn `335211` -> `12012` (skin `12112`/`12212`); buff stack `335212` | Khi đặt E, mỗi giây tháp bắn & lúc trúng đạn | Tháp `20006` + `335221`; đạn `335211` từ `ShooterID`; `335212` trên tank/NPC | Đã hỗ trợ (`ObjectKind 5`, `InitBuffs [335221]`, `ShooterID`, `TranslateSkinObject/Skill`, `isTurretTemplate` hỗ trợ `20008/20018`) |
+| Chiêu Space (`335301`, `335304`, `20007`) | Icon `sklii_minions03.jpg`; Skill FX `12021` (`12221`); Scene `335301`/`335304` (`411301/411304`, `499301/499304`); NPC `20007` (`20009`/`20019`) + vòng `335321` -> `buff/buff_smzz` (`499321` -> `buff/buff_smzz_pf02`) kèm SFX XML `bullet/xiaohuangmeng_k_02.mp3` (file thực tế trên đĩa `server/public/godot/a/s/f/xiaohuangmeng_k_02.mp3`); `335313` thu nhỏ (`show [4, 3000]`) & icon `buff_minions03.jpg`; `335315` trên Minion | `335301` (`0..1s`), `335304` (`0..4s`), `20007` + `335321` (`1..4s`), vùng `335311..335315` mỗi `100ms` | Vòng cảnh báo & thiết bị tại tâm; `335311..335314` trên địch; `335315` trên Minion | Đã hỗ trợ (`SkipAutoRemove`, `ObjectKind 5` không `RegisterNPC` cho `20007`, `InitBuffs [335321]`, `TranslateSkinObject/Buff/Skill`) |
+| Chiêu R (`335401`, `335402`) | Charge FX `12031` (`12131`/`12231`); Laser FX `12032` (`12132`/`12232`); hiệu ứng đóng băng `335402` (`show [3, 1250]`) | `Ready: 1` (`0..600ms`), `Ready: 0` (`600ms`), `SkillStop 1583` nếu bị ngắt | Minion khi gồng/bắn; địch dính `335402` | Đã hỗ trợ (`Ready 1->0` + `SkillStops` + `TranslateSkinSkill/Buff`) |
+
+---
+
+## 4. Checklist 8 đầu mục & Parity Score (`100%`)
+
+| Hạng mục | Trạng thái | Điểm | Ghi chú kiểm tra |
+| --- | --- | --- | --- |
+| 1. Chỉ số gốc, Skins & Assets | Đạt | `100%` | Đủ `2250 HP / 100 MP (+5/s) / 180 Armor / 234 ATK`, `10504/10506/10507/10508/10676`, `isTurretTemplate` hỗ trợ `20006/20008/20018` |
+| 2. Đánh thường (`335100`) | Đạt | `100%` | Reject self-pos, phóng đủ `480px`, `565`/`850ms`, `BasicFireCooldownMS` (`ExactCooldown`), `+25%` từ `335311` (`MarkRequireCaster`) |
+| 3. Bị động & MP (`335101`, `335103`) | Đạt | `100%` | `+5 MP/s` (dừng khi dính `329304`), `20006`/`20007` rơi `335101` `5s`, chỉ Minion sống & đúng `spawnGen` & `!SelfExiled` nhặt `<=72px`, `+10 MP`, `-4s` E/Space/R kèm `ClearCooldown` khi hồi `0->1`, khiên `335103` `100% ATK` giảm `-10%/s` (`BuffVersion` guard) |
+| 4. Chiêu E (`335201` -> `20006`, `335211`) | Đạt | `100%` | `3` charges (`garage.json` + XML), `30 MP` + `Bounds` + `480px` + `tankBodyClear(Walls/DynamicWater)`, `20006` `100% MaxHP` + giáp + `-5%/s`, đạn `Basic: true, Speed: 706`, LOS, `335212` trên cả Tank & NPC |
+| 5. Chiêu Space (`335301` -> `20007`) | Đạt | `100%` | CD `25s`, nổ `1s` `3.98x` (`ExactCenter`, `-50%` structure kể cả `20008/20018`), `20007` + `335321`, vòng `100ms` tách rành `<=240px` (`335311/335312`) vs `240..264px` (`335313/335314`) vs Minion (`335315`), sống qua chết thường |
+| 6. Chiêu R (`335401` -> `335402`) | Đạt | `100%` | Chuẩn hóa `SlotNo: 10`, CD `8s`, move-lock `600ms`, ngắt `OnControl`/`OnTick`/`RunEx` (`SkillStop` + single-scaled `3000ms` `ExactCooldown`), `RunEx` bám `live.PosX/PosY`, tia `600x96px` `1.99x` + đóng băng `335402` (`1250ms`) |
+| 7. Phi chức năng, Stasis `329304` & Bot AI | Đạt | `100%` | `SnapshotCooldowns`/`RestoreCooldowns`, `HasDeadTickWork`, `RoundReset`, `bot_tank_kits.go#L1454-L1466` tương thích |
+| 8. Kiểm chứng Dual-layer (Gate C + D) | Đạt | `100%` | Unit + Dispatch tests soi sát thương HP thật, `BuffVersion`, `MapShieldHits`, `ClearSlotCooldown`, wire `1572` và `RunEx` live |
+| **TỔNG PARITY SCORE** | **Đạt** | **`100%`** | Khớp Python (`minion_actions.py`) & ưu tiên `garage.json`/XML đúng quy tắc |
+
+### Bằng chứng kiểm chứng Gate C
+- **Unit tests ([minion_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/minion_test.go)):** `TestMinionRegistrationAndFullParity` (`#L37`), `TestMinionSpaceRWindupDeathAndCooldownFreeze` (`#L185`).
+- **Dispatch tests ([minion_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/minion_dispatch_test.go)):**
+  - `TestMinionDispatch_ETurretStackingSpaceZoneAndPartDecay` (`#L97`): xác nhận `30 MP` tiêu hao, `20006` có `2250 HP` + `Armor 180/153` + giảm `5%/s`, `335212` tăng HP loss giữa phát bắn 1 & 2, đòn thường `335100` tăng `+25%` nhờ `335311`, Space `3.98x` giảm `50%` lên `9001` & tháp skin `20008`, tách vùng `<=240` vs `240..264` & hết hạn `335315` khi ra ngoài `264px`, đồng minh `102` không nhặt được `335101`, Minion nhặt giảm `4s` Space & `eNextChargeMS`, `+10 MP`, khiên `234` giảm còn `211` sau `1s` mà không hồi HP.
+  - `TestMinionDispatch_RWindupInterruptDeadDeviceAndNoelStasis` (`#L257`): xác nhận `PctCDR=0.50` -> ngắt stun `335402` cho CD ngắt `~1500ms` (không double-scale thành `750ms`), `RunEx` bắn từ `live.PosX/PosY`, hộp `329304` đóng băng hồi MP ở `60 MP` và bảo lưu `SnapshotCooldowns`/`RestoreCooldowns`.
+  - `TestMinionDispatch_NPCTurretStackingBasicShieldAndEZeroChargeUnlock` (`#L321`): xác nhận `335212` cộng dồn trên NPC quái `9010` làm tăng HP loss đợt 2 vs đợt 1, đạn `335211` (`Basic: true`) bị `30101` (`MapShieldHits = 3`) hấp thụ trọn vẹn, và nhặt `335101` hồi Charge `0->1` xóa cooldown slot `1` trên cả server (`ClearSlotCooldown`) lẫn wire `1572` (`Count=1, EndTimeMS=0`) để cast E tiếp ngay lập tức.
+- **Lệnh kiểm chứng cuối cùng (`cd server_game; go build ./...; go test -count=1 ./...`):** PASS hoàn toàn — `bangbang-server/game` (`2.451s`), `bangbang-server/handler` (`187.591s`), `bangbang-server/protocol` (`0.236s`); riêng `-run 'TestMinion' ./game ./handler` PASS (`game 0.396s`, `handler 10.573s`).

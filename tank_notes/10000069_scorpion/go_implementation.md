@@ -1,33 +1,72 @@
-# Bò Cạp Độc (`TankID = 10000069`) — Thiết kế & Triển khai Go
+# Triển khai Go & Kiểm kê Assets: Bò Cạp Độc (`10000069`)
 
-## 1. Kiến trúc `ScorpionBehavior`
+## 1. Thông tin chung & Chỉ số cấu hình
+- **TankID:** `10000069` (Bò Cạp Độc / Nữ Hoàng Bò Cạp — `Pháp Sư Xuyên Thấu Bạo Phát`)
+- **File Go:** [scorpion.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/scorpion.go), [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go), [battle_tick.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go), [actor_behavior.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/actor_behavior.go), [handler_battle.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go), [scorpion_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/scorpion_test.go), [scorpion_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/scorpion_dispatch_test.go)
+- **Python tham chiếu:** [scorpion_actions.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/scorpion_actions.py) & [battle_runtime.py](file:///e:/Thien_Personal/bangbanggodot/BangBang_Offline/server/battle_runtime.py)
+- **Skin IDs (`skin_catalog.go`):** `10617` (bộ `449*`) và `10647` (bộ `473*`) ánh xạ đủ 6 skill (`343100, 343101, 343201, 343211, 343301, 343401`), 20 buff và scene object `343303`.
+- **ID chính:**
+  - `343100` (Độc Châm — đánh thường `510px`/`850ms` -> `600px/s`, sát thương Năng Lượng `1.0x`)
+  - `343101` (Độc Tố Xâm Nhập — buff bị động kích hoạt độc khi dùng kỹ năng)
+  - `343102` (Buff bị động kích hoạt độc khi đánh thường)
+  - `343111..343120` (1..10 tầng Độc Tố, `EffectType=60`, `5000ms`, tick `1000ms` gọi `343121..343130`)
+  - `343121..343130` (Effect DoT năng lượng `0.10, 0.13, 0.16, 0.20, 0.24, 0.31, 0.38, 0.48, 0.60, 0.75`, hồi `50%` HP theo `nEffectValD=50`)
+  - `343201` (Ô Nhiễm Chí Mạng — chiêu E, buff đổi đạn `343211`, `3000ms`)
+  - `343202` (`+200%` tốc độ đánh `3000ms`), `343203` (`+50%` tốc độ di chuyển `3000ms`)
+  - `343211` (Đạn thường cường hóa E — xuyên mục tiêu, xuyên tường, `630px`/`850ms` -> `741px/s`, `iWidth=48` -> `HitRadius=60`, `-75%` lên công trình `nBuildingAmend=25`)
+  - `343301` (Bộc Phá Độc Tố — chiêu Space, `600px` `2.37x` NL, `50%` hút máu, `2` tích lũy `15s` CDR / giãn cách `5s`)
+  - `343302` (Phản ứng Space `250ms`), `343303` (Scene object Space `300ms`), `343304` (Giảm `25%` sát thương gây lên Bọ Cạp `3000ms`), `343305` (FX nổ `250ms`)
+  - `343311..343320` (Vụ nổ `120px` tại vị trí từng nạn nhân: `1.0x` tầng `1..3`, `1.5x` tầng `4..6`, `2.0x` tầng `7..9`, `2.5x` tầng `10`, hút máu `25%`)
+  - `343321` (Tê liệt cấm đánh thường `EffectType=66, ValB=1, 2000ms`), `343322` (Trói chân `EffectType=36, 2000ms`)
+  - `343401` (Tử Vong Thôn Phệ — chiêu R, nón `480px` góc `30°`, `5` đợt cách `300ms`, `0.58x` NL/đợt + tích 1 tầng độc)
 
-- **File triển khai:** [scorpion.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/scorpion.go)
-- **File test:** [scorpion_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/scorpion_test.go)
-- **Đăng ký:** `RegisterTankBehavior(10000069, ...)` trong `init()`.
-
-### Các cơ chế xử lý trong Go
-- **Bị động (`343101`, `343102`) & Tích tầng độc (`343111..343120`):**
-  - Gắn `343101, 343102` khi spawn.
-  - Theo dõi `marks[targetID]` (`1..10` tầng, `5000ms`), tăng tầng khi đạn thường (`343100`/`343211`) hoặc chiêu R trúng địch.
-- **Đánh thường (`slot 0`):**
-  - Thường (`343100`): `1.0 * EnergyAtk`, `510px`.
-  - Khi bật E (`343211`): `1.0 * EnergyAtk`, `630px`, `Piercing: true`.
-- **Chiêu E (`slot 1`, `343201`):** Cooldown `6000ms`, bật trạng thái `3000ms` (`343201..343203`), đổi slot 0 sang `343211`.
-- **Chiêu Space (`slot 2`, `343301`):**
-  - Tích tối đa `2` lần (`15000ms`/lần, giãn cách `5000ms`).
-  - Quét `AreaHitEvent` `600px` (`2.37x` năng lượng, `50%` hút máu, `343302, 343304, 343305`), đồng thời kích nổ độc đã tích trên `ctx.TargetID` (`1.0x..2.5x`, `120px`, tầng `10` gắn `343321, 343322`).
-- **Chiêu R (`slot 3/10`, `343401`):**
-  - Cooldown `8000ms`, phun `5` đợt nón `480px` góc `30°` (mỗi `300ms`), mỗi đợt gây `0.58 * EnergyAtk` năng lượng và tích độc.
+| Trường | XML / Python (Lv1) | Go (`tank_stats.go` / `tank_skills.go`) | Trạng thái |
+|---|---|---|---|
+| HP / MP | `2650` / `100` | `2650` / `100` | ✅ Khớp |
+| Giáp VL / NL | `164` / `140` | `164` / `140` | ✅ Khớp |
+| Công VL / NL | `107` / `256` | `107` / `256` | ✅ Khớp |
+| Xuyên VL / NL | `18` / `29` | `18` / `29` | ✅ Khớp |
+| Tốc bắn / Tốc chạy / Tầm | `1000ms` / `165` / `480` | `1000ms` / `165` / `480` | ✅ Khớp |
+| Slots `{E, Space, Passive, R}` | `{343201, 343301, 343101, 343401}` | `{343201, 343301, 343101, 343401}` | ✅ Khớp |
 
 ---
 
-## 2. Ánh xạ Buff / Skill ID sử dụng trong Go
+## 2. Bảng đối chiếu 3 nguồn + Gate A Trace
 
-| ID | Tên | Vai trò trong Go |
-| --- | --- | --- |
-| `343100`, `343211` | Độc Châm / Ô Nhiễm | Đánh thường (`510px`) / xuyên mục tiêu (`630px`) |
-| `343101`, `343102`, `343111..343120` | Độc Tố Xâm Nhập | Buff bị động & `10` tầng độc |
-| `343201..343203` | Ô Nhiễm Chí Mạng | Cường hóa đánh thường, `+200%` tốc đánh, `+50%` tốc chạy `3s` |
-| `343301..343305`, `343321`, `343322` | Bộc Phá Độc Tố | Nổ `600px` (`2.37x`), kích nổ độc & tê liệt `2s` ở tầng 10 |
-| `343401` | Phun Độc | Phun `5` đợt nón `30°` (`0.58x` năng lượng/đợt) |
+| Chiêu / Cơ chế | Mô tả (`garage.json` & `SkillTemplate` FULL TEXT) | Python (`scorpion_actions.py`, `battle_runtime.py`) & XML | Go (`scorpion.go` & Engine) | Trạng thái |
+|---|---|---|---|---|
+| **Bị động (`343101`, `343102`, `343111..343130`) & Phần bị động của R (`343401`)** | **garage `343101`:** `Tính chất: Không Loại sát thương: Không#ENTER#Vật thể bay: #COLOR_1bc38e_Không_END##ENTER##ENTER#Kỹ năng trúng mục tiêu sẽ gây hiệu ứng độc tố kéo dài 5 giây, mỗi giây gây Sát Thương Năng Lượng bằng 5% × công Năng Lượng; hiệu ứng này cộng dồn tối đa 10 lớp. Khi kết thúc, độc tố phát tác, gây Sát Thương Năng Lượng bằng 100% × công Năng Lượng lên mục tiêu và kẻ địch xung quanh; cứ mỗi 3 lớp cộng dồn, sát thương độc bộc phát tăng 25%; 25% sát thương độc bộc phát được chuyển thành máu cho Bọ Cạp. Khi độc phát tác ở 10 lớp, mục tiêu bị giảm 50% tốc độ di chuyển và phòng thủ trong 1,5 giây.`<br>**SkillTemplate `343101` bổ sung:** `#ENTER#Thiêu đốt/Độc làm giảm 30% hiệu quả hồi phục khi hiệu ứng còn tồn tại; không cộng dồn trên cùng một tank.#ENTER#Kẻ địch đang trúng độc gây lên Bọ Cạp ít hơn #COLOR_00ff00_20%_END# sát thương.`<br>**garage `343401` (Bị động):** `#COLOR_fff333_Bị động_END#: Đánh thường và kỹ năng của Bọ Cạp trúng mục tiêu đều cộng #COLOR_00ff00_1_END# lớp độc tố lên mục tiêu; mỗi lớp độc tố gây #EN_10%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END#, kéo dài #COLOR_00ff00_5_END# giây, cộng dồn tối đa #COLOR_00ff00_10_END# lớp; mỗi lớp cộng dồn tăng hiệu quả độc tố thêm #COLOR_00ff00_25%_END#.#ENTER##COLOR_00ff00_50%_END# sát thương do độc tố gây ra được chuyển thành máu cho Nữ Hoàng Bọ Cạp.` *(SkillTemplate 343401 bổ sung: `Kẻ địch đang trúng độc gây lên Bọ Cạp ít hơn 20% sát thương`)* | - `on_spawn`: gắn `343101, 343102`.<br>- `DOT` = `(0.10, 0.13, 0.16, 0.20, 0.24, 0.31, 0.38, 0.48, 0.60, 0.75)` khớp `EffectTemplate 343121..343130` (`nEffectValD=50`, `iHarmType=2`). Không nổ tự nhiên khi hết giờ (`# No natural-expiry explosion`).<br>- Độc cộng dồn giữ nguyên đồng hồ `1000ms` đầu tiên, làm mới `end = now + 5000`, tick cuối tại `now == end`; hồi `50%` máu nếu Bọ Cạp còn sống & cùng `generation`.<br>- `battle_runtime.py:1284-1285`: giảm `20%` sát thương từ địch trúng độc vào chủ nhân độc.<br>- `battle_runtime.py:1072-1073`: pool `-30%` hồi máu dùng chung không cộng dồn.<br>*(Ngoại lệ: Text `343101` là mô tả cũ trước rework; `BuffTemplate`/`EffectTemplate` XML & Python dùng chung bộ reworked `343111..343130` của `343401`, không có ID buff `5%/s` hay `-50% thủ/tốc` trong XML.)* | - `OnSpawnResult` (`scorpion.go:108-137`): gắn `343101, 343102`, swap slot 0 về `343100`, đồng bộ charge Space.<br>- `addPoisonLocked` (`scorpion.go:160-204`): phát `Add newTpl` trước `Remove oldTpl` -> `applyBuffLocked` (`buff_system.go:484-507`) kế thừa `NextTickAt` cùng `CasterID` & `SourceGen`, xóa `oldKey`.<br>- `tickBuffs` & `applyScorpionPoisonTickLocked` (`buff_system.go:1283-1388, 1622-1748`): tick mỗi `1000ms` kể cả nhịp cuối `now >= ExpiresAt && NextTickAt <= ExpiresAt`, gây sát thương NL chuẩn `CalculateDamage`, hồi `50%` HP nếu `caster.Alive && b.SourceGen == caster.Generation`.<br>- `AttackerDamageReductionsLocked` (`buff_system.go:1108-1120`) giảm `20%` vào chủ nhân `343111..343120`.<br>- `WoundReductionsLocked` (`buff_system.go:139-155`) gom `343111..343120` vào 1 pool `-30%` không cộng dồn. | ✅ Khớp *(ghi nhận ngoại lệ `343101` legacy -> dùng bộ XML/Python reworked `343401`)* |
+| **Đánh thường (`343100`, `343211`)** | **SkillTemplate `343100` (`szDesc2`):** `Đạn thường gây sát thương năng lượng.` (`iRange=510, iFlyRange=510, iLifeTime=850`) | - Thường `343100`: `1.0 * EnergyAtk`, `energy`, `basic=True`, `510px`, `speed 600`, `actor_contact(..., 36)`.<br>- Cường hóa `343211`: `630px`, `speed 741`, `HitRadius 60` (`36+24`, `iWidth=48`), `ThroughWalls`, `Piercing`. Trúng mục tiêu vẫn gọi `_poison` kể cả khi địch đang miễn nhiễm NL (`333301`). | - `OnUseSkill(0)` (`scorpion.go:296-360`): `343100` (`speed 600, HitRadius 36`) / `343211` (`speed 741, HitRadius 60, Piercing: true, ThroughWalls: true, StructureDmgMult: 0.25`), trả `Cooldown` slot 0 theo `FireIntervalMS`.<br>- `battle_tick.go:2966, 2972`: `343100`/`343211` phát `BulletHitEvent` cả khi gặp miễn nhiễm sát thương (`!preBlocked`) -> `OnBulletHit` (`scorpion.go:530-544`) trừ `NonTankTarget` và cộng độc. | ✅ Khớp |
+| **Chiêu E: Ô Nhiễm Chí Mạng (`343201`)** | **garage `343201`:** `Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: #COLOR_df84f3_Năng Lượng_END##ENTER#Vật thể bay: #COLOR_1bc38e_Có_END##ENTER##ENTER#Sau khi thi triển, tốc độ bay và tầm bắn của đạn đánh thường tăng #COLOR_00ff00_25%_END# và nhận hiệu ứng xuyên thấu, đồng thời tốc độ đánh tăng #COLOR_00ff00_200%_END# và tốc độ di chuyển tăng #COLOR_00ff00_50%_END#, kéo dài #COLOR_00ff00_3 giây_END#.#ENTER##ENTER##COLOR_fb0404_Trong thời gian kỹ năng, sát thương đánh thường gây lên công trình giảm 75%._END#` *(ngắn: `Cường hóa đạn thường, xuyên thấu và tăng tốc trong thời gian ngắn.`)* | - CD `6000ms`. Gắn `343201, 343202 (+200% AS), 343203 (+50% MS)` `3000ms`, đổi slot 0 -> `343211`, hết hạn/xóa trả lại `343100`.<br>- `EffectTemplate 343211`: `nBuildingAmend=25` (-75% công trình). | - `OnUseSkill(1)` (`scorpion.go:362-383`): CD `6000ms`, `343201..343203` `3000ms`, `SlotSwap` -> `343211` (`PreserveCooldown: true`), `StructureDmgMult: 0.25` trên đạn `343211`.<br>- `OnTick` / `OnTakeDamage(Killed)` (`scorpion.go:554-563, 588-598`) tự trả slot 0 về `343100` (`PreserveCooldown: true`). | ✅ Khớp |
+| **Chiêu Space: Bộc Phá Độc Tố (`343301`)** | **garage `343301`:** `Tính chất: #COLOR_f108e3_Kỹ năng_END# Loại sát thương: #COLOR_df84f3_Năng Lượng_END##ENTER#Vật thể bay: #COLOR_1bc38e_Không_END##ENTER##ENTER#Tức thì gieo độc tố lên kẻ địch trong phạm vi rộng, gây #EN_237%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END# và khiến mục tiêu địch bị ảnh hưởng gây ít hơn #COLOR_00ff00_25%_END# sát thương lên Nữ Hoàng Bọ Cạp trong #COLOR_00ff00_3_END# giây; nếu mục tiêu đang mang độc tố, lập tức kích nổ độc tố gây thêm #EN_100%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END#; cứ mỗi #COLOR_00ff00_3_END# lớp độc tố trên mục tiêu, sát thương thêm tăng #COLOR_00ff00_50%_END#.#ENTER#Nếu độc tố trên mục tiêu đầy #COLOR_00ff00_10_END# lớp, sau khi bị kích nổ mục tiêu bị tê liệt, không thể di chuyển và đánh thường trong #COLOR_00ff00_2_END# giây;#ENTER##ENTER#Kỹ năng có thể tích lũy, tối đa #COLOR_00ff00_2_END# lần, mỗi lần dùng cách nhau #COLOR_00ff00_5 giây_END#.` *(ngắn: `Kích nổ độc trên các mục tiêu trong phạm vi.`)* | - Tích lũy tối đa `2`, nạp `15000ms` (scale CDR), giãn cách `5000ms` (exact).<br>- Quét toàn bộ địch sống không untargetable trong `600px`: snapshot & `_consume` độc TRƯỚC damage -> gây `2.37x` NL (`lifesteal=0.50`) + `343302, 343304 (-25% atk lên Bọ Cạp 3s), 343305` + object `343303` (`300ms`).<br>- Mỗi nạn nhân mang độc nổ `120px` tại `target.position_at(now)` gây `(1.0 + 0.5*((stacks-1)//3))x` (`1.0 / 1.5 / 2.0 / 2.5x`, `lifesteal=0.25`); riêng nạn nhân `10` tầng chịu `343321, 343322` `2000ms`. | - `OnUseSkill(2)` (`scorpion.go:385-507`): `ExactCooldown: true` `5000ms`, recharge `scScaledRechargeMS(ctx.CDRPct)`, phát `CooldownEvent` trong `OnTick` khi hồi charge.<br>- Quét `ctx.Actors` trong `600px` (`ExactCenter: true`), xóa dấu độc bằng `PreAreaHit: true` (chạy trước `res.AreaHits` tại `handler_battle.go:532-553`), gây `2.37x` (`Lifesteal: 0.50, NPCLifesteal: true`) + nổ `120px` (`ExactCenter: true, Lifesteal: 0.25`) tại tọa độ sống từng nạn nhân, và gắn `343321, 343322` CHỈ lên nạn nhân `10` tầng. | ✅ Khớp |
+| **Chiêu R: Tử Vong Thôn Phệ (`343401`)** | **garage `343401` (Chủ động):** `#COLOR_fff333_Chủ động_END#: Liên tục phun nọc độc vào vùng hình quạt phía trước, mỗi lần gây #EN_58%_ER# #COLOR_df84f3_Sát Thương Năng Lượng_END#, tối đa #COLOR_00ff00_5_END# lần.` *(ngắn: `Phun độc hình nón nhiều lần và hồi phục theo sát thương độc.`)* | - CD `8000ms` (scale CDR). Khóa vector hướng tại `start != dest`.<br>- Phun `5` đợt tại `0, 300, 600, 900, 1200ms`: mỗi đợt phát `SkillEvent 343401` từ `position_at(now)` -> `pos + dir*480`, quét nón `480px` góc `30°`, gây `0.58x` NL và cộng `1` tầng độc lên mọi địch trúng đòn. Ngắt khi Stun (`30`), Stasis (`357402`), hoặc Chết (`interrupt(now)`). | - `OnUseSkill(3, 10)` (`scorpion.go:509-528`) + `makeSprayWaveLocked` (`scorpion.go:206-294`): phát Wave 1 ngay lập tức + tự nối `DelayedAction(300ms)` với `RunEx` bám `live.PosX/PosY`, `ExactCenter: true`, `OnAreaHitTargets` có `HasBuffFrom/IsTargetAlive` cộng độc mọi mục tiêu trúng đòn.<br>- Ngắt khi `Killed || Stunned || SelfExiled` (câm lặng `31`/`35` hay cấm đánh `343321` không ngắt sai R). | ✅ Khớp |
+
+---
+
+## 3. Kiểm kê Assets, Skin & Âm thanh theo từng chiêu
+
+| Asset (`server/public/godot/a/` & `skin_catalog.go`) | Thời điểm phát | Hiển thị trên ai | Trạng thái trong Go |
+|---|---|---|---|
+| `e/bullet/bullet_duxie01` (`_pf01`), `bullet_duxie02@8` (`_pf01`), `bullet_duxie11@4`, `bullet_duxie12@8` | Bắn thường `343100` / cường hóa E `343211` (kèm skin `10617`, `10647`) | Đạn bay (`1562`) | ✅ Đã dùng qua `TranslateSkinSkill` |
+| `e/buff/xiedu1..4.swf`, `xiedu11..14.swf`, `i/b/buff_xiedu1..10`, `buff_xiedu101..110` | Tích 1..10 tầng độc `343111..343120` (449*/473*) | Mục tiêu địch | ✅ Đã dùng & dọn buff cũ |
+| `e/buff/buff_wuran`, `buff_wuran01`, `i/b/buff_wuran`, `s/f/shanjing2.mp3` | Bật E `343201` (self) / Tê liệt 10 tầng `343321` (target) | Bọ Cạp / Địch `10` tầng | ✅ Đã dùng |
+| `e/use/skill_duxie01` (`_pf01`), `yinbao.swf` (`343305`), item `343303` | Thi triển Space `343301`, phản ứng nổ `120px` | Bọ Cạp & Địch trong `600px` | ✅ Đã dùng (`Skill`, `Object 343303`, `Buff 343305`) |
+| `e/use/skill_duxie02..03`, `skill_duxie11..12` | Thi triển R `343401` cả `5` đợt phun | Bọ Cạp (`SkillEvent 343401` mỗi đợt) | ✅ Đã dùng |
+| `s/f/duxienvwang_{k,p_01,p_02,r}.mp3` | Đánh thường / Bị động / Space / R | Client audio | ✅ Đã dùng qua skill/buff IDs |
+
+---
+
+## 4. Checklist 8 đầu mục & Parity Score
+1. Chỉ số & Assets (`tank_stats.go`, `tank_skills.go`, `skin_catalog.go`): **100%**
+2. Đánh thường (`343100`, `343211` xuyên mục tiêu/tường/HitRadius 60/-75% công trình/cộng độc cả khi miễn nhiễm NL): **100%**
+3. Nội tại / Spawn & DoT (`343101/343102`, `343111..343120` tick `1000ms` kế thừa clock, `50%` lifesteal có check `Generation`, `-20%` dmg vào Bọ Cạp, `-30%` wound pool): **100%**
+4. Chiêu E (`343201..343203`, swap `343211` và hoàn `343100` khi hết giờ/chết): **100%**
+5. Chiêu Space (`343301`: `2` tích lũy `15s*CDR`/`5s` exact, gỡ độc `PreAreaHit`, `2.37x` `600px` + nổ `120px` từng nạn nhân + stun `343321/343322` chỉ ở 10 tầng): **100%**
+6. Chiêu R (`343401`: `5` đợt nón `ExactCenter` `480px` `30°` bám sống `PosX/PosY`, phát `SkillEvent` và cộng độc tất cả mục tiêu mỗi đợt, ngắt đúng `Stun/Charm/Exile/Killed`): **100%**
+7. Phi chức năng & Bot AI (`bot_tank_kits.go`, `OnSpawnResult`, `OnKill`, `OnTakeDamage`): **100%**
+8. Dual-layer Test & Gate D:
+   - `go build ./...`: PASS
+   - `go test -count=1 ./...`: PASS (`game 2.705s`, `handler 99.939s`, `protocol 0.407s`)
+   - Gate D Reviewer (`[Scorpion Gate D Reviewer](conversation://bb935b92-9881-4bdf-8a57-ac6b835a884a)`): **APPROVED**
+
+**Tổng Parity Score: 100%**

@@ -111,7 +111,7 @@ func TestHikariSpawn_And_SpaceWindupInterrupt(t *testing.T) {
 
 	now := time.Now().UnixMilli()
 	sp := hk.OnUseSkill(ctx, 2, 0, 500, 500)
-	if !hk.IsMoveLocked(ctx, now+100) {
+	if !hk.IsMoveLocked(now + 100) {
 		t.Fatalf("expected IsMoveLocked during Space 1000ms windup")
 	}
 	ccRes := hk.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, Controlled: true}, 2001, 10, true)

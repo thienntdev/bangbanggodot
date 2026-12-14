@@ -24,6 +24,8 @@ type MapNPC struct {
 	Type            int    // iType: 1=obstacle, 3=base, 4=turret, 6=repair box
 	Alive           bool
 	IncomingDmgMult float64 // optional incoming damage multiplier (e.g. 2.0 for Kurumi clone 370404)
+	DecayPctPerSec  float64 // optional HP decay fraction per second for summoned NPCs (e.g. 0.02 for Hulu turret 20017)
+	DecayNextAt     int64   // next unix ms for summoned NPC periodic decay
 
 	// Active repair state for iType=6 HP boxes
 	RepairTarget    uint32
@@ -84,9 +86,13 @@ type MapNPC struct {
 	BurstNextAt   int64
 	Activated     bool
 	SpawnDueAt    int64
-	Warned        bool
-	SpawnDelayMS  int64
-	NestPointID   int
+	Warned          bool
+	SpawnDelayMS    int64
+	NestPointID     int
+	TauntCasterID   uint32
+	TauntUntil      int64
+	TauntNextStepAt int64
+	ActiveBuffs     map[uint32]ActiveBuff // optional active debuffs/marks when AllowNPCTarget is enabled (e.g. 335212/335311/335312)
 }
 
 // MapNPCHitResult holds the result of a bullet hitting a map object.
@@ -1170,6 +1176,21 @@ func LoadMapWalls(staticDir string, mapID uint32) MapWalls {
 			}
 		}
 	}
+	// Map 7 (battle_map.py:43): north/west empty exterior behind authored fence traps 72px tanks if jumped into.
+	if mapID == 7 && doc.Header.MapWidth > 0 {
+		movementOnly = append(movementOnly,
+			WallRect{Left: 0, Top: 0, Right: float64(doc.Header.MapWidth), Bottom: 216},
+			WallRect{Left: 0, Top: 0, Right: 216, Bottom: 504},
+		)
+	}
+	// Map 1 (client map_data.gd EXTRA_WALLS): authored collision patches missing from chunk-6 grids.
+	if mapID == 1 {
+		bulletWalls = append(bulletWalls,
+			WallRect{Left: 744, Top: 864, Right: 792, Bottom: 888},
+			WallRect{Left: 720, Top: 888, Right: 792, Bottom: 960},
+			WallRect{Left: 1680, Top: 336, Right: 1776, Bottom: 408},
+		)
+	}
 	// Chunk tag 1 (blocks) often covers water (-2) areas on maps other than map 1/35.
 	// When tag 6 grids are present, use -1 grids for BulletWalls and keep blocks in MovementWalls only.
 	if hasGrids {
@@ -1195,25 +1216,34 @@ func LoadMapWalls(staticDir string, mapID uint32) MapWalls {
 	return MapWalls{BulletWalls: bulletWalls, MovementWalls: moveWalls, Bounds: bounds}
 }
 
-// NPCMovementWalls builds additional movement wall rects from alive NPC bounding boxes.
-// Python reference: battle_map.py._walk_objects adds NPC rects to movement_walls.
-func NPCMovementWalls(npcs map[uint32]*MapNPC) []WallRect {
+func isStaticNPCObstacle(npc *MapNPC) bool {
+	if npc == nil || !npc.Alive || npc.Width <= 0 || npc.Height <= 0 {
+		return false
+	}
+	if npc.Type == 51 || npc.Type == 52 || npc.Type == 53 || npc.Type == 7 {
+		return false
+	}
+	if (npc.ID>>26) == 5 || (npc.ID >= 800000 && npc.ID < 1000000) || npc.OwnerID != 0 {
+		return false
+	}
+	switch npc.PvpKind {
+	case "robo", "chieftain", "mine_spider", "mascot", "lane_creep", "base_robot", "cow", "bomb_cart", "tornado", "shadow", "clone":
+		return false
+	}
+	return true
+}
+
+func npcObstacleWalls(npcs map[uint32]*MapNPC) []WallRect {
 	if len(npcs) == 0 {
 		return nil
 	}
 	var walls []WallRect
 	for _, npc := range npcs {
-		if npc == nil || !npc.Alive || npc.Type == 51 || npc.Type == 52 || npc.Type == 53 || (npc.ID>>26) == 5 {
+		if !isStaticNPCObstacle(npc) {
 			continue
 		}
 		halfW := float64(npc.Width) / 2.0
 		halfH := float64(npc.Height) / 2.0
-		if halfW <= 0 {
-			halfW = 36
-		}
-		if halfH <= 0 {
-			halfH = 36
-		}
 		walls = append(walls, WallRect{
 			Left:   float64(npc.X) - halfW,
 			Top:    float64(npc.Y) - halfH,
@@ -1224,40 +1254,17 @@ func NPCMovementWalls(npcs map[uint32]*MapNPC) []WallRect {
 	return walls
 }
 
+// NPCMovementWalls builds additional movement wall rects from alive static map NPCs
+// (destructible props iType=1/5, bases iType=3, turrets iType=4, repair boxes iType=6).
+func NPCMovementWalls(npcs map[uint32]*MapNPC) []WallRect {
+	return npcObstacleWalls(npcs)
+}
+
 // StaticNPCObstacleWalls builds blocking wall rects from alive static map NPCs
-// (obstacles iType=1, bases iType=3, turrets iType=4, repair boxes iType=6).
-// Excludes visual markers (iType 51/52/53) and dynamic moving PvE/wave monsters.
+// (obstacles iType=1, bases iType=3, turrets iType=4, barrels iType=5, repair boxes iType=6).
+// Excludes visual markers (iType 51/52/53), dynamic moving PvE/wave monsters, and combat PvP units.
 func StaticNPCObstacleWalls(npcs map[uint32]*MapNPC) []WallRect {
-	if len(npcs) == 0 {
-		return nil
-	}
-	var walls []WallRect
-	for _, npc := range npcs {
-		if npc == nil || !npc.Alive {
-			continue
-		}
-		if npc.Type == 51 || npc.Type == 52 || npc.Type == 53 {
-			continue
-		}
-		if (npc.ID>>26) == 5 || (npc.ID >= 800000 && npc.ID < 1000000) {
-			continue
-		}
-		halfW := float64(npc.Width) / 2.0
-		halfH := float64(npc.Height) / 2.0
-		if halfW <= 0 {
-			halfW = 36
-		}
-		if halfH <= 0 {
-			halfH = 36
-		}
-		walls = append(walls, WallRect{
-			Left:   float64(npc.X) - halfW,
-			Top:    float64(npc.Y) - halfH,
-			Right:  float64(npc.X) + halfW,
-			Bottom: float64(npc.Y) + halfH,
-		})
-	}
-	return walls
+	return npcObstacleWalls(npcs)
 }
 
 // PointInsideWall checks if a point (px, py) is inside any wall rectangle.

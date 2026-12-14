@@ -40,6 +40,9 @@ func (bs *BattleState) tickRepairBoxes(positions map[uint32]*MemberPos, now int6
 				if heal < 1 {
 					heal = 1
 				}
+				if hasActiveBuffTemplateLocked(target, 344104, now) || hasActiveBuffTemplateLocked(target, 329304, now) {
+					heal = 0
+				}
 				hpBefore := target.HP
 				target.HP += heal
 				if target.HP > target.MaxHP {

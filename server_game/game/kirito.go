@@ -356,7 +356,7 @@ func (k *KiritoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	if k.dash != nil && now >= k.dash.endAt {
 		k.dash = nil
 	}
-	if k.isBusyLocked(now) {
+	if ctx.SlotOnCD || k.isBusyLocked(now) {
 		return ActionResult{}
 	}
 	epoch := k.epoch
@@ -568,7 +568,7 @@ func (k *KiritoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				return ActionResult{}
 			}
 		}
-		k.rSlotNo = slotNo
+		k.rSlotNo = 10
 		k.readyEpoch++
 		rEp := k.readyEpoch
 		k.readyUntilMS = now + 50
@@ -595,7 +595,7 @@ func (k *KiritoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: kiSkillR, StartX: startX, StartY: startY, DestX: destX, DestY: destY, Ready: 1}},
-			Cooldowns: []CooldownEvent{{SlotNo: slotNo, SkillID: kiSkillR, CooldownMS: 8000}},
+			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: kiSkillR, CooldownMS: 8000}},
 			Objects: []ObjectEvent{{
 				Template:        kiObjRVis,
 				PosX:            destX,
@@ -1154,23 +1154,28 @@ func (k *KiritoBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 	defer k.mu.Unlock()
 	now := time.Now().UnixMilli()
 	if ctx.Killed {
+		wasEmp := k.empSlotActive
 		k.dead = true
 		k.epoch++
 		k.empSlotActive = false
 		k.empUntilMS = 0
 		k.empEpoch++
 		intRes := k.interruptLocked(ctx.ActorID, ctx.PosX, ctx.PosY, now)
-		if k.empSlotActive {
-			k.empSlotActive = false
+		if wasEmp {
+			intRes.Buffs = append(intRes.Buffs,
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: kiBuffEmpSlot, InstID: kiBuffEmpSlot},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: kiBuffEmpSpd, InstID: kiBuffEmpSpd},
+			)
+			intRes.SlotSwaps = append(intRes.SlotSwaps, SlotSwapEvent{
+				SlotNo:           0,
+				SkillID:          kiBasicNormal,
+				PreserveCooldown: true,
+			})
 		}
 		return intRes
 	}
 	if !ctx.Rescued {
 		return ActionResult{}
-	}
-	rSlot := k.rSlotNo
-	if rSlot != 3 && rSlot != 10 {
-		rSlot = 10
 	}
 	return ActionResult{
 		Buffs: []BuffEvent{
@@ -1178,7 +1183,7 @@ func (k *KiritoBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 		},
 		Cooldowns: []CooldownEvent{
 			{SlotNo: 1, SkillID: kiSkillE, CooldownMS: 0},
-			{SlotNo: rSlot, SkillID: kiSkillR, CooldownMS: 0},
+			{SlotNo: 10, SkillID: kiSkillR, CooldownMS: 0},
 		},
 	}
 }

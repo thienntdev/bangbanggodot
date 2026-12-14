@@ -42,17 +42,22 @@ func TestKurumiDispatch_BeamDamage_SpaceNoDmgAndBulletSlow_AndRClone(t *testing.
 		if !c.executeActorSkill(room, 101, 10000095, 1, 0, 520, 500, time.Now().UnixMilli()) {
 			t.Fatalf("expected Kurumi E #%d cast", i+1)
 		}
-		// Reset E CD so test can chain E casts
+		// Verify Slot 0 cooldown blocks zero-delay basic attack spam, then reset E+Basic CD so test can chain E casts
 		roomMgr.SetMemberPos(room.ID, 101, 500, 500)
 		bs.ClearSlotCooldown(101, 1)
 		hpBefore := bs.States[202].HP
 		if !c.executeActorSkill(room, 101, 10000095, 0, 0, 750, 500, time.Now().UnixMilli()) {
 			t.Fatalf("expected Kurumi beam #%d cast", i+1)
 		}
+		if c.executeActorSkill(room, 101, 10000095, 0, 0, 750, 500, time.Now().UnixMilli()) {
+			t.Fatalf("expected back-to-back zero-delay slot 0 cast after beam #%d to be blocked by cooldown", i+1)
+		}
+		bs.ClearSlotCooldown(101, 0)
 		if i == 0 {
 			dmgNormal = hpBefore - bs.States[202].HP
 		}
 	}
+	bs.ClearSlotCooldown(101, 0)
 	bs.ClearSlotCooldown(101, 1)
 	if !c.executeActorSkill(room, 101, 10000095, 1, 0, 520, 500, time.Now().UnixMilli()) {
 		t.Fatalf("expected Kurumi E #3 cast")

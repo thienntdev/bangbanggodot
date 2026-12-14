@@ -1284,7 +1284,7 @@ func _input_job(job: int, pressed: bool, event: InputEvent) -> void :
 			controls.firing = pressed
 			return
 		1001:
-			if not pressed and not (event as InputEventWithModifiers).ctrl_pressed and not client.battle.ended:
+			if not pressed and not (event as InputEventWithModifiers).ctrl_pressed and client.battle.alive():
 				controls.auto_fire = not controls.auto_fire
 			return
 	if not pressed:

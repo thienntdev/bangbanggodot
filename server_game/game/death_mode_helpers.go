@@ -42,7 +42,14 @@ func (bs *BattleState) applyEnvironmentTrueDamageLocked(memberID uint32, dmg int
 		result.HpDeltas = append(result.HpDeltas, HpDeltaEvent{ObjID: memberID, Delta: delta, CasterID: memberID})
 	}
 	if s.HP <= 0 {
-		if checkDeathRescueLocked(s, memberID, now, result) {
+		if checkDeathRescueExLocked(s, memberID, hpBefore, now, result) {
+			result.TakeDamages = append(result.TakeDamages, TakeDamageEvent{
+				TargetID: memberID,
+				Damage:   hpLoss,
+				School:   "true",
+				IsSkill:  true,
+				Rescued:  true,
+			})
 			return
 		}
 		s.Alive = false
@@ -371,6 +378,7 @@ func (bs *BattleState) resetDeathRoundLocked(positions map[uint32]*MemberPos, no
 	bs.PendingWallSlams = nil
 	bs.AssistContributors = make(map[uint32]map[uint32]int64)
 	bs.Mode.DeathRadSteps = make(map[uint32]int)
+	bs.FrozenCooldowns = nil
 
 	// Reset round phase and timers (3s intro countdown + 150s round + 60s collapse + 30s vents)
 	bs.Mode.Round++
@@ -401,8 +409,13 @@ func (bs *BattleState) resetDeathRoundLocked(positions map[uint32]*MemberPos, no
 		s.ActiveBuffs = make(map[uint32]ActiveBuff)
 		s.Cooldowns = make(map[uint8]int64)
 		s.Alive = true
+		s.Generation++
 		s.HP = s.MaxHP
-		s.MP = s.MaxMP
+		if StartsZeroMP(s.TankID) {
+			s.MP = 0
+		} else {
+			s.MP = s.MaxMP
+		}
 		s.Shield = 0
 		s.ShieldBuckets = nil
 		s.LedgerDamage = 0
@@ -453,12 +466,14 @@ func (bs *BattleState) resetDeathRoundLocked(positions map[uint32]*MemberPos, no
 		result.PortalSyncs = bs.SnapshotPortalsLocked()
 	}
 
-	// Revive static map NPCs (crates, repair boxes, etc.) and sync full HP
-	for _, npc := range bs.NPCs {
+	// Revive static map NPCs (crates, repair boxes, etc.) and clear Round 1 dynamic summoned NPCs (kind 5)
+	for npcID, npc := range bs.NPCs {
 		if npc == nil {
 			continue
 		}
 		if (npc.ID >> 26) == 5 {
+			result.RemovedObjects = append(result.RemovedObjects, npc.ID)
+			delete(bs.NPCs, npcID)
 			continue
 		}
 		wasDead := !npc.Alive

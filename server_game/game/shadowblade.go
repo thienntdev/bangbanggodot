@@ -180,15 +180,23 @@ func (s *ShadowbladeBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32,
 			if s.readySlot == 2 {
 				skillID = sbSkillSpace
 			}
-			res.SkillStops = append(res.SkillStops, SkillStopEvent{SkillID: skillID})
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: skillID})
 		}
 		s.readySlot = 0
 		s.readyUntil = 0
 		s.dashUntil = 0
+		wasEnh := s.enhanced
 		s.enhanced = false
 		s.fieldActive = false
 		for _, tid := range []uint32{sbBuffSpDash1, sbBuffSpDash2, sbBuffSpDash3, sbBuffSpDash4, sbBuffSpReady1, sbBuffSpReady2, sbBuffSpReady3} {
 			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: tid})
+		}
+		if wasEnh {
+			res.Buffs = append(res.Buffs,
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: sbBuffEEnh},
+				BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: sbBuffE4},
+			)
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: sbBasicAttack, PreserveCooldown: true})
 		}
 		for tid := range s.links {
 			res.Buffs = append(res.Buffs, sbRemoveLinkBuffs(tid)...)
@@ -203,7 +211,7 @@ func (s *ShadowbladeBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32,
 		s.epoch++
 		s.readySlot = 0
 		s.readyUntil = 0
-		res.SkillStops = append(res.SkillStops, SkillStopEvent{SkillID: sbSkillE})
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: sbSkillE})
 	}
 	return res
 }
@@ -220,9 +228,10 @@ func (s *ShadowbladeBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResul
 	}
 
 	if s.eCharges < 2 && s.eNextChargeAt > 0 && nowMs >= s.eNextChargeAt {
+		stepCD := int64(ScaleCooldownMS(8000, ctx.CDRPct))
 		s.eCharges++
 		if s.eCharges < 2 {
-			s.eNextChargeAt = nowMs + 8000
+			s.eNextChargeAt = nowMs + stepCD
 		} else {
 			s.eNextChargeAt = 0
 		}
@@ -423,9 +432,10 @@ func (s *ShadowbladeBehavior) OnBulletHit(ctx *ActorContext, template uint32, ta
 					DestX:        bx,
 					DestY:        by,
 					TargetID:     bestID,
-					Speed:        650,
-					DamageMult:   0,
-					School:       "energy",
+					Speed:            650,
+					DamageMult:       0,
+					SkipDirectDamage: true,
+					School:           "energy",
 					Basic:        true,
 					ThroughWalls: true,
 				})
@@ -506,7 +516,7 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 	defer s.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if s.readyUntil > now || s.dashUntil > now {
+	if ctx.SlotOnCD || s.readyUntil > now || s.dashUntil > now {
 		return ActionResult{}
 	}
 	epoch := s.epoch
@@ -518,12 +528,14 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 		if startX == destX && startY == destY {
 			return ActionResult{}
 		}
+		fireCD := BasicFireCooldownMS(ctx)
 		if s.enhanced {
 			s.enhanced = false
 			s.enhFactor = factor
 			s.bounce = &sbBounceState{factor: factor, hits: make(map[uint32]bool), index: 0}
 			tx, ty := Aimed(startX, startY, destX, destY, 480, false)
 			return ActionResult{
+				Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: sbBasicAttack, CooldownMS: fireCD, ExactCooldown: true}},
 				SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: sbBasicAttack, PreserveCooldown: true}},
 				Buffs: []BuffEvent{
 					{Remove: true, TargetID: ctx.ActorID, TemplateID: sbBuffEEnh},
@@ -535,9 +547,10 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 					StartY:       startY,
 					DestX:        tx,
 					DestY:        ty,
-					Speed:        650,
-					DamageMult:   0,
-					School:       "energy",
+					Speed:            650,
+					DamageMult:       0,
+					SkipDirectDamage: true,
+					School:           "energy",
 					Basic:        true,
 					ThroughWalls: true,
 				}},
@@ -545,6 +558,7 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 		}
 		tx, ty := Aimed(startX, startY, destX, destY, 408, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: sbBasicAttack, CooldownMS: fireCD, ExactCooldown: true}},
 			Fires: []FireEvent{{
 				Template:   sbBasicAttack,
 				StartX:     startX,
@@ -564,7 +578,7 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 		}
 		s.eCharges--
 		if s.eNextChargeAt == 0 {
-			s.eNextChargeAt = now + 8000
+			s.eNextChargeAt = now + int64(ScaleCooldownMS(8000, ctx.CDRPct))
 		}
 		tx, ty := Aimed(startX, startY, destX, destY, 240, true)
 		lx, ly := ClearTankLanding(ctx.Walls, startX, startY, tx, ty, ctx.Bounds)
@@ -596,7 +610,7 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 					return ActionResult{
 						Skills:    []SkillEvent{{Template: sbSkillE, StartX: startX, StartY: startY, DestX: lx, DestY: ly}},
 						Moves:     []MoveEvent{{TargetID: 0, DestX: lx, DestY: ly, Speed: 0, MoveType: 5}},
-						SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: sbBasicEnh, KeepServerCooldown: true}},
+						SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: sbBasicEnh, PreserveCooldown: true, KeepServerCooldown: true}},
 						Buffs: []BuffEvent{
 							{TargetID: ctx.ActorID, TemplateID: sbBuffE1, Stacks: 1, DurationMS: 500},
 							{TargetID: ctx.ActorID, TemplateID: sbBuffEEnh, Stacks: 1},
@@ -719,7 +733,7 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 			},
 		}
 
-	case 10:
+	case 3, 10:
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: sbSkillR, StartX: startX, StartY: startY, DestX: startX, DestY: startY}},
 			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: sbSkillR, CooldownMS: 10000}},

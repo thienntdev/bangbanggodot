@@ -142,7 +142,7 @@ func TestFireGodSpawn_Burn5Stacks_OnKill_And_EInterrupt(t *testing.T) {
 
 	// E windup interrupted by CC emits SkillStopEvent & cancels takeoff
 	eRes := fg.OnUseSkill(ctx, 1, 0, 900, 500)
-	if !fg.IsMoveLocked(ctx, now+100) {
+	if !fg.IsMoveLocked(now + 100) {
 		t.Fatalf("expected IsMoveLocked during E windup")
 	}
 	ccRes := fg.OnTakeDamage(&ActorContext{ActorID: ctx.ActorID, PosX: ctx.PosX, PosY: ctx.PosY, Controlled: true}, 2001, 10, true)

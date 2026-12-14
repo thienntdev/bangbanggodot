@@ -244,6 +244,9 @@ func athValidateAlly(ctx *ActorContext, targetID uint32) (uint32, int16, int16, 
 }
 
 func (a *AthenaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 

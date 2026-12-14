@@ -126,7 +126,7 @@ func (n *NightWingBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	maxMP := n.maxMP(ctx)
 	return ActionResult{
 		MPGain:    maxMP,
-		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nwBasicAttack}},
+		SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nwBasicAttack, PreserveCooldown: true}},
 		Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: nwSkillR, CooldownMS: 0, HasCount: true, Count: int8(rCharges), NextChargeMS: uint64(rNext)}},
 		Buffs: []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: 390101, Stacks: 1, DurationMS: 0},
@@ -159,6 +159,12 @@ func (n *NightWingBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, d
 
 	now := time.Now().UnixMilli()
 	var res ActionResult
+	if ctx.Killed && n.enhanced {
+		n.enhanced = false
+		n.enhancedUntil = 0
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: nwBuffEEnh})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: nwBasicAttack, PreserveCooldown: true})
+	}
 	if (ctx.Controlled || ctx.Killed) && n.readyUntil > now && n.readySkill != 0 {
 		sk := n.readySkill
 		n.readyEpoch++
@@ -223,7 +229,7 @@ func (n *NightWingBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult 
 	if n.enhanced && n.enhancedUntil > 0 && nowMs >= n.enhancedUntil {
 		n.enhanced = false
 		n.enhancedUntil = 0
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: nwBasicAttack})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: nwBasicAttack, PreserveCooldown: true})
 	}
 
 	if n.traceActive {
@@ -435,14 +441,11 @@ func (n *NightWingBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 			tpl = nwBasicEnh
 			mult = 0.75
 			speed = 1166 // 408px / 0.35s
-			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: nwBasicAttack}}
+			res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: nwBasicAttack, PreserveCooldown: true}}
 			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: nwBuffEEnh})
 		}
-		fireCD := ctx.FireIntervalMS
-		if fireCD <= 0 {
-			fireCD = 500
-		}
-		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: nwBasicAttack, CooldownMS: fireCD}}
+		fireCD := BasicFireCooldownMS(ctx)
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: nwBasicAttack, CooldownMS: fireCD, ExactCooldown: true}}
 		tx, ty := Aimed(startX, startY, destX, destY, 408, false)
 		res.Fires = []FireEvent{{
 			Template:          tpl,
@@ -472,7 +475,7 @@ func (n *NightWingBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: nwSkillE, StartX: startX, StartY: startY, DestX: startX, DestY: startY}},
 			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: nwSkillE, CooldownMS: 8000}},
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nwBasicEnh}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nwBasicEnh, PreserveCooldown: true}},
 			Buffs: []BuffEvent{
 				{Remove: true, TargetID: ctx.ActorID, TemplateID: nwBuffSp4},
 				{TargetID: ctx.ActorID, TemplateID: nwBuffEStealth, Stacks: 1, DurationMS: 6000},
@@ -546,7 +549,7 @@ func (n *NightWingBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 		}
 		return res
 
-	case 10:
+	case 3, 10:
 		if startX == destX && startY == destY {
 			return ActionResult{}
 		}

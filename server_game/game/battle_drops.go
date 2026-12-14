@@ -210,7 +210,7 @@ func (bs *BattleState) tickDrops(positions map[uint32]*MemberPos, now int64, res
 					bs.grantBattleExpLocked(memberID, 150, drop.X, drop.Y, false, result)
 				}
 			case 412: // Heal 10% MaxHP
-				if state.HP >= state.MaxHP {
+				if state.HP >= state.MaxHP || hasActiveBuffTemplateLocked(state, 344104, now) || hasActiveBuffTemplateLocked(state, 329304, now) {
 					picked = false
 				} else {
 					heal := int32(math.Round(float64(state.MaxHP) * 0.10))

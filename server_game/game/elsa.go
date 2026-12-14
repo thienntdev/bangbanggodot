@@ -93,10 +93,11 @@ func (e *ElsaBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	return ActionResult{
 		Buffs:     buffs,
 		SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: elSkillSpace, PreserveCooldown: true}},
+		Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: elSkillR, HasCount: true, Count: 2}},
 	}
 }
 
-func (e *ElsaBehavior) IsMoveLocked(ctx *ActorContext, nowMs int64) bool {
+func (e *ElsaBehavior) IsMoveLocked(nowMs int64) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return (e.readyActive && nowMs < e.readyUntil) || e.channelActive
@@ -187,13 +188,42 @@ func (e *ElsaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 
 	var res ActionResult
 
+	if ctx.Controlled {
+		if e.readyActive {
+			e.readyActive = false
+			e.readyUntil = 0
+			e.epoch++
+			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: elSkillE})
+		}
+		if e.channelActive {
+			stop := e.stopChannelLocked(ctx)
+			res.SlotSwaps = append(res.SlotSwaps, stop.SlotSwaps...)
+			res.SkillStops = append(res.SkillStops, stop.SkillStops...)
+			res.Buffs = append(res.Buffs, stop.Buffs...)
+		}
+	}
+
 	if e.rCharges < 2 && e.rNextChargeAt > 0 && nowMs >= e.rNextChargeAt {
 		e.rCharges++
 		if e.rCharges < 2 {
-			e.rNextChargeAt = nowMs + 8000
+			recharge := int64(8000)
+			if ctx.CDRPct > 0 {
+				recharge = int64(math.Round(float64(recharge) * (1.0 - ctx.CDRPct)))
+				if recharge < 500 {
+					recharge = 500
+				}
+			}
+			e.rNextChargeAt = nowMs + recharge
 		} else {
 			e.rNextChargeAt = 0
 		}
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+			SlotNo:       10,
+			SkillID:      elSkillR,
+			HasCount:     true,
+			Count:        int8(e.rCharges),
+			NextChargeMS: uint64(e.rNextChargeAt),
+		})
 	}
 
 	if e.channelActive && nowMs >= e.channelNextAt {
@@ -255,7 +285,7 @@ func (e *ElsaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 		}
 		return ActionResult{}
 	}
-	if e.readyActive || e.channelActive {
+	if e.readyActive || e.channelActive || ctx.SlotOnCD {
 		return ActionResult{}
 	}
 
@@ -286,8 +316,13 @@ func (e *ElsaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 				DelayMS: 200,
 				RunEx: func(cctx *DelayedContext) ActionResult {
 					e.mu.Lock()
-					if e.epoch != epoch || !e.readyActive {
+					if e.epoch != epoch || !e.readyActive || (cctx != nil && cctx.Controlled) {
+						e.readyActive = false
+						e.readyUntil = 0
 						e.mu.Unlock()
+						if cctx != nil && cctx.Controlled {
+							return ActionResult{SkillStops: []SkillStopEvent{{CasterID: ctx.ActorID, SkillID: elSkillE}}}
+						}
 						return ActionResult{}
 					}
 					e.readyActive = false
@@ -345,8 +380,8 @@ func (e *ElsaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 
 		return ActionResult{
 			Skills:    []SkillEvent{{Template: elSkillSpace, StartX: startX, StartY: startY, DestX: cx, DestY: cy, Ready: 1}},
-			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: elSkillSpace, CooldownMS: 25000}},
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: elSkillSpCancel, CooldownMS: 1000}},
+			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: elSkillSpace, CooldownMS: 25000, ServerOnly: true}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: elSkillSpCancel, CooldownMS: 1000, KeepServerCooldown: true}},
 			Objects: []ObjectEvent{{
 				Template:        elObjSpStart,
 				PosX:            cx,
@@ -365,13 +400,20 @@ func (e *ElsaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 			},
 		}
 
-	case 10:
+	case 3, 10:
 		if e.rCharges <= 0 {
 			return ActionResult{}
 		}
 		e.rCharges--
 		if e.rNextChargeAt == 0 {
-			e.rNextChargeAt = now + 8000
+			recharge := int64(8000)
+			if ctx.CDRPct > 0 {
+				recharge = int64(math.Round(float64(recharge) * (1.0 - ctx.CDRPct)))
+				if recharge < 500 {
+					recharge = 500
+				}
+			}
+			e.rNextChargeAt = now + recharge
 		}
 
 		rx, ry := destX, destY
@@ -380,7 +422,14 @@ func (e *ElsaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 		}
 
 		return ActionResult{
-			Cooldowns: []CooldownEvent{{SlotNo: 10, SkillID: elSkillR, CooldownMS: 4000}},
+			Cooldowns: []CooldownEvent{{
+				SlotNo:       10,
+				SkillID:      elSkillR,
+				CooldownMS:   4000,
+				HasCount:     true,
+				Count:        int8(e.rCharges),
+				NextChargeMS: uint64(e.rNextChargeAt),
+			}},
 			Objects: []ObjectEvent{{
 				Template:        elObjRStart,
 				PosX:            rx,

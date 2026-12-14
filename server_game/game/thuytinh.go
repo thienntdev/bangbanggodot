@@ -446,6 +446,7 @@ func (t *ThuyTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 				SlotNo:     slotNo,
 				SkillID:    ttSkillE,
 				CooldownMS: 10000,
+				ServerOnly: true,
 			}},
 			Skills: []SkillEvent{{
 				Template: ttSkillE,
@@ -556,7 +557,7 @@ func (t *ThuyTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		res.Buffs = t.endIceLocked(ctx.ActorID, &res)
 		return res
 
-	case 10:
+	case 3, 10:
 		// R (353101): 192px ExactCenter burst 1.75x + mark + shatter frozen targets inside 192px (2.25x + 15% pre-hit missing HP & reset R)
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
 		preMissing := make(map[uint32]int32)
@@ -575,7 +576,7 @@ func (t *ThuyTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		}
 		res := ActionResult{
 			Cooldowns: []CooldownEvent{{
-				SlotNo:     slotNo,
+				SlotNo:     10,
 				SkillID:    ttSkillR,
 				CooldownMS: 6000,
 			}},

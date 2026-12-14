@@ -97,6 +97,9 @@ func mgPassiveCallback(actorID uint32) func(hitCount int) ActionResult {
 }
 
 func (m *MagnetoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

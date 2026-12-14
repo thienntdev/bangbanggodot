@@ -219,16 +219,25 @@ func (l *LegolasBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.rReady {
+	if ctx.SlotOnCD || l.rReady {
 		return ActionResult{}
 	}
 
 	now := time.Now().UnixMilli()
 	switch slotNo {
 	case 0:
-		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 580, false)
+		if destX == ctx.PosX && destY == ctx.PosY {
+			return ActionResult{}
+		}
+		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 580, true)
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       legBasicNormal,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:     legBasicNormal,
 				StartX:       ctx.PosX,
@@ -244,7 +253,7 @@ func (l *LegolasBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			}},
 		}
 	case 1:
-		if l.eCount <= 0 {
+		if l.eCount <= 0 || (destX == ctx.PosX && destY == ctx.PosY) {
 			return ActionResult{}
 		}
 		l.eCount--
@@ -254,7 +263,7 @@ func (l *LegolasBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		}
 		l.eStartX = ctx.PosX
 		l.eStartY = ctx.PosY
-		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
+		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, true)
 		return ActionResult{
 			BypassMPCost: true,
 			Cooldowns: []CooldownEvent{{
@@ -280,7 +289,10 @@ func (l *LegolasBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			}},
 		}
 	case 2:
-		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, false)
+		if destX == ctx.PosX && destY == ctx.PosY {
+			return ActionResult{}
+		}
+		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 600, true)
 		return ActionResult{
 			BypassMPCost: true,
 			Cooldowns:    []CooldownEvent{{SlotNo: 2, SkillID: legSkillSpace, CooldownMS: 25000}},
@@ -297,7 +309,7 @@ func (l *LegolasBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				HitRadius:    84,
 			}},
 		}
-	case 10:
+	case 3, 10:
 		if math.Hypot(float64(destX-ctx.PosX), float64(destY-ctx.PosY)) > 600 {
 			return ActionResult{}
 		}

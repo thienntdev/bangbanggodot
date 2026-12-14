@@ -518,6 +518,9 @@ func (t *TsubasaBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 }
 
 func (t *TsubasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 

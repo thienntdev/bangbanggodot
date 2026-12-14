@@ -79,8 +79,8 @@ func (n *NatsuBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 			Stacks:     1,
 		}},
 		SlotSwaps: []SlotSwapEvent{
-			{SlotNo: 1, SkillID: ntSkillE, CooldownMS: 0},
-			{SlotNo: 10, SkillID: ntSkillR, CooldownMS: 0},
+			{SlotNo: 1, SkillID: ntSkillE, PreserveCooldown: true},
+			{SlotNo: 10, SkillID: ntSkillR, PreserveCooldown: true},
 		},
 	}
 }
@@ -91,23 +91,47 @@ func (n *NatsuBehavior) IsMoveLocked(nowMS int64) bool {
 	return (n.readyUntilMS > 0 && nowMS < n.readyUntilMS) || (n.dashUntilMS > 0 && nowMS < n.dashUntilMS)
 }
 
-func (n *NatsuBehavior) OnCCInterrupt(ctx *ActorContext) ActionResult {
-	n.mu.Lock()
-	defer n.mu.Unlock()
+func (n *NatsuBehavior) interruptLocked(actorID uint32) ActionResult {
 	var res ActionResult
 	if n.readyUntilMS > 0 {
-		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: n.readySkill})
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: actorID, SkillID: n.readySkill})
 		n.readyUntilMS = 0
 		n.readySkill = 0
 		n.epoch++
 	}
 	if n.dashUntilMS > 0 {
 		if n.dashBuff != 0 {
-			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: n.dashBuff})
+			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: actorID, TemplateID: n.dashBuff})
 		}
 		n.dashUntilMS = 0
 		n.dashBuff = 0
 		n.epoch++
+	}
+	return res
+}
+
+func (n *NatsuBehavior) OnCCInterrupt(ctx *ActorContext) ActionResult {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.interruptLocked(ctx.ActorID)
+}
+
+func (n *NatsuBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var res ActionResult
+	if ctx.Controlled || ctx.Silenced {
+		if cc := n.interruptLocked(ctx.ActorID); cc.HasEffects() {
+			res.SkillStops = append(res.SkillStops, cc.SkillStops...)
+			res.Buffs = append(res.Buffs, cc.Buffs...)
+		}
+	}
+	if n.auraUntilMS > 0 && nowMs >= n.auraUntilMS {
+		n.auraUntilMS = 0
+		res.SlotSwaps = append(res.SlotSwaps,
+			SlotSwapEvent{SlotNo: 1, SkillID: ntSkillE, PreserveCooldown: true},
+			SlotSwapEvent{SlotNo: 10, SkillID: ntSkillR, PreserveCooldown: true},
+		)
 	}
 	return res
 }
@@ -186,6 +210,9 @@ func (n *NatsuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 	defer n.mu.Unlock()
 
 	now := time.Now().UnixMilli()
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	if (n.readyUntilMS > 0 && now < n.readyUntilMS) || (n.dashUntilMS > 0 && now < n.dashUntilMS) {
 		return ActionResult{}
 	}
@@ -196,6 +223,12 @@ func (n *NatsuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 	case 0:
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       ntBasicAttack,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   ntBasicAttack,
 				StartX:     ctx.PosX,
@@ -382,13 +415,13 @@ func (n *NatsuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			Cooldowns: []CooldownEvent{{SlotNo: 2, SkillID: ntSkillSpace, CooldownMS: cd, ExactCooldown: exactCD}},
 			Buffs:     buffs,
 			SlotSwaps: []SlotSwapEvent{
-				{SlotNo: 1, SkillID: ntSkillEEnh, KeepServerCooldown: true},
-				{SlotNo: 10, SkillID: ntSkillREnh, KeepServerCooldown: true},
+				{SlotNo: 1, SkillID: ntSkillEEnh, PreserveCooldown: true, KeepServerCooldown: true},
+				{SlotNo: 10, SkillID: ntSkillREnh, PreserveCooldown: true, KeepServerCooldown: true},
 			},
 			Delayed: delayed,
 		}
 
-	case 10:
+	case 3, 10:
 		skill := ntSkillR
 		if enhanced {
 			skill = ntSkillREnh

@@ -41,7 +41,7 @@ func TestSimayiDispatch_SpaceVolleyScaling_PreserveCD_AndRPushedOrb(t *testing.T
 	beh := roomMgr.GetMemberBehavior(room.ID, 101, 10000098)
 	sm := beh.(*game.SimayiBehavior)
 	spawnRes := sm.OnSpawnResult(&game.ActorContext{ActorID: 101, TankID: 10000098, Camp: 1})
-	c.dispatchActionResult(room, 101, 10000098, 0, spawnRes)
+	c.dispatchActionResult(room, 101, 10000098, dispatchNonSkillSlot, spawnRes)
 
 	// 1) Cast Space with 2 orbs -> puts Space on 20s CD, fires 2 orbs (1.0x then 1.5x) & heals
 	beh.OnKill(&game.ActorContext{ActorID: 101, TankID: 10000098, Camp: 1}, 202)
@@ -52,30 +52,48 @@ func TestSimayiDispatch_SpaceVolleyScaling_PreserveCD_AndRPushedOrb(t *testing.T
 	// Verify Space CD is active and OnTick gaining an orb does NOT clear Space CD
 	tickRes := beh.OnTick(&game.ActorContext{ActorID: 101, TankID: 10000098, Camp: 1}, time.Now().UnixMilli()+3500)
 	if tickRes.HasEffects() {
-		c.dispatchActionResult(room, 101, 10000098, 0, tickRes)
+		c.dispatchActionResult(room, 101, 10000098, dispatchNonSkillSlot, tickRes)
 	}
 	cds := bs.GetActiveCooldowns(101, time.Now().UnixMilli())
 	if cds[2] <= time.Now().UnixMilli() {
 		t.Fatalf("expected Space CD to be preserved across passive orb gain, got %v", cds)
 	}
 
-	// Simulate 2 Space bullet hits on 202 -> verify real HP loss increases (second hit > first hit) and Simayi heals
-	h1 := beh.OnBulletHit(&game.ActorContext{
-		ActorID: 101, TankID: 10000098, Camp: 1, TargetX: 700, TargetY: 500,
-		EnergyAttack: 293, Config: game.GetTankConfig(10000098),
-	}, 373340, 202)
-	c.dispatchActionResult(room, 101, 10000098, 0, h1)
+	// Simulate 1st Space SkipDirectDamage orb (373340) flying through REAL bs.TickAt -> BulletHitEvent -> OnBulletHit!
+	positions := map[uint32]*game.MemberPos{
+		101: {X: 500, Y: 500},
+		202: {X: 700, Y: 500},
+	}
+	hit1Count := 0
+	for bTick := time.Now().UnixMilli() + 20; bTick <= time.Now().UnixMilli()+1000; bTick += 20 {
+		tr := bs.TickAt(bTick, positions)
+		for _, bh := range tr.BulletHits {
+			if bh.ShieldBlocked || !bh.SkipDirectDamage {
+				t.Fatalf("expected SkipDirectDamage Space orb NOT to carry ShieldBlocked=true, got %+v", bh)
+			}
+			hit1Count++
+			h1 := beh.OnBulletHit(&game.ActorContext{
+				ActorID: 101, TankID: 10000098, Camp: 1, TargetX: bh.TargetX, TargetY: bh.TargetY,
+				ShieldBlocked: bh.ShieldBlocked, HPLoss: bh.HPLoss, TargetPreHP: bh.PreHP, HasHPLoss: !bh.SkipDirectDamage,
+				EnergyAttack: 293, Config: game.GetTankConfig(10000098),
+			}, bh.Template, bh.TargetID)
+			c.dispatchActionResult(room, 101, 10000098, dispatchNonSkillSlot, h1)
+		}
+		if hit1Count > 0 {
+			break
+		}
+	}
 	hpAfter1 := bs.States[202].HP
 	loss1 := hp202Before - hpAfter1
-	if loss1 <= 0 {
-		t.Fatalf("expected positive HP loss from 1st Space orb, got %d", loss1)
+	if hit1Count == 0 || loss1 <= 0 {
+		t.Fatalf("expected real TickAt 1st SkipDirectDamage Space orb hit + positive HP loss, hits=%d loss=%d", hit1Count, loss1)
 	}
 
 	h2 := beh.OnBulletHit(&game.ActorContext{
 		ActorID: 101, TankID: 10000098, Camp: 1, TargetX: 700, TargetY: 500,
 		EnergyAttack: 293, Config: game.GetTankConfig(10000098),
 	}, 373340, 202)
-	c.dispatchActionResult(room, 101, 10000098, 0, h2)
+	c.dispatchActionResult(room, 101, 10000098, dispatchNonSkillSlot, h2)
 	hpAfter2 := bs.States[202].HP
 	loss2 := hpAfter1 - hpAfter2
 	if loss2 <= loss1 {

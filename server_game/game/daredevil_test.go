@@ -86,8 +86,11 @@ func TestDaredevilRegistrationAndSkills(t *testing.T) {
 	if len(spExec.EraseProjectiles) != 1 || spExec.EraseProjectiles[0].Radius != 240 || len(spExec.AreaHits) != 1 || spExec.AreaHits[0].Radius != 192 || !spExec.AreaHits[0].ExactCenter {
 		t.Fatalf("unexpected Space RunEx result: %+v", spExec)
 	}
-	// Firing empowered basic after Space finishes swaps slot 0 to ddBasicSpread (391311)
+	// Firing empowered basic after Space finishes fans 3 projectiles (0,+15,-15) & swaps slot 0 to ddBasicSpread (391311)
 	afterSpBasic := dd.OnUseSkill(ctx, 0, 0, 980, 500)
+	if len(afterSpBasic.Fires) != 3 || afterSpBasic.Fires[0].Template != ddBasicEmp || afterSpBasic.Fires[0].Budget == nil || afterSpBasic.Fires[0].Budget.SharedHits == nil {
+		t.Fatalf("expected emp+spread to fire 3 empowered projectiles with SharedHits, got %+v", afterSpBasic.Fires)
+	}
 	if len(afterSpBasic.SlotSwaps) != 1 || afterSpBasic.SlotSwaps[0].SkillID != ddBasicSpread {
 		t.Fatalf("expected slot 0 swap to ddBasicSpread (391311) after consuming empowered basic, got %+v", afterSpBasic.SlotSwaps)
 	}

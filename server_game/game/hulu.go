@@ -17,10 +17,12 @@ const (
 	huluSkillSpace  = uint32(311301) // Thanh Mộc Bảo Hồ (vùng hồi máu 4s)
 	huluBuffSpDR    = uint32(311312) // Giảm 25% sát thương nhận (550ms)
 	huluBuffSpCC    = uint32(311313) // Bá Thể - miễn khống chế (550ms)
-	huluSkillR      = uint32(311401) // Y Dạng Họa Hồ (triệu hồi trụ 20017)
-	huluTurretRay   = uint32(311411) // Hồ Lô Kích Quang (tia laser trụ R)
-	huluBuffRSlow   = uint32(311412) // Làm chậm -25%..50% (2s, 5 stack)
-	huluBuffRReveal = uint32(311421) // Trinh sát tàng hình trụ R (10s)
+	huluSkillR       = uint32(311401) // Y Dạng Họa Hồ (triệu hồi trụ 20017)
+	huluTurretNPC    = uint32(20017)  // AINpc trụ Y Dạng Họa Hồ
+	huluTurretRay    = uint32(311411) // Hồ Lô Kích Quang (tia laser trụ R)
+	huluBuffRSlow    = uint32(311412) // Làm chậm -25%..50% (2s, 5 stack)
+	huluBuffRReveal  = uint32(311421) // Trinh sát tàng hình trụ R (10s)
+	huluBuffRevealed = uint32(311422) // Hiện hình (trúng soi từ trụ R, 0.3s pulse)
 )
 
 // HuluBehavior implements TankID 10000037 (Hồ Lô / HuluActions).
@@ -31,11 +33,12 @@ type HuluBehavior struct {
 	spawnBuffSent bool
 	passiveNextMS int64
 
-	eShieldActive  bool
-	eShieldRemain  float64
-	eShieldTarget  uint32
-	eNextConvertMS int64
-	eConvertTicks  int
+	eShieldActive   bool
+	eShieldRemain   float64
+	eConvertPerTick float64
+	eShieldTarget   uint32
+	eNextConvertMS  int64
+	eConvertTicks   int
 
 	spaceActive     bool
 	spaceEndMS      int64
@@ -43,18 +46,30 @@ type HuluBehavior struct {
 	spaceX          int16
 	spaceY          int16
 
-	turretActive     bool
-	turretEndMS      int64
-	turretNextTickMS int64
-	turretTicks      int
-	turretX          int16
-	turretY          int16
+	turretActive       bool
+	turretEpoch        uint32
+	turretObjID        uint32
+	turretSeenAlive    bool
+	turretEndMS        int64
+	turretNextTickMS   int64
+	turretRevealNextMS int64
+	turretTicks        int
+	turretX            int16
+	turretY            int16
 }
 
 func init() {
 	RegisterTankBehavior(10000037, func() ActorBehavior {
 		return &HuluBehavior{}
 	})
+}
+
+func huluEnergyAtk(ctx *ActorContext) float64 {
+	if ctx != nil && ctx.EnergyAttack > 0 {
+		return ctx.EnergyAttack
+	}
+	energyAtk, _ := huluStats(ctx)
+	return energyAtk
 }
 
 func huluStats(ctx *ActorContext) (energyAtk, maxHP float64) {
@@ -81,6 +96,7 @@ func (h *HuluBehavior) OnSpawn(ctx *ActorContext) {
 
 	h.eShieldActive = false
 	h.eShieldRemain = 0
+	h.eConvertPerTick = 0
 	h.eShieldTarget = 0
 	h.eNextConvertMS = 0
 	h.eConvertTicks = 0
@@ -92,8 +108,12 @@ func (h *HuluBehavior) OnSpawn(ctx *ActorContext) {
 	h.spaceY = 0
 
 	h.turretActive = false
+	h.turretEpoch++
+	h.turretObjID = 0
+	h.turretSeenAlive = false
 	h.turretEndMS = 0
 	h.turretNextTickMS = 0
+	h.turretRevealNextMS = 0
 	h.turretTicks = 0
 	h.turretX = 0
 	h.turretY = 0
@@ -111,6 +131,9 @@ func (h *HuluBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 }
 
 func (h *HuluBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -160,11 +183,12 @@ func (h *HuluBehavior) useSkillE(ctx *ActorContext, targetID uint32, destX, dest
 			return ActionResult{}
 		}
 	}
-	energyAtk, _ := huluStats(ctx)
+	energyAtk := huluEnergyAtk(ctx)
 	shieldAmt := math.Round(2.25 * energyAtk)
 
 	h.eShieldActive = true
 	h.eShieldRemain = shieldAmt
+	h.eConvertPerTick = 0.45 * energyAtk
 	h.eShieldTarget = targetID
 	h.eNextConvertMS = now + 1200
 	h.eConvertTicks = 0
@@ -238,13 +262,55 @@ func (h *HuluBehavior) useSkillSpace(ctx *ActorContext, destX, destY int16, now 
 	return res
 }
 
+func huluRevealPulseArea(x, y int16) AreaHitEvent {
+	return AreaHitEvent{
+		Shape:       "circle",
+		Template:    huluBuffRReveal,
+		StartX:      x,
+		StartY:      y,
+		DestX:       x,
+		DestY:       y,
+		Radius:      480,
+		ExactCenter: true,
+		NoDamage:    true,
+		SkipNPCs:    true,
+		ConditionalBuffs: []BuffEvent{{
+			TemplateID: huluBuffRevealed,
+			InstID:     huluBuffRevealed,
+			Stacks:     1,
+			DurationMS: 300,
+		}},
+	}
+}
+
 func (h *HuluBehavior) useSkillR(ctx *ActorContext, destX, destY int16, now int64) ActionResult {
 	tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 336, false)
 	tx, ty = ClearTankLanding(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
 
+	hp := ctx.MaxHP
+	if hp <= 0 && ctx.Config != nil {
+		hp = int32(ctx.Config.HP)
+	}
+	if hp <= 0 {
+		hp = 3000
+	}
+	var armor, eArmor int32
+	if ctx.PhysArmor > 0 || ctx.EnergyArmor > 0 {
+		armor = int32(math.Round(ctx.PhysArmor))
+		eArmor = int32(math.Round(ctx.EnergyArmor))
+	} else if ctx.Config != nil {
+		armor = int32(math.Round(ctx.Config.Combat.Armor))
+		eArmor = int32(math.Round(ctx.Config.Combat.EnergyDef))
+	}
+
+	h.turretEpoch++
+	epoch := h.turretEpoch
 	h.turretActive = true
+	h.turretObjID = 0
+	h.turretSeenAlive = false
 	h.turretEndMS = now + 10000
 	h.turretNextTickMS = now + 1000
+	h.turretRevealNextMS = now + 250
 	h.turretTicks = 0
 	h.turretX = tx
 	h.turretY = ty
@@ -260,17 +326,31 @@ func (h *HuluBehavior) useSkillR(ctx *ActorContext, destX, destY int16, now int6
 			DestY:    ty,
 		}},
 		Objects: []ObjectEvent{{
-			Template:        huluSkillR,
-			PosX:            tx,
-			PosY:            ty,
-			Camp:            ctx.Camp,
-			OwnerID:         ctx.ActorID,
-			LifeMS:          10000,
-			DestroyOnExpire: true,
+			Template:         huluTurretNPC,
+			PosX:             tx,
+			PosY:             ty,
+			Camp:             ctx.Camp,
+			OwnerID:          ctx.ActorID,
+			LifeMS:           10000,
+			DestroyOnExpire:  true,
+			ObjectKind:       5,
+			RegisterNPC:      true,
+			SpawnHP:          hp,
+			SpawnMaxHP:       hp,
+			SpawnArmor:       armor,
+			SpawnEnergyArmor: eArmor,
+			SpawnDecayPct:    0.02,
+			InitBuffs:        []uint32{huluBuffRReveal},
+			OnSpawned: func(objID uint32) {
+				h.mu.Lock()
+				if h.turretEpoch == epoch && h.turretActive {
+					h.turretObjID = objID
+					h.turretSeenAlive = false
+				}
+				h.mu.Unlock()
+			},
 		}},
-		Buffs: []BuffEvent{{
-			TargetID: ctx.ActorID, TemplateID: huluBuffRReveal, InstID: huluBuffRReveal, Stacks: 1, DurationMS: 10000,
-		}},
+		AreaHits: []AreaHitEvent{huluRevealPulseArea(tx, ty)},
 	}
 }
 
@@ -310,7 +390,6 @@ func (h *HuluBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer h.mu.Unlock()
 
 	var res ActionResult
-	energyAtk, _ := huluStats(ctx)
 
 	if !h.spawnBuffSent {
 		h.spawnBuffSent = true
@@ -347,34 +426,30 @@ func (h *HuluBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 	}
 
-	// 2. E Shield Conversion (311201): up to 5 ticks every 1200ms converting 0.45 * EnergyAtk
+	// 2. E Shield Conversion (311201): up to 5 ticks every 1200ms converting up to 0.45 * cast EnergyAtk
+	// directly from shield bucket 311201 into flat HP via ConvertNamedShieldToHP (no EnergyAtk re-scaling).
 	if h.eShieldActive && nowMs >= h.eNextConvertMS {
 		h.eConvertTicks++
 		h.eNextConvertMS += 1200
-		convert := math.Min(h.eShieldRemain, 0.45*energyAtk)
-		if convert > 0 {
-			h.eShieldRemain -= convert
+		perTick := h.eConvertPerTick
+		if perTick <= 0 {
+			perTick = 0.45 * huluEnergyAtk(ctx)
+		}
+		convert := math.Min(h.eShieldRemain, perTick)
+		convertAmt := int32(math.Round(convert))
+		if convertAmt > 0 {
+			h.eShieldRemain -= float64(convertAmt)
 			res.Shields = append(res.Shields, ShieldEvent{
-				TargetID: h.eShieldTarget,
-				Amount:   -int32(math.Round(convert)),
-			})
-			res.AreaHits = append(res.AreaHits, AreaHitEvent{
-				Shape:        "circle",
-				Template:     huluSkillE,
-				TargetID:     h.eShieldTarget,
-				StartX:       ctx.PosX,
-				StartY:       ctx.PosY,
-				DestX:        ctx.PosX,
-				DestY:        ctx.PosY,
-				Radius:       5000,
-				School:       "energy",
-				NoDamage:     true,
-				AllyHealMult: convert / energyAtk,
+				TargetID:    h.eShieldTarget,
+				TemplateID:  huluSkillE,
+				Amount:      convertAmt,
+				ConvertToHP: true,
 			})
 		}
 		if h.eShieldRemain <= 0 || h.eConvertTicks >= 5 {
 			h.eShieldActive = false
 			h.eShieldRemain = 0
+			h.eConvertPerTick = 0
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID: h.eShieldTarget, TemplateID: huluSkillE, InstID: huluSkillE, Remove: true,
 			})
@@ -402,41 +477,75 @@ func (h *HuluBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		}
 	}
 
-	// 4. R Turret (311411): every 1000ms up to 9 shots over 10000ms at nearest enemy within 360px
-	if h.turretActive && nowMs >= h.turretNextTickMS {
-		h.turretTicks++
-		h.turretNextTickMS += 1000
-		if h.turretTicks >= 10 || nowMs >= h.turretEndMS {
-			h.turretActive = false
-		} else {
-			aimX, aimY := ctx.TargetX, ctx.TargetY
-			shouldFire := len(ctx.Actors) == 0
-			bestDist := 360.001
-			for _, a := range ctx.Actors {
-				if !a.Alive || a.Camp == ctx.Camp || a.Untargetable {
-					continue
-				}
-				d := math.Hypot(float64(a.X-h.turretX), float64(a.Y-h.turretY))
-				if d <= bestDist {
-					bestDist = d
-					aimX, aimY = a.X, a.Y
-					shouldFire = true
-				}
+	// 4. R Turret (20017 / 311411): check alive via ctx.NPCs, pulse 480px stealth reveal every 250ms,
+	// and fire 311411 every 1000ms up to 9 shots over 10000ms at nearest visible enemy within 360px.
+	if h.turretActive && h.turretObjID != 0 {
+		alive := false
+		for _, n := range ctx.NPCs {
+			if n.ID == h.turretObjID {
+				alive = true
+				break
 			}
-			if shouldFire {
-				tx, ty := Aimed(h.turretX, h.turretY, aimX, aimY, 360, false)
-				res.Fires = append(res.Fires, FireEvent{
-					Template:   huluTurretRay,
-					StartX:     h.turretX,
-					StartY:     h.turretY,
-					DestX:      tx,
-					DestY:      ty,
-					Speed:      1800,
-					DamageMult: 0.5,
-					School:     "energy",
-					Basic:      true,
-					Piercing:   true,
-				})
+		}
+		if alive {
+			h.turretSeenAlive = true
+		} else if h.turretSeenAlive {
+			h.turretActive = false
+			h.turretObjID = 0
+			h.turretSeenAlive = false
+		}
+	}
+	if h.turretActive && nowMs >= h.turretEndMS {
+		h.turretActive = false
+		h.turretObjID = 0
+		h.turretSeenAlive = false
+	}
+	if h.turretActive {
+		if nowMs >= h.turretRevealNextMS {
+			h.turretRevealNextMS += 250
+			if h.turretRevealNextMS <= nowMs {
+				h.turretRevealNextMS = nowMs + 250
+			}
+			res.AreaHits = append(res.AreaHits, huluRevealPulseArea(h.turretX, h.turretY))
+		}
+		if nowMs >= h.turretNextTickMS {
+			h.turretTicks++
+			h.turretNextTickMS += 1000
+			if h.turretTicks >= 10 {
+				h.turretActive = false
+				h.turretObjID = 0
+				h.turretSeenAlive = false
+			} else {
+				aimX, aimY := ctx.TargetX, ctx.TargetY
+				shouldFire := len(ctx.Actors) == 0
+				bestDist := 360.001
+				for _, a := range ctx.Actors {
+					if !a.Alive || a.Camp == ctx.Camp || a.Untargetable {
+						continue
+					}
+					d := math.Hypot(float64(a.X-h.turretX), float64(a.Y-h.turretY))
+					if d <= bestDist {
+						bestDist = d
+						aimX, aimY = a.X, a.Y
+						shouldFire = true
+					}
+				}
+				if shouldFire {
+					tx, ty := Aimed(h.turretX, h.turretY, aimX, aimY, 360, false)
+					res.Fires = append(res.Fires, FireEvent{
+						ShooterID:  h.turretObjID,
+						Template:   huluTurretRay,
+						StartX:     h.turretX,
+						StartY:     h.turretY,
+						DestX:      tx,
+						DestY:      ty,
+						Speed:      1800,
+						DamageMult: 0.5,
+						School:     "energy",
+						Basic:      true,
+						Piercing:   true,
+					})
+				}
 			}
 		}
 	}

@@ -46,14 +46,15 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("unexpected basic blade fire: %+v", basic.Fires)
 	}
 
-	// E1 -> E2 swap: E1 MUST NOT emit Cooldowns (would overwrite 1579 swap on client!),
+	// E1 -> E2 swap: E1 MUST emit ServerOnly Cooldowns + KeepServerCooldown on E2 SlotSwap
+	// (suppressing Msg 1572 so it never overwrites Msg 1579 E2 swap on client while keeping server CD!),
 	// MUST NOT deal t=0 endpoint AreaHits, and schedules 20ms step ticks.
 	e1 := b.OnUseSkill(ctx, 1, 0, 800, 500)
-	if len(e1.SlotSwaps) != 1 || e1.SlotSwaps[0].SkillID != qvSkillE2 {
+	if len(e1.SlotSwaps) != 1 || e1.SlotSwaps[0].SkillID != qvSkillE2 || !e1.SlotSwaps[0].KeepServerCooldown {
 		t.Fatalf("unexpected E1 result: %+v", e1)
 	}
-	if len(e1.Cooldowns) != 0 {
-		t.Fatalf("E1 must not emit Cooldowns alongside E2 SlotSwap, got %+v", e1.Cooldowns)
+	if len(e1.Cooldowns) != 1 || !e1.Cooldowns[0].ServerOnly || e1.Cooldowns[0].CooldownMS != 8000 {
+		t.Fatalf("E1 must emit single ServerOnly 8000ms Cooldown alongside E2 SlotSwap, got %+v", e1.Cooldowns)
 	}
 	if len(e1.AreaHits) != 0 {
 		t.Fatalf("E1 must NOT fire t=0 AreaHits before dash reaches enemy, got %+v", e1.AreaHits)
@@ -99,7 +100,7 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 	}
 
 	e2 := b.OnUseSkill(ctx, 1, 206, 650, 500)
-	if len(e2.SlotSwaps) != 1 || e2.SlotSwaps[0].SkillID != qvSkillE1 || e2.Cooldowns[0].CooldownMS != 8000 {
+	if len(e2.SlotSwaps) != 1 || e2.SlotSwaps[0].SkillID != qvSkillE1 || !e2.SlotSwaps[0].PreserveCooldown || e2.SlotSwaps[0].CooldownMS != 8000 {
 		t.Fatalf("unexpected E2 result: %+v", e2)
 	}
 	if len(e2.Delayed) != 3 || len(e2.AreaHits) != 1 || e2.AreaHits[0].DamageMult != 1.5 {
@@ -195,11 +196,8 @@ func TestQuanVuRegistrationAndSkills(t *testing.T) {
 	deadCtx := newQuanVuTestCtx()
 	deadCtx.Killed = true
 	deadRes := b.OnTakeDamage(deadCtx, 206, 5000, true)
-	if len(deadRes.SlotSwaps) != 1 || deadRes.SlotSwaps[0].SkillID != qvSkillE1 || deadRes.SlotSwaps[0].CooldownMS < 7000 {
-		t.Fatalf("expected dying during E2 to swap Slot 1 back to E1 with remaining CD, got %+v", deadRes.SlotSwaps)
-	}
-	if len(deadRes.Cooldowns) != 1 || deadRes.Cooldowns[0].SkillID != qvSkillE1 || deadRes.Cooldowns[0].CooldownMS < 7000 {
-		t.Fatalf("expected dying during E2 to emit E1 Cooldown, got %+v", deadRes.Cooldowns)
+	if len(deadRes.SlotSwaps) != 1 || deadRes.SlotSwaps[0].SkillID != qvSkillE1 || !deadRes.SlotSwaps[0].PreserveCooldown || deadRes.SlotSwaps[0].CooldownMS < 7000 {
+		t.Fatalf("expected dying during E2 to swap Slot 1 back to E1 preserving remaining CD, got %+v", deadRes.SlotSwaps)
 	}
 
 	// Gate C extra: E2 bleed RunEx tracks moving target and requires 331212 buff; Space rejects invalid target when Actors populated

@@ -82,6 +82,9 @@ func (l *LuffyBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 }
 
 func (l *LuffyBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 

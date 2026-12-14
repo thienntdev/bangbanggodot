@@ -139,10 +139,6 @@ func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult 
 	if s.basicLockUntilMS > now {
 		return ActionResult{}
 	}
-	fireRateMS := uint32(950)
-	if bs := GetTankBaseStats(spiderManTankID); bs != nil && bs.FireRateMS > 0 {
-		fireRateMS = uint32(bs.FireRateMS)
-	}
 	if s.enhancedUntilMS > now {
 		s.enhancedUntilMS = 0
 		epoch := s.castEpoch
@@ -150,11 +146,11 @@ func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult 
 		destX, destY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 480, true)
 
 		var res ActionResult
-		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: spiderBasicEnhanced, CooldownMS: fireRateMS}}
+		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: spiderBasicNormal, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true}}
 		res.Buffs = []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: spiderBuffBasicSwap, InstID: spiderBuffBasicSwap, Remove: true},
 		}
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: spiderBasicNormal}}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: spiderBasicNormal, PreserveCooldown: true}}
 		res.Delayed = []DelayedAction{{
 			DelayMS: 100,
 			Run: func() ActionResult {
@@ -184,7 +180,7 @@ func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult 
 
 	destX, destY := Aimed(ctx.PosX, ctx.PosY, ctx.TargetX, ctx.TargetY, 408, true)
 	return ActionResult{
-		Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: spiderBasicNormal, CooldownMS: fireRateMS}},
+		Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: spiderBasicNormal, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true}},
 		Fires: []FireEvent{{
 			Template:   spiderBasicNormal,
 			StartX:     ctx.PosX,
@@ -200,6 +196,9 @@ func (s *SpiderManBehavior) useBasic(ctx *ActorContext, now int64) ActionResult 
 }
 
 func (s *SpiderManBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult {
+	if ctx.HasMP && ctx.MP < 25 {
+		return ActionResult{}
+	}
 	startX, startY := ctx.PosX, ctx.PosY
 	intendedX, intendedY := Aimed(startX, startY, ctx.TargetX, ctx.TargetY, 360, true)
 	destX, destY := ClipTankMotion(ctx.Walls, startX, startY, intendedX, intendedY, ctx.Bounds)
@@ -232,7 +231,6 @@ func (s *SpiderManBehavior) useSkillE(ctx *ActorContext, now int64) ActionResult
 
 	actorID := ctx.ActorID
 	var res ActionResult
-	res.ImmuneMS = 500
 	res.Objects = absorbedObjs
 	cdMS := uint32(8000)
 	if resetE {
@@ -297,7 +295,6 @@ func (s *SpiderManBehavior) useSkillSpace(ctx *ActorContext) ActionResult {
 
 	var res ActionResult
 	res.BypassMPCost = true
-	res.ImmuneMS = 500
 	res.Cooldowns = []CooldownEvent{{SlotNo: 2, SkillID: spiderSkillSpace, CooldownMS: 25000}}
 	res.Skills = []SkillEvent{{
 		Template: spiderSkillSpace,
@@ -393,25 +390,21 @@ func (s *SpiderManBehavior) useSkillR(ctx *ActorContext, now int64) ActionResult
 
 	var res ActionResult
 	res.BypassMPCost = true
-	res.ImmuneMS = 500
-	cdMS := uint32(1500)
-	if s.rCount == 0 && s.rNextChargeMS > now {
-		cdMS = uint32(s.rNextChargeMS - now)
-	}
 	res.Cooldowns = []CooldownEvent{{
-		SlotNo:       10,
-		SkillID:      spiderSkillR,
-		CooldownMS:   cdMS,
-		HasCount:     true,
-		Count:        int8(s.rCount),
-		NextChargeMS: uint64(s.rNextChargeMS),
+		SlotNo:        10,
+		SkillID:       spiderSkillR,
+		CooldownMS:    1500,
+		ExactCooldown: true,
+		HasCount:      true,
+		Count:         int8(s.rCount),
+		NextChargeMS:  uint64(s.rNextChargeMS),
 	}}
 	res.Buffs = []BuffEvent{
 		{TargetID: actorID, TemplateID: spiderBuffSense, InstID: spiderBuffSense, Stacks: 1, DurationMS: 500},
 		{TargetID: actorID, TemplateID: spiderBuffBasicLock, InstID: spiderBuffBasicLock, Stacks: 1, DurationMS: 250},
 		{TargetID: actorID, TemplateID: spiderBuffBasicSwap, InstID: spiderBuffBasicSwap, Stacks: 1, DurationMS: 3000},
 	}
-	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: spiderBasicEnhanced}}
+	res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: spiderBasicEnhanced, PreserveCooldown: true}}
 
 	res.Delayed = []DelayedAction{{
 		DelayMS: 100,
@@ -613,7 +606,7 @@ func (s *SpiderManBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, d
 		res.Buffs = []BuffEvent{
 			{TargetID: ctx.ActorID, TemplateID: spiderBuffBasicSwap, InstID: spiderBuffBasicSwap, Remove: true},
 		}
-		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: spiderBasicNormal}}
+		res.SlotSwaps = []SlotSwapEvent{{SlotNo: 0, SkillID: spiderBasicNormal, PreserveCooldown: true}}
 	}
 	return res
 }
@@ -636,7 +629,7 @@ func (s *SpiderManBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult 
 	// 2. Enhanced basic 303113 expiry
 	if s.enhancedUntilMS > 0 && nowMS >= s.enhancedUntilMS {
 		s.enhancedUntilMS = 0
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: spiderBasicNormal})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: spiderBasicNormal, PreserveCooldown: true})
 	}
 
 	// 3. R charge recharge (max 3, every 6000ms)

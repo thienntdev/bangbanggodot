@@ -888,7 +888,7 @@ func EncodeNotifySelfData(self *TankBattleInfo) []byte {
 	w.PutI16(fireRate)  // m_fireRate
 	w.PutI16(moveSpeed) // m_speed
 
-	// m_skillVec: PropsInfo array (slot 0 = normal shot, slot 1 = E, slot 2 = Space, slot 3 = R)
+	// m_skillVec: PropsInfo array (slot 0 = normal shot, slot 1 = E, slot 2 = Space, slot 3 = passive, slot 10 = R)
 	var slots []struct {
 		slotNo  uint8
 		propsID uint32
@@ -919,6 +919,14 @@ func EncodeNotifySelfData(self *TankBattleInfo) []byte {
 		slotNo  uint8
 		propsID uint32
 	}{2, skillSpace})
+
+	// Slot 3: passive skill (skipping Kurumi virtual passive 370101 which has no UI/SkillTemplate entry).
+	if skillPassive := self.Skills[2]; skillPassive != 0 && skillPassive != 370101 {
+		slots = append(slots, struct {
+			slotNo  uint8
+			propsID uint32
+		}{3, skillPassive})
+	}
 
 	skillR := self.Skills[3]
 	if skillR != 0 {
@@ -966,6 +974,19 @@ func EncodeNotifyBattleEnter(startTime uint32, overTime uint8) []byte {
 	w.PutU32(startTime)
 	w.PutU8(overTime)
 	return BuildFrame(MsgNotifyBattleEnter, 0, w.Bytes())
+}
+
+// EncodeNotifyObjThrow builds message 1578 (SceneMessage.NotifyObjThrow) for parabolic airborne throws/leaps.
+func EncodeNotifyObjThrow(objID uint32, startX, startY, destX, destY int16, durationMS uint32, throwType uint8) []byte {
+	w := NewWriter()
+	w.PutU32(objID)
+	w.PutI16(startX)
+	w.PutI16(startY)
+	w.PutI16(destX)
+	w.PutI16(destY)
+	w.PutU32(durationMS)
+	w.PutU8(throwType)
+	return BuildFrame(MsgNotifyObjThrow, 0, w.Bytes())
 }
 
 // EncodeNotifyStopMove builds message 1554 (SceneMessage.NotifyStopMove).
@@ -1068,6 +1089,11 @@ func EncodeSyncSceneSkill(ownerID, targetID, skillID uint32, startX, startY, des
 // EncodeSyncSceneExpiredBullet builds message 1564 with a single entry in the expired_bullets vector.
 // Used to remove scene objects (Wukong space visuals, etc.) after their lifetime expires.
 func EncodeSyncSceneExpiredBullet(objectID uint32) []byte {
+	return EncodeSyncSceneExpiredBullets([]uint32{objectID})
+}
+
+// EncodeSyncSceneExpiredBullets builds message 1564 with entries in the expired_bullets vector.
+func EncodeSyncSceneExpiredBullets(objectIDs []uint32) []byte {
 	w := NewWriter()
 	w.PutU16(0) // 1. m_moveVec
 	w.PutU16(0) // 2. m_fireVec
@@ -1077,9 +1103,11 @@ func EncodeSyncSceneExpiredBullet(objectID uint32) []byte {
 	w.PutU16(0) // 6. m_mpVec
 	w.PutU16(0) // 7. m_blowUpVec
 	w.PutU16(0) // 8. m_delVec
-	// 9. m_overVec (expired_bullets) - len = 1
-	w.PutU16(1)
-	w.PutU32(objectID)
+	// 9. m_overVec (expired_bullets)
+	w.PutU16(uint16(len(objectIDs)))
+	for _, id := range objectIDs {
+		w.PutU32(id)
+	}
 	w.PutU16(0) // 10. m_shieldVec
 	return BuildFrame(MsgSyncSceneData, 0, w.Bytes())
 }

@@ -65,6 +65,20 @@ func TestLegolasDispatch_BasicThroughWallsMarksEPushSpaceRootAndRInterrupt(t *te
 		t.Fatalf("expected self speed buff 315121 on 101")
 	}
 
+	// 1b. Basic attack aimed short BEFORE the wall (destX=540, wall=560..590) still flies full 580px through wall to hit 201.
+	bs.ClearSlotCooldown(101, 0)
+	hp201BeforeShortAim := bs.States[201].HP
+	if !c.executeActorSkill(room, 101, 10000041, 0, 0, 540, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected short-aimed Legolas basic attack to execute")
+	}
+	for i := 0; i < 6; i++ {
+		time.Sleep(45 * time.Millisecond)
+		c.processTick(room)
+	}
+	if bs.States[201].HP >= hp201BeforeShortAim {
+		t.Fatalf("expected short-aimed ThroughWalls basic attack to cross wall and damage 201, HP stayed %d", bs.States[201].HP)
+	}
+
 	// 2. Hit twice more with basic attack to reach 3-stack mark 315103, then E (315201) detonates 3-stack blast after 400ms.
 	bs.ClearSlotCooldown(101, 0)
 	c.executeActorSkill(room, 101, 10000041, 0, 201, 650, 500, time.Now().UnixMilli())

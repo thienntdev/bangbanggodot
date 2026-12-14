@@ -390,6 +390,9 @@ func (o *OxBehavior) buildEDashStepLocked(ctx *ActorContext, dGen, epoch uint64,
 }
 
 func (o *OxBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
+	if ctx.SlotOnCD {
+		return ActionResult{}
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 

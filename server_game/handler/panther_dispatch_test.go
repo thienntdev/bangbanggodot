@@ -93,3 +93,64 @@ func TestPantherDispatch_E20msDash_SpaceEarlyFinale_AndRBombsAtHitPos(t *testing
 		t.Fatalf("expected R bomb slow 375421 on 203")
 	}
 }
+
+func TestPantherDispatch_Slot0AndSkillCooldownsBlockRecast(t *testing.T) {
+	roomMgr := game.NewRoomManager()
+	store := game.NewStore()
+	broadcast := game.NewBroadcaster()
+	cap := &captureSender{}
+	broadcast.Register(101, cap)
+	c := &WSConn{
+		roomMgr:   roomMgr,
+		store:     store,
+		broadcast: broadcast,
+		role:      "test",
+	}
+
+	room := roomMgr.CreateRoom("panther-cd", 1, 1, 1, 0, 101, nil)
+	roomMgr.AddMember(room.ID, 202, nil, 2)
+	roomMgr.SetMemberTank(room.ID, 101, 10000100)
+	roomMgr.SetMemberTank(room.ID, 202, 10000019)
+	beh := roomMgr.InitMemberBehavior(room.ID, 101, 10000100)
+	roomMgr.InitMemberBehavior(room.ID, 202, 10000019)
+	roomMgr.SetMemberPos(room.ID, 101, 500, 500)
+	roomMgr.SetMemberPos(room.ID, 202, 650, 500)
+
+	bs := game.NewBattleState(180000)
+	bs.MapBounds = game.ArenaBounds{Left: 0, Top: 0, Right: 2000, Bottom: 2000}
+	bs.AddMember(101, 4000, 1, 10000100, 500, 500)
+	bs.AddMember(202, 10000, 2, 10000019, 650, 500)
+	bs.IntroUntil = 0
+	now := time.Now().UnixMilli()
+	bs.StartTime = now - 5000
+	room.Battle = bs
+
+	c.dispatchActionResult(room, 101, 10000100, 0, beh.(game.SpawnResultBehavior).OnSpawnResult(&game.ActorContext{
+		RoomID: room.ID, ActorID: 101, TankID: 10000100, Camp: 1, PosX: 500, PosY: 500, Config: game.GetTankConfig(10000100),
+	}))
+	cap.drain()
+
+	// 1. Slot 0 enforces BasicFireCooldownMS and rejects back-to-back spam.
+	if !c.executeActorSkill(room, 101, 10000100, 0, 0, 650, 500, now) {
+		t.Fatalf("expected Panther basic shot #1 to succeed")
+	}
+	if !bs.IsSlotOnCooldown(101, 0, time.Now().UnixMilli()) {
+		t.Fatalf("expected Slot 0 on cooldown after basic attack")
+	}
+	if c.executeActorSkill(room, 101, 10000100, 0, 0, 650, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected zero-delay basic attack spam to be rejected")
+	}
+
+	// 2. R cast via slot 3 normalizes SlotNo to 10 on wire 1572 and sets 6s cooldown blocking recast.
+	cap.drain()
+	if !c.executeActorSkill(room, 101, 10000100, 3, 202, 650, 500, time.Now().UnixMilli()) {
+		t.Fatalf("expected Panther R cast via slot 3 to succeed")
+	}
+	_, cds := collectWireSwapAndCD(t, cap.drain())
+	if len(cds) == 0 || cds[0].SlotNo != 10 {
+		t.Fatalf("expected R wire 1572 normalized to SlotNo=10, got %+v", cds)
+	}
+	if !bs.IsSlotOnCooldown(101, 10, time.Now().UnixMilli()) {
+		t.Fatalf("expected Slot 10 cooldown active after R cast")
+	}
+}

@@ -1,35 +1,69 @@
-# Dracula (`TankID = 10000057`) — Thiết kế & Triển khai Go
+# Dracula (`TankID = 10000057`) — Đối chiếu 4 mảnh & Triển khai Go (`Parity: 100%`)
 
-## 1. Kiến trúc `DraculaBehavior`
+## 1. Mô tả chiêu thức (`garage.json` & XML)
 
-- **File triển khai:** [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go)
-- **File test:** [dracula_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula_test.go)
-- **Đăng ký:** `RegisterTankBehavior(10000057, ...)` trong `init()`.
+### Chỉ số & Cấu hình (`tank_stats.go` / `tank_skills.go` / `garage.json`)
+- **Level 1 Stats (`garage.json` / `tank_stats.go:55`):** `HP = 2425, MP = 100, Attack = 238, EnergyAtk = 107, Pierce = 24, EnergyPen = 18, Armor = 155, EnergyDef = 182, FireRateMS = 850, MoveSpeed = 165, Range = 408`
+- **Slots (`tank_skills.go:38`):** `{0: 332100, 1: 332201, 2: 332301, 10: 332401}`, Bị động: `332101` (`332101..332103`)
+- **Skin Mapping (`skin_catalog.go:665-669`):** Skin `10643` (external `10643` — Hiệp sĩ bóng đêm hoa hồng) map đầy đủ Skills `332100..332401 -> 469100..469401` và Buffs `332101..332416 -> 469101..469416`.
 
-### Các cơ chế xử lý trong Go
-- **Bị động (`332101..332103`) & Hút máu:**
-  - Gắn `332101, 332102, 332103` khi spawn.
-  - Khi đạn thường (`332100`) hoặc dơi (`332211`) trúng đích (`OnBulletHit`), gắn DOT `332111` (`3000ms`) lên mục tiêu và hồi máu `332112` (`3000ms`, `HealSelfMaxPct: 0.01`) lên Dracula.
-- **Đánh thường (`slot 0`, `332100`):** Bắn `FireEvent` vật lý `1.0 * Attack`, tầm `408px`.
-- **Chiêu E (`slot 1`, `332201` -> `332221`):**
-  - Nổ ban đầu `120px` (`0.68x` vật lý), gắn `332202..332210` (`3000ms`), đổi slot 1 sang `332221`.
-  - Trong `OnTick`, mỗi `500ms` (6 đợt) bắn `332211` (`0.66x` vật lý, hút máu `0.25`).
-  - Kết thúc sau 6 đợt hoặc tái kích hoạt `332221` sau `500ms`: gỡ `332202..332210`, gắn `332221` (`500ms`), trả slot 1 về `332201`, đặt cooldown `8000ms`, nổ `120px` (`0.95x` vật lý).
-- **Chiêu Space (`slot 2`, `332301`):**
-  - Khóa `332311` (bản thân) & `332313` (mục tiêu) trong `1500ms`, sau `1500ms` (`OnTick`) gây `3.58x` vật lý (hút máu `0.25`) + gắn `332111, 332112`.
-- **Chiêu R (`slot 3/10`, `332401`):**
-  - Gắn `332401` (mục tiêu) & `332402` (bản thân) trong `5000ms`.
-  - Mỗi `1000ms` (5 nhịp) gây `1.0x` vật lý + cướp `10%` công/giáp (`332413..332416`), kết thúc đặt cooldown `6000ms`.
+### FULL TEXT mô tả kỹ năng (`server/public/godot/a/l/garage.json`)
+- **Bị động `332101` — Huyết Sắc Khế Ước:**
+  - *Mô tả ngắn:* `Sau khi đánh thường, địch sẽ tiếp tục mất máu trong thời gian ngắn và bản thân sẽ tiếp tục hồi phục.`
+  - *Mô tả dài:* `Tính chất: Kỹ năng | Loại sát thương: Không | Vật thể bay: Không — Đánh thường trúng kẻ địch khiến kẻ địch mỗi giây mất 1% máu, bản thân mỗi giây hồi 1% máu. Kéo dài 3 giây.`
+- **Chiêu E `332201` (`-> 332221`) — Dơi Cánh Đen (`Cooldown = 8000ms`):**
+  - *Mô tả ngắn:* `Dracula biến thành một con dơi cánh đen bay lên không trung và triệu hồi đàn dơi tấn công kẻ địch.`
+  - *Mô tả dài:* `Tính chất: Kỹ năng | Loại sát thương: Vật Lý | Vật thể bay: Có — Dracula hóa thành dơi cánh đen, lập tức gây 68% Sát Thương Vật Lý lên kẻ địch xung quanh và bay lên không trung trong 3 giây. Trên không, Dracula liên tục thả đàn dơi tấn công kẻ địch gần nhất trong phạm vi, mỗi lần gây 66% Sát Thương Vật Lý; trong thời gian này Dracula miễn nhiễm Sát Thương Vật Lý và không bị vật thể bay thông thường tác động, đồng thời cũng không thể dùng kỹ năng khác và đánh thường. Dracula có thể dùng lại kỹ năng này để hủy dạng dơi. Khi từ dạng dơi trở về dạng thường, Dracula còn gây thêm 95% Sát Thương Vật Lý lên kẻ địch trong phạm vi.`
+- **Chiêu Space `332301` — Nghi Lễ Máu (`Cooldown = 30000ms`, ngắt CD `6000ms`):**
+  - *Mô tả ngắn:* `Trao đổi lượng máu với mục tiêu. Trong quá trình này, cả hai không thể di chuyển hoặc tấn công. HP của bạn sẽ không bị giảm khi trao đổi với kẻ địch.`
+  - *Mô tả dài:* `Tính chất: Kỹ năng | Loại sát thương: Vật Lý | Vật thể bay: Không — Cùng mục tiêu chỉ định bước vào nghi lễ hoán đổi máu; trong thời gian này cả hai đều không thể di chuyển và tấn công. Sau 1,5 giây, tỉ lệ máu của bản thân và tỉ lệ máu của mục tiêu được hoán đổi cho nhau. Nếu mục tiêu là kẻ địch, sau nghi lễ sẽ gây lên nó ít nhất 358% Sát Thương Vật Lý. Máu của bản thân không bị giảm do hoán đổi. Đối tượng của Nghi Lễ Máu chỉ có thể là người chơi! Trong lúc chuẩn bị nghi lễ có thể bị đẩy lùi, choáng, câm lặng, khiến kỹ năng bị ngắt.`
+- **Chiêu R `332401` — Huyết Sắc Khế Ước (`Cooldown = 5000ms` khi tung / `6000ms` khi dây kết thúc):**
+  - *Mô tả ngắn:* `Hình thành kết nối với mục tiêu và liên tục đánh cắp đòn tấn công và phòng thủ sinh mệnh của mục tiêu`
+  - *Mô tả dài:* `Tính chất: Kỹ năng | Loại sát thương: Vật Lý | Vật thể bay: Không — Kỹ năng gồm hiệu ứng bị động và chủ động. Bị động: Đánh thường và kỹ năng trúng kẻ địch khiến kẻ địch mỗi giây mất 1% máu, bản thân mỗi giây hồi 1% máu, kéo dài 3 giây. Thiên phú ma cà rồng: Dracula bẩm sinh có 25% hút máu kỹ năng; máu càng thấp thì cơn khát máu càng mãnh liệt, máu giảm sẽ được thêm hút máu kỹ năng, tối đa thêm 100% hút máu kỹ năng. Chủ động: Tạo sợi xích khế ước giữa kẻ địch chỉ định và bản thân; mỗi giây Dracula đánh cắp 100% máu từ mục tiêu, đồng thời đánh cắp 10% công kích và phòng thủ của mục tiêu, kéo dài tối đa 5 giây. Khi khoảng cách hai bên vượt quá 360, xích khế ước đứt; trong 1,5 giây sau khi xích đứt, Dracula và mục tiêu vẫn chịu ảnh hưởng của khế ước. Kỹ năng chỉ bắt đầu hồi chiêu sau khi thi triển xong; khi xích khế ước còn tồn tại thì không thể dùng Nghi Lễ Máu.`
 
 ---
 
-## 2. Ánh xạ Buff / Skill ID sử dụng trong Go
+## 2. Quy tắc ưu tiên & Ngoại lệ đối chiếu
 
-| ID | Tên | Vai trò trong Go |
-| --- | --- | --- |
-| `332100` | Siêu Âm Ba | Đánh thường vật lý (`1.0x`) |
-| `332101..332103` | Huyết Sắc Khế Ước | Bộ buff bị động khi spawn |
-| `332111`, `332112` | Rút máu / Hồi máu | DOT mục tiêu & hồi `1%` MaxHP cho Dracula |
-| `332201`, `332202..332210`, `332211`, `332221` | Hắc Dực Biên Bức | Hóa dơi `3000ms`, bắn `6` đợt `0.66x`, nổ đầu `0.68x` & cuối `0.95x` |
-| `332301`, `332311`, `332313` | Tiên Huyết Nghi Thức | Khóa `1500ms` & gây `3.58x` vật lý |
-| `332401`, `332402`, `332413..332416` | Huyết Sắc Khế Ước (R) | Liên kết `5000ms`, hút `10%` công/giáp & `1.0x`/s |
+1. **Bị động `332101` ngắn vs `332401` dài (`Bị động`) + Python (`dracula_actions.py:57,169,239`):**
+   - `332101` mô tả ngắn chỉ ghi đánh thường, nhưng phần **Bị động** trong `332401` (`garage.json`) và Python (`332102` + `332103`) khẳng định **cả đánh thường lẫn kỹ năng** khi gây mất HP thực tế (`HPLoss > 0`) đều gắn `332111` (mất 1% MaxHP/s chuẩn, 3s) lên mục tiêu và `332112` (hồi 1% MaxHP/s, 3s) lên Dracula -> triển khai kích hoạt từ cả đánh thường (`332100`) và mọi kỹ năng (`E`, `Space 3.58x`, `R 1.0x`), bỏ `HealSelfMaxPct` tức thời sai lệch trước đây.
+2. **Thiên phú hút máu kỹ năng (`garage.json 332401` + Python `dracula_actions.py:55` vs XML `332101 fFixParam=0.75`):**
+   - XML `332101` ghi `fEffectValA=0.25, fFixParam=0.75` (tối đa 100%), nhưng **cả `garage.json 332401`** (`25%` + tối đa thêm `100%`) **và Python** (`0.25 + (1 - hp/max_hp)`) đều dùng tối đa `125%` -> theo đúng quy tắc ưu tiên mô tả chiêu, Go dùng `0.25 + (1 - HP/MaxHP)` (động theo HP sống lúc va chạm cho đạn dơi `332211` qua `MissingHPLifesteal: 1.0`).
+3. **Đạn dơi `332211` (`SkillTemplate 332211` cũ vs `garage.json 332201` + Python):**
+   - `SkillTemplate 332211` chứa chuỗi mô tả lạc loài cũ (`10 ghosts 129% energy`), trong khi Effect `332211` (`fAddVal=0.66, iHarmType=1`), `garage.json 332201` (`66% Sát Thương Vật Lý`), và Python đều là **đạn dơi vật lý 0.66x truy đuổi xuyên tường trong `360px`**.
+4. **Chiêu R `332401` đánh cắp Công/Thủ (`332413..416` 10% vs `332417..448` XML cũ + Effect `332411/332412`):**
+   - `garage.json 332401` ghi đánh cắp `100%` vật lý máu + `10%` công kích & phòng thủ (`iAttack`, `iArmor`), khớp hoàn toàn với Python `_loan` snapshot `10%` `PhysAttack`/`PhysArmor` của mục tiêu vào cặp `332413/332415` (tự thân) & `332414/332416` (địch) và gây `1.0x` vật lý/s (`AreaHitEvent`).
+5. **Lỗi chính tả Bot AI (`bot_tank_kits.go:1603`, `bot_tank_profiles.go:281`):**
+   - Sửa ID buff sai `331201` thành `332204` (dạng dơi E Dracula) và thêm điều kiện `!botHasBuff(332402)` trước khi bot Dracula dùng Space.
+
+---
+
+## 3. Bảng Trace Gate A (Python / XML / `garage.json` -> Go)
+
+| Cơ chế | Python (`dracula_actions.py`) & XML / `garage.json` | Go Implementation (`file:line`) | Trạng thái |
+| --- | --- | --- | --- |
+| Spawn & Passive | `on_spawn`: gắn `332101..332103`, swap slot 1 `332201` | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L273-L319) (`OnSpawn`, `OnSpawnResult`) | Khớp 100% |
+| Bị động DoT `332111` & HoT `332112` | Gắn chỉ khi `lost > 0`; `332111` (EffectType 60) rút `1%` MaxHP/s chuẩn 3 nhịp qua `applyDefenseModifiersEx(..., "true", false)` (không làm hao khiên map), `332112` (EffectType 27) hồi `1%` MaxHP/s 3 nhịp (giữ nhịp timer khi refresh) | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L1209-L1246), [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L571-L588) & [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L1901-L1914) | Khớp 100% |
+| Thiên phú Hút máu kỹ năng | `vampire = 0.25 + (1 - HP/MaxHP)` (chỉ kỹ năng, không áp dụng cho đánh thường, tắt khi chết/respawn) | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L125-L140), [battle_tick.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L3478-L3496) & [battle_tick.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L3848-L3863) (`MissingHPLifesteal` + `OwnerGen`) | Khớp 100% |
+| Đánh thường `332100` | Bắn vật lý `1.0x`, tầm cố định `408px`, tốc `583`, life `700ms`, chặn `start==dest`, không có `Lifesteal` kỹ năng, CD `BasicFireCooldownMS(ctx)` theo `game_pace.json` (`1063ms` cho `850ms`) | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L924-L950) (`Aimed(..., true)`, `BasicFireCooldownMS`) | Khớp 100% |
+| Chiêu E `332201 -> 332221` (khởi phát + buff dạng dơi) | Nổ `120px` `ExactCenter` `0.68x` vật lý (`NPCLifesteal`), gắn `332202..332210` (`332203` giảm dần tốc `+100%` `-15%/600ms`, `332205` miễn ST vật lý, `332206` chặn đạn thường, `332207 ValB=61` khóa đánh/Space/R, `332209 ValB=2` 500ms khóa hủy sớm), hủy sớm `E2` chỉ kiểm `CanCastSlot(1)` & `!batCanCancel` (không bị `ValB=12` chặn), swap slot 1 sang `332221` CD client `500ms` & server CD `8000ms` | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L910-L923), [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L952-L1023), [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L64-L137) | Khớp 100% |
+| Chiêu E 6 đợt dơi `332211` & kết thúc `0.95x` | Mỗi `500ms` lấy `live.PosX/PosY` tìm địch gần nhất **hiện hình** (`!Untargetable && !IsStructure`) trong `360px`, bắn `332211` `0.66x` đuổi `ThroughWalls=true` (`LifeMS=700`) kèm hút máu động lúc va chạm; hủy sớm `>=500ms` hoặc hết đợt 6 nổ `120px` `0.95x` + buff `332221` (500ms); chết dọn sạch không nổ `0.95x` & trả slot `332201` giữ nguyên CD 8s | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L193-L218), [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L328-L461), [battle_tick.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L1798-L1810) | Khớp 100% |
+| Chiêu Space `332301` (chuẩn bị & khóa 2 bên) | Chỉ chọn tank (địch hiện hình hoặc đồng đội) trong `264px`, cấm dùng khi đang R `linkActive`; dừng & khóa `332311` (self) và `332313` (target, bỏ qua nếu địch `CCImmune`) không cho đi/đánh `1500ms`; `OnControl` (choáng `30`, câm lặng `31/-1`, ban `35/66` mask `&4`, lưu đày `EffectType 56` như `354404`/`367303`, đẩy lùi `MoveType=1`, không ngắt bởi trói `36`) / `OnTargetDeath` / `Killed` ngắt nghi lễ -> `SkillStop 332301` & CD `6000ms` | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L1025-L1131) & [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L688-L755), [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L1860-L1877), [handler_battle.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L374-L406), [handler_battle.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L1066) & [handler_battle.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L2723) | Khớp 100% |
+| Chiêu Space hoán đổi HP & `3.58x` tối thiểu | Sau `1500ms`: tính `vampire` trước hoán đổi; đồng đội hoán đổi % HP hai chiều (`[1, MaxHP]`) không gây sát thương; địch tôn trọng death floor `359301` (`1 HP`), self giữ `max(ch, after)`, sau đó gây `3.58x` trừ đi `MinSwapOffset = loss` ngay trước `absorbSkillDamageToHeal` (`416313`) và `checkPreDamageBlockLocked` rồi mới qua HP/hút máu & `_dot` | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L493-L631), [battle_aoe.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_aoe.go#L414-L422) | Khớp 100% |
+| Chiêu R `332401` (dây `5s` + cướp `10%` công/giáp + giữ `1.5s`) | Địch tank `<=360px` hiện hình, CD `5000ms` lúc tung + gắn `332402` khóa Space/R; check dây mỗi `50ms` & nhịp `1000ms` (`5` lần): áp song phương `332413/332415` (`+10%`) & `332414/332416` (`-10%`) `PreAreaHit=true` kèm `OnRejected` (tĩnh vật `InStasis` hủy dây ngay) + `AreaHitEvent` `1.0x` (`RequireTargetBuff`) và cộng/trừ `AttrLoanFlatBonusLocked` vào cả công/giáp đạn lẫn AoE; đứt vì xa `>360`/tàng hình/hết `5s` giữ buff loan thêm `1500ms` (`loanTargetID`), đứt do chết (kể cả Tick 5 & trong `1.5s` trailing)/tĩnh/giải buff `cleanseLocked` xóa cả hai phía ngay; khi kết thúc đặt CD `6000ms` | [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L633-L897), [dracula.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula.go#L1133-L1207), [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L860-L905), [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L1828-L1858), [buff_system.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/buff_system.go#L1880-L1894), [battle_tick.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L4502), [battle_tick.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_tick.go#L4595-L4668), [battle_aoe.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_aoe.go#L8-L25), [battle_aoe.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/battle_aoe.go#L360-L368), [handler_battle.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/handler_battle.go#L739-L743) | Khớp 100% |
+
+---
+
+## 4. Kiểm chứng Gate C & Kiến trúc Engine mở rộng
+
+- **Engine dùng chung đã cập nhật (an toàn cho toàn bộ các tank khác):**
+  - `actor_behavior.go`: thêm `FireEvent.MissingHPLifesteal`, `AreaHitEvent.MinSwapOffset`, `BuffEvent.OnRejected`/`CustomFlatBonus`/`HasCustomFlatBonus`, `ActorPosSnapshot.PhysAttack`/`PhysArmor`/`InStasis`, `DelayedContext.HP`/`MaxHP`/`PhysAttack`, và interface `TargetDeathBehavior`.
+  - `buff_system.go`: hỗ trợ DoT `EffectType 60` (`332111`/`469111`) dùng `applyDefenseModifiersEx(..., "true", false)` & giữ clock khi làm mới `332111/332112`; thêm `AttrLoanFlatBonusLocked` đọc `CustomFlatBonus` vào `getEffectivePhysAttackLocked` & `getEffectiveArmorLocked` (`!energy`), bỏ `ValType == 3` khỏi `%` `AttrBonusLocked`; thêm `cleanseDraculaPeerLinksLocked` dọn cặp `332401/332402/332413..332416` (`+469*`) hai phía khi giải khống chế; thêm `case 56:` vào `IsHarmfulControlBuff` (lưu đày `354404`/`367303`); khóa di chuyển/tốc độ/kỹ năng hai phía nghi lễ `332311/332313/469311/469313`.
+  - `battle_aoe.go` & `battle_tick.go`: cộng/trừ `AttrLoanFlatBonusLocked` trong sát thương vật lý thực chiến của cả đạn (`resolveBulletAttackLocked`, `calculateDamageEx`, `calculatePhysicalRawDamageLocked`) lẫn AoE (`aoeBaseRaw`, `ApplyAreaHit`); trừ `MinSwapOffset` ngay sau `applyDefenseModifiersEx` (trước `absorbSkillDamageToHeal` `416313` & `checkPreDamageBlockLocked`), xử lý `MissingHPLifesteal` theo `OwnerGen`, giữ thời lượng `LifeMS=700` cho đạn dơi truy đuổi `332211`.
+  - `nezha.go` & `bot_tank_kits.go`: thêm `nzTriggersControlPassive` ([nezha.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/nezha.go#L878-L951)) giữ bị động `356103` của Na Tra đúng theo Python `received_control` (không bị kích hoạt oan bởi `EffectType 56`, đẩy lùi `templateID=0`, hay ban `ValB=4`); sửa nhầm lẫn `332204 -> 331205` ở nhánh Quan Vũ trong `bot_tank_kits.go:547` và `331201 -> 332204` ở nhánh Dracula `bot_tank_kits.go:1603` / `bot_tank_profiles.go:281`.
+  - `handler_battle.go`: kích hoạt `TargetDeathBehavior.OnTargetDeath` khi thành viên chết, `triggerDisplacementInterrupt` khi dính đẩy lùi `MoveType == 1`, xử lý `b.OnRejected` khi `PreAreaHit` buff bị từ chối (tĩnh vật/miễn), và truyền đầy đủ `PhysAttack/PhysArmor/BuffVersion/TargetGen/HP/MaxHP` vào `ActorContext`/`DelayedContext`.
+- **Unit tests ([dracula_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/dracula_test.go), [nezha_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/game/nezha_test.go)) — 5/5 Dracula + 5/5 Na Tra PASS:**
+  - `TestDraculaRegistrationAndSkills`, `TestDraculaPassiveDotHotDynamicVampAndEBatDefenses`, `TestDraculaSpaceRitualSwapAthenaFloorAndInterrupts` (đủ ma trận 8 loại CC), `TestDraculaRLinkStatLoansCleanseAndTetherBreak`, `TestDraculaGateDFindingRegressions` (gồm delta HP mất thật qua `ApplyAreaHit` & `TickAt` bullet khi mượn công/giáp R); cùng `TestNezhaOnControlFilterMatchesPythonReceivedControl`.
+- **Dispatch tests ([dracula_dispatch_test.go](file:///e:/Thien_Personal/bangbanggodot/server_game/handler/dracula_dispatch_test.go)) — 5/5 PASS:**
+  - `TestDraculaDispatch_EBatLockoutCancelPreserves8sCDAndDeathRevert`, `TestDraculaDispatch_EPhysicalImmuneBasicBlockLiveBatHomingAndDotHoT`, `TestDraculaDispatch_SpaceLiveSwapAthenaFloorAndPushSilenceInterrupt` (cả `MoveType=1` & `334411`, cộng `359301` kẹp sàn `1 HP`), `TestDraculaDispatch_RStatLoanBreakTrailImmediateDeathAndCooldown`, `TestDraculaDispatch_GateDFindingsCleanseStasisAndSlot0CD` (cả ranh giới `850ms` vs `1063ms` Slot 0 và tăng sát thương E thực tế dưới R loan).
+- **Trạng thái kiểm thử & Gate D:** `go build ./...` + `go test -count=1 ./...` PASS toàn repo (`bangbang-server/game 3.293s`, `bangbang-server/handler 172.461s`, `bangbang-server/protocol 0.720s`, exit 0); subagent `research` (Gate D Round 3) đã xác nhận **`APPROVED`** (`Parity: 100%`).

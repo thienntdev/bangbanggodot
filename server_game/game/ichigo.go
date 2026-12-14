@@ -60,7 +60,7 @@ type IchigoBehavior struct {
 	stepTargetID       uint32
 	stepDestX          int16
 	stepDestY          int16
-	eMarkedUntilMS map[uint32]int64
+	eMarkedUntilMS     map[uint32]int64
 
 	formPending bool
 	formAtMS    int64
@@ -100,16 +100,29 @@ func (ic *IchigoBehavior) OnSpawn(ctx *ActorContext) {
 	ic.cutTargetID = 0
 }
 
+func (ic *IchigoBehavior) IsMoveLocked(nowMS int64) bool {
+	ic.mu.Lock()
+	defer ic.mu.Unlock()
+	return ic.stepPending || ic.formPending || ic.cutActive
+}
+
 func (ic *IchigoBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	ic.mu.Lock()
 	eCnt := int8(ic.eCount)
+	eNext := uint64(ic.eNextChargeMS)
 	ic.mu.Unlock()
 	res := ActionResult{
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 0, SkillID: icBasicZangetsu, PreserveCooldown: true},
+			{SlotNo: 2, SkillID: icSkillSpace, PreserveCooldown: true},
+			{SlotNo: 10, SkillID: icSkillR, PreserveCooldown: true},
+		},
 		Cooldowns: []CooldownEvent{{
-			SlotNo:   1,
-			SkillID:  icSkillE,
-			HasCount: true,
-			Count:    eCnt,
+			SlotNo:       1,
+			SkillID:      icSkillE,
+			HasCount:     true,
+			Count:        eCnt,
+			NextChargeMS: eNext,
 		}},
 	}
 	for _, bid := range icPassiveBuffs {
@@ -158,7 +171,7 @@ func (ic *IchigoBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 
 	var res ActionResult
 	if wasEmp || wasBankai {
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icBasicZangetsu})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icBasicZangetsu, PreserveCooldown: true})
 	}
 	if wasBankai {
 		res.SlotSwaps = append(res.SlotSwaps,
@@ -180,6 +193,9 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	now := time.Now().UnixMilli()
 	isBkSp := slotNo == 2 && ic.spUpgraded && ic.bankaiUntilMS > now
 	if ctx.SlotOnCD && !isBkSp {
+		return ActionResult{}
+	}
+	if ic.stepPending || ic.formPending || ic.cutActive {
 		return ActionResult{}
 	}
 
@@ -225,8 +241,14 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			}
 			return ActionResult{
 				BypassMPCost: true,
-				SlotSwaps:    []SlotSwapEvent{{SlotNo: 0, SkillID: basicID}},
-				Buffs:        []BuffEvent{{Remove: true, TargetID: actorID, InstID: icBuffEmpower}},
+				Cooldowns: []CooldownEvent{{
+					SlotNo:        0,
+					SkillID:       basicID,
+					CooldownMS:    BasicFireCooldownMS(ctx),
+					ExactCooldown: true,
+				}},
+				SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: basicID, PreserveCooldown: true}},
+				Buffs:     []BuffEvent{{Remove: true, TargetID: actorID, InstID: icBuffEmpower}},
 				Skills: []SkillEvent{{
 					Template: icSkillSlash,
 					TargetID: actorID,
@@ -289,6 +311,12 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 408, true)
 		return ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       skill,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   skill,
 				StartX:     ctx.PosX,
@@ -402,7 +430,7 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				}},
 				SlotSwaps: []SlotSwapEvent{
 					{SlotNo: 2, SkillID: icSkillSpace, PreserveCooldown: true},
-					{SlotNo: 0, SkillID: icSkillSlash},
+					{SlotNo: 0, SkillID: icSkillSlash, PreserveCooldown: true},
 				},
 				Objects: []ObjectEvent{{
 					Template:        icObjCut,
@@ -461,12 +489,12 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		res := ActionResult{
 			MPGain: -30,
 			Cooldowns: []CooldownEvent{{
-				SlotNo:     slotNo,
+				SlotNo:     10,
 				SkillID:    icSkillR,
 				CooldownMS: 8000,
 			}},
 			SlotSwaps: []SlotSwapEvent{
-				{SlotNo: 0, SkillID: icSkillSlash},
+				{SlotNo: 0, SkillID: icSkillSlash, PreserveCooldown: true},
 			},
 			Buffs: []BuffEvent{
 				{TargetID: ctx.ActorID, TemplateID: icBuffEmpower, InstID: icBuffEmpower, Stacks: 1, DurationMS: 3000},
@@ -485,7 +513,7 @@ func (ic *IchigoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			}},
 		}
 		if upgraded {
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: slotNo, SkillID: icSkillR})
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 10, SkillID: icSkillR, PreserveCooldown: true})
 			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: icBuffBkR})
 		}
 		return res
@@ -565,7 +593,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		if ic.bankaiUntilMS > nowMs {
 			basicID = icBankaiBasic
 		}
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: basicID})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: basicID, PreserveCooldown: true})
 	}
 
 	if ic.bankaiUntilMS > 0 && nowMs >= ic.bankaiUntilMS {
@@ -573,7 +601,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		ic.rUpgraded = false
 		ic.spUpgraded = false
 		if ic.empoweredUntilMS <= nowMs {
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icBasicZangetsu})
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icBasicZangetsu, PreserveCooldown: true})
 		}
 		res.SlotSwaps = append(res.SlotSwaps,
 			SlotSwapEvent{SlotNo: 2, SkillID: icSkillSpace, PreserveCooldown: true},
@@ -581,7 +609,10 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		)
 	}
 
-	if ic.stepPending && nowMs >= ic.stepAtMS {
+	if ic.stepPending && (ctx.Controlled || ctx.Silenced) {
+		ic.stepPending = false
+		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: icSkillE})
+	} else if ic.stepPending && nowMs >= ic.stepAtMS {
 		ic.stepPending = false
 		stepAimX, stepAimY := ic.stepDestX, ic.stepDestY
 		if ic.stepTargetID != 0 {
@@ -645,7 +676,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			Speed:    0,
 			MoveType: 5,
 		})
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icSkillSlash})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: icSkillSlash, PreserveCooldown: true})
 		res.Buffs = append(res.Buffs,
 			BuffEvent{TargetID: actorID, TemplateID: icBuffEDR, InstID: icBuffEDR, Stacks: 1, DurationMS: 2000},
 			BuffEvent{TargetID: actorID, TemplateID: icBuffESpd, InstID: icBuffESpd, Stacks: 1, DurationMS: 2000},
@@ -690,7 +721,7 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			CooldownMS: 0,
 		})
 		res.SlotSwaps = append(res.SlotSwaps,
-			SlotSwapEvent{SlotNo: 0, SkillID: icSkillSlash},
+			SlotSwapEvent{SlotNo: 0, SkillID: icSkillSlash, PreserveCooldown: true},
 			SlotSwapEvent{SlotNo: 2, SkillID: icSkillBkSp, KeepServerCooldown: true},
 			SlotSwapEvent{SlotNo: 10, SkillID: icSkillBkR},
 		)
@@ -749,9 +780,9 @@ func (ic *IchigoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			ic.cutActive = false
 			for _, bid := range icCutSelfBuffs {
 				res.Buffs = append(res.Buffs, BuffEvent{
-					Remove:     true,
-					TargetID:   ctx.ActorID,
-					InstID:     bid,
+					Remove:   true,
+					TargetID: ctx.ActorID,
+					InstID:   bid,
 				})
 			}
 		}

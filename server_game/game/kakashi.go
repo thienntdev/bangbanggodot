@@ -40,6 +40,23 @@ const (
 var kkPassiveBuffs = []uint32{330101, 330102, 330103}
 var kkSubBuffs = []uint32{330131, 330132, 330133, 330135}
 
+type kkBorrowSession struct {
+	id            uint64
+	beh           ActorBehavior
+	tankID        uint32
+	donorSkillID  uint32
+	e1Cast        bool
+	hasFollowup   bool
+	pendingChains int
+	slotClosed    bool
+	expiresAtMS   int64
+}
+
+var (
+	_ ControlBehavior = (*KakashiBehavior)(nil)
+	_ MoveLockable    = (*KakashiBehavior)(nil)
+)
+
 // KakashiBehavior implements TankID 10000055 (Kakashi / KakashiActions).
 type KakashiBehavior struct {
 	DefaultBehavior
@@ -74,6 +91,9 @@ type KakashiBehavior struct {
 	kamuiObj2ID      uint32
 	kamuiTargets     map[uint32]bool
 
+	borrowSerial      uint64
+	slotBorrow        *kkBorrowSession
+	liveBorrows       []*kkBorrowSession
 	borrowedBeh       ActorBehavior
 	borrowedTankID    uint32
 	borrowedSkillID   uint32
@@ -107,6 +127,9 @@ func (k *KakashiBehavior) OnSpawn(ctx *ActorContext) {
 	k.kamuiObj1ID = 0
 	k.kamuiObj2ID = 0
 	k.kamuiTargets = nil
+	k.slotBorrow = nil
+	k.liveBorrows = nil
+	k.borrowSerial = 0
 	k.borrowedBeh = nil
 	k.borrowedTankID = 0
 	k.borrowedSkillID = 0
@@ -115,8 +138,41 @@ func (k *KakashiBehavior) OnSpawn(ctx *ActorContext) {
 	k.borrowTickUntilMS = 0
 }
 
+func (k *KakashiBehavior) IsMoveLocked(nowMS int64) bool {
+	k.mu.Lock()
+	var locked bool
+	locked = k.readyUntilMS > nowMS || k.vanishUntilMS > nowMS || k.dashUntilMS > nowMS
+	var behes []ActorBehavior
+	if !locked {
+		if k.slotBorrow != nil && !k.slotBorrow.slotClosed && k.slotBorrow.beh != nil {
+			behes = append(behes, k.slotBorrow.beh)
+		}
+		for _, s := range k.liveBorrows {
+			if s != nil && s != k.slotBorrow && s.beh != nil && nowMS < s.expiresAtMS {
+				behes = append(behes, s.beh)
+			}
+		}
+	}
+	k.mu.Unlock()
+	if locked {
+		return true
+	}
+	for _, beh := range behes {
+		if ml, ok := beh.(MoveLockable); ok && ml.IsMoveLocked(nowMS) {
+			return true
+		}
+	}
+	return false
+}
+
 func (k *KakashiBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
-	var res ActionResult
+	res := ActionResult{
+		SlotSwaps: []SlotSwapEvent{
+			{SlotNo: 0, SkillID: kkBasicDart, PreserveCooldown: true},
+			{SlotNo: 1, SkillID: kkSkillE, PreserveCooldown: true},
+			{SlotNo: 2, SkillID: kkSkillSpace, PreserveCooldown: true},
+		},
+	}
 	for _, bid := range kkPassiveBuffs {
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID:   ctx.ActorID,
@@ -145,6 +201,14 @@ func (k *KakashiBehavior) triggerSubstitute(ctx *ActorContext, now int64, lethal
 		k.passiveCDUntilMS = now + 30000
 	}
 	k.stealthUntilMS = now + 2500
+	woodHP := ctx.MaxHP
+	if woodHP <= 0 {
+		if ctx.Config != nil && ctx.Config.HP > 0 {
+			woodHP = ctx.Config.HP
+		} else {
+			woodHP = 3000
+		}
+	}
 	res := ActionResult{
 		ImmuneMS:  500,
 		CleanseCC: lethal,
@@ -157,13 +221,19 @@ func (k *KakashiBehavior) triggerSubstitute(ctx *ActorContext, now int64, lethal
 			DestY:    ctx.PosY,
 		}},
 		Objects: []ObjectEvent{{
-			Template:        kkObjWood,
-			PosX:            ctx.PosX,
-			PosY:            ctx.PosY,
-			Camp:            ctx.Camp,
-			OwnerID:         ctx.ActorID,
-			LifeMS:          2500,
-			DestroyOnExpire: true,
+			Template:         kkObjWood,
+			ObjectKind:       5,
+			PosX:             ctx.PosX,
+			PosY:             ctx.PosY,
+			Camp:             ctx.Camp,
+			OwnerID:          ctx.ActorID,
+			LifeMS:           2500,
+			DestroyOnExpire:  true,
+			RegisterNPC:      true,
+			SpawnHP:          woodHP,
+			SpawnMaxHP:       woodHP,
+			SpawnArmor:       int32(ctx.PhysArmor),
+			SpawnEnergyArmor: int32(ctx.EnergyArmor),
 		}},
 	}
 	for _, bid := range kkSubBuffs {
@@ -251,6 +321,7 @@ func (k *KakashiBehavior) kamuiCleanupLocked(actorID uint32, explode bool) Actio
 			PreserveCooldown: true,
 		})
 		res.Buffs = append(res.Buffs,
+			BuffEvent{Remove: true, TargetID: actorID, InstID: kkBuffKmDR},
 			BuffEvent{Remove: true, TargetID: actorID, InstID: kkBuffKmSwap},
 			BuffEvent{Remove: true, TargetID: actorID, InstID: kkBuffKmLock},
 		)
@@ -259,16 +330,16 @@ func (k *KakashiBehavior) kamuiCleanupLocked(actorID uint32, explode bool) Actio
 }
 
 // raikiriExplosion builds the collision visual (330411) and 144px radial AOE + knockback for R (330401).
-func (k *KakashiBehavior) raikiriExplosion(actorID, targetID uint32, endX, endY int16) ActionResult {
+func (k *KakashiBehavior) raikiriExplosion(actorID, targetID uint32, stopX, stopY, impactX, impactY int16) ActionResult {
 	var skills []SkillEvent
 	if targetID != 0 {
 		skills = []SkillEvent{{
 			Template: kkSkillRImpact,
 			TargetID: targetID,
-			StartX:   endX,
-			StartY:   endY,
-			DestX:    endX,
-			DestY:    endY,
+			StartX:   stopX,
+			StartY:   stopY,
+			DestX:    impactX,
+			DestY:    impactY,
 		}}
 	}
 	return ActionResult{
@@ -277,10 +348,10 @@ func (k *KakashiBehavior) raikiriExplosion(actorID, targetID uint32, endX, endY 
 			{
 				Shape:                    "circle",
 				Template:                 kkSkillR,
-				StartX:                   endX,
-				StartY:                   endY,
-				DestX:                    endX,
-				DestY:                    endY,
+				StartX:                   stopX,
+				StartY:                   stopY,
+				DestX:                    stopX,
+				DestY:                    stopY,
 				Radius:                   144,
 				School:                   "energy",
 				DamageMult:               1.75,
@@ -295,10 +366,10 @@ func (k *KakashiBehavior) raikiriExplosion(actorID, targetID uint32, endX, endY 
 			{
 				Shape:      "circle",
 				Template:   kkSkillR,
-				StartX:     endX,
-				StartY:     endY,
-				DestX:      endX,
-				DestY:      endY,
+				StartX:     stopX,
+				StartY:     stopY,
+				DestX:      stopX,
+				DestY:      stopY,
 				Radius:     144,
 				School:     "true",
 				DamageMult: 0.50,
@@ -307,40 +378,34 @@ func (k *KakashiBehavior) raikiriExplosion(actorID, targetID uint32, endX, endY 
 	}
 }
 
-// findFirstDashEnemy finds the closest living enemy within contact radius along (sx,sy)->(dx,dy).
-func findFirstDashEnemy(ctx *ActorContext, sx, sy, dx, dy int16, hitRadius float64) (uint32, int16, int16, bool) {
-	if ctx == nil || len(ctx.Actors) == 0 {
+// findImmediateDashEnemy checks only targets already overlapping Kakashi (<= hitRadius) at cast start.
+func findImmediateDashEnemy(ctx *ActorContext, hitRadius float64) (uint32, int16, int16, bool) {
+	if ctx == nil {
 		return 0, 0, 0, false
 	}
-	segX := float64(dx - sx)
-	segY := float64(dy - sy)
-	segLenSq := segX*segX + segY*segY
-	if segLenSq <= 0 {
-		return 0, 0, 0, false
-	}
-	bestT := 2.0
+	bestDist := hitRadius + 0.001
 	var bestID uint32
 	var bx, by int16
 	for _, a := range ctx.Actors {
-		if !a.Alive || a.ID == ctx.ActorID || a.Camp == ctx.Camp {
+		if !a.Alive || a.ID == ctx.ActorID || a.Camp == ctx.Camp || a.Untargetable || a.InStasis {
 			continue
 		}
-		apX := float64(a.X - sx)
-		apY := float64(a.Y - sy)
-		t := (apX*segX + apY*segY) / segLenSq
-		if t < 0 {
-			t = 0
-		} else if t > 1 {
-			t = 1
-		}
-		cx := float64(sx) + t*segX
-		cy := float64(sy) + t*segY
-		d := math.Hypot(float64(a.X)-cx, float64(a.Y)-cy)
-		if d <= hitRadius && t < bestT {
-			bestT = t
+		d := math.Hypot(float64(a.X-ctx.PosX), float64(a.Y-ctx.PosY))
+		if d < bestDist {
+			bestDist = d
 			bestID = a.ID
-			bx = int16(math.Round(cx))
-			by = int16(math.Round(cy))
+			bx, by = a.X, a.Y
+		}
+	}
+	for _, n := range ctx.NPCs {
+		if !n.Alive || n.Camp == ctx.Camp || n.Untargetable || n.InStasis || n.IsStructure || !n.IsCombatTarget {
+			continue
+		}
+		d := math.Hypot(float64(n.X-ctx.PosX), float64(n.Y-ctx.PosY))
+		if d < bestDist {
+			bestDist = d
+			bestID = n.ID
+			bx, by = n.X, n.Y
 		}
 	}
 	if bestID == 0 {
@@ -349,13 +414,435 @@ func findFirstDashEnemy(ctx *ActorContext, sx, sy, dx, dy int16, hitRadius float
 	return bestID, bx, by, true
 }
 
+func mergeKakashiActionResult(dst, src *ActionResult) {
+	if src == nil || !src.HasEffects() {
+		return
+	}
+	dst.Fires = append(dst.Fires, src.Fires...)
+	dst.AreaHits = append(dst.AreaHits, src.AreaHits...)
+	dst.Skills = append(dst.Skills, src.Skills...)
+	dst.Moves = append(dst.Moves, src.Moves...)
+	dst.Cooldowns = append(dst.Cooldowns, src.Cooldowns...)
+	dst.Buffs = append(dst.Buffs, src.Buffs...)
+	dst.SlotSwaps = append(dst.SlotSwaps, src.SlotSwaps...)
+	dst.Objects = append(dst.Objects, src.Objects...)
+	dst.Delayed = append(dst.Delayed, src.Delayed...)
+	dst.Shields = append(dst.Shields, src.Shields...)
+	dst.Heals = append(dst.Heals, src.Heals...)
+	dst.TargetSetHPs = append(dst.TargetSetHPs, src.TargetSetHPs...)
+	dst.CooldownPcts = append(dst.CooldownPcts, src.CooldownPcts...)
+	dst.SkillStops = append(dst.SkillStops, src.SkillStops...)
+	dst.TargetMPs = append(dst.TargetMPs, src.TargetMPs...)
+	dst.AbsorbWaves = append(dst.AbsorbWaves, src.AbsorbWaves...)
+	dst.DashImpacts = append(dst.DashImpacts, src.DashImpacts...)
+	dst.EraseProjectiles = append(dst.EraseProjectiles, src.EraseProjectiles...)
+	dst.TargetImmunes = append(dst.TargetImmunes, src.TargetImmunes...)
+	dst.FreezeCooldownTargetIDs = append(dst.FreezeCooldownTargetIDs, src.FreezeCooldownTargetIDs...)
+	dst.UnfreezeCooldownTargetIDs = append(dst.UnfreezeCooldownTargetIDs, src.UnfreezeCooldownTargetIDs...)
+	dst.CleanseTargetIDs = append(dst.CleanseTargetIDs, src.CleanseTargetIDs...)
+	dst.PrivateFrames = append(dst.PrivateFrames, src.PrivateFrames...)
+	dst.ExpiredBullets = append(dst.ExpiredBullets, src.ExpiredBullets...)
+	dst.MPGain += src.MPGain
+	dst.HealSelfMaxPct += src.HealSelfMaxPct
+	dst.HealSelfMissingPct += src.HealSelfMissingPct
+	dst.HealSelfFlat += src.HealSelfFlat
+	if src.SetSelfHP > 0 {
+		dst.SetSelfHP = src.SetSelfHP
+	}
+	if src.CleanseCC {
+		dst.CleanseCC = true
+	}
+	if src.ClearImmune {
+		dst.ClearImmune = true
+	}
+	if src.ImmuneMS > dst.ImmuneMS {
+		dst.ImmuneMS = src.ImmuneMS
+	}
+	if src.ClearDamageReduce {
+		dst.ClearDamageReduce = true
+	}
+	if src.DamageReduceMS > dst.DamageReduceMS {
+		dst.DamageReduceMS = src.DamageReduceMS
+		dst.DamageReducePct = src.DamageReducePct
+	}
+}
+
+func (k *KakashiBehavior) syncBorrowMirrorLocked() {
+	if k.slotBorrow != nil && !k.slotBorrow.slotClosed {
+		k.borrowedBeh = k.slotBorrow.beh
+		k.borrowedTankID = k.slotBorrow.tankID
+		k.borrowedSkillID = k.slotBorrow.donorSkillID
+		k.borrowedUsed = k.slotBorrow.e1Cast && !k.slotBorrow.hasFollowup && k.slotBorrow.pendingChains == 0
+		return
+	}
+	k.borrowedUsed = true
+	if n := len(k.liveBorrows); n > 0 && k.liveBorrows[n-1] != nil {
+		last := k.liveBorrows[n-1]
+		k.borrowedBeh = last.beh
+		k.borrowedTankID = last.tankID
+		k.borrowedSkillID = last.donorSkillID
+		return
+	}
+	k.borrowedBeh = nil
+	k.borrowedTankID = 0
+	k.borrowedSkillID = 0
+}
+
+func (k *KakashiBehavior) activeBorrowSessionsLocked() []*kkBorrowSession {
+	if k.slotBorrow == nil && len(k.liveBorrows) == 0 {
+		return nil
+	}
+	seen := make(map[*kkBorrowSession]bool, len(k.liveBorrows)+1)
+	var out []*kkBorrowSession
+	if k.slotBorrow != nil {
+		seen[k.slotBorrow] = true
+		out = append(out, k.slotBorrow)
+	}
+	for _, s := range k.liveBorrows {
+		if s != nil && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (k *KakashiBehavior) finalizeBorrowSlotLocked(actorID uint32, s *kkBorrowSession, res *ActionResult, now int64, addSwap bool) {
+	if s == nil || s.slotClosed {
+		return
+	}
+	s.slotClosed = true
+	s.hasFollowup = false
+	if k.slotBorrow == s {
+		k.slotBorrow = nil
+	}
+	remCD := uint32(0)
+	if k.borrowCDUntilMS > now {
+		remCD = uint32(k.borrowCDUntilMS - now)
+	}
+	if addSwap {
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+			SlotNo:             1,
+			SkillID:            kkSkillE,
+			CooldownMS:         remCD,
+			PreserveCooldown:   false,
+			KeepServerCooldown: true,
+		})
+	}
+	res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+		SlotNo:        1,
+		SkillID:       kkSkillE,
+		CooldownMS:    remCD,
+		ExactCooldown: true,
+		ClearCooldown: remCD == 0,
+		ServerOnly:    true,
+	})
+	hasRemoveCopied := false
+	for _, bf := range res.Buffs {
+		if bf.Remove && bf.TargetID == actorID && (bf.InstID == kkBuffECopied || bf.TemplateID == kkBuffECopied) {
+			hasRemoveCopied = true
+			break
+		}
+	}
+	if !hasRemoveCopied {
+		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: actorID, InstID: kkBuffECopied})
+	}
+	k.syncBorrowMirrorLocked()
+}
+
+func canAsyncFollowupTank(tankID uint32) bool {
+	switch tankID {
+	case 10000070, 10000075: // Deadpool (bullet hit unlocks E2), Lu Bu (50ms Delayed -> AreaHit unlocks E2)
+		return true
+	}
+	return false
+}
+
+// sanitizeBorrowedSessionLocked rewrites donor slot 1 cooldowns/swaps into Kakashi's E (330201),
+// preserves Kakashi's copy cooldown, and recursively wraps donor async callbacks.
+func (k *KakashiBehavior) sanitizeBorrowedSessionLocked(actorID uint32, s *kkBorrowSession, res ActionResult, now int64, holdAsync bool) ActionResult {
+	if s == nil {
+		return res
+	}
+	remCD := uint32(0)
+	if k.borrowCDUntilMS > now {
+		remCD = uint32(k.borrowCDUntilMS - now)
+	}
+
+	filteredCD := make([]CooldownEvent, 0, len(res.Cooldowns))
+	for _, cd := range res.Cooldowns {
+		if cd.SlotNo != 1 && cd.SlotNo != 3 {
+			filteredCD = append(filteredCD, cd)
+		}
+	}
+	res.Cooldowns = filteredCD
+
+	hasReturnSwap := false
+	outSwaps := make([]SlotSwapEvent, 0, len(res.SlotSwaps))
+	for _, sw := range res.SlotSwaps {
+		if sw.SlotNo != 1 {
+			outSwaps = append(outSwaps, sw)
+			continue
+		}
+		if s.slotClosed {
+			// Slot 1 already reverted to Kakashi's 330201 (e.g., StoneGod auto-emerge at +4s after 3s timeout swap);
+			// strip late donor slot-1 swaps.
+			continue
+		}
+		if sw.SkillID != 0 && sw.SkillID != s.donorSkillID && sw.SkillID != kkSkillE {
+			s.hasFollowup = true
+			sw.PreserveCooldown = false
+			sw.KeepServerCooldown = true
+			outSwaps = append(outSwaps, sw)
+		} else {
+			hasReturnSwap = true
+			sw.SkillID = kkSkillE
+			sw.CooldownMS = remCD
+			sw.PreserveCooldown = false
+			sw.KeepServerCooldown = true
+			outSwaps = append(outSwaps, sw)
+		}
+	}
+	res.SlotSwaps = outSwaps
+
+	trackPending := !s.slotClosed && !hasReturnSwap && (s.hasFollowup || holdAsync || canAsyncFollowupTank(s.tankID))
+	if len(res.Delayed) > 0 {
+		wrapped := make([]DelayedAction, 0, len(res.Delayed))
+		for _, da := range res.Delayed {
+			orig := da
+			countsPending := trackPending
+			if countsPending {
+				s.pendingChains++
+			}
+			runWrapped := func(live *DelayedContext) ActionResult {
+				var inner ActionResult
+				if orig.RunEx != nil {
+					inner = orig.RunEx(live)
+				} else if orig.Run != nil {
+					inner = orig.Run()
+				}
+				k.mu.Lock()
+				defer k.mu.Unlock()
+				if countsPending && s.pendingChains > 0 {
+					s.pendingChains--
+				}
+				return k.sanitizeBorrowedSessionLocked(actorID, s, inner, time.Now().UnixMilli(), countsPending)
+			}
+			wrapped = append(wrapped, DelayedAction{
+				DelayMS:     orig.DelayMS,
+				RunEvenDead: orig.RunEvenDead,
+				Run:         func() ActionResult { return runWrapped(nil) },
+				RunEx:       runWrapped,
+			})
+		}
+		res.Delayed = wrapped
+	}
+
+	if len(res.AreaHits) > 0 {
+		for idx := range res.AreaHits {
+			ah := &res.AreaHits[idx]
+			if ah.OnAreaHit != nil {
+				origHit := ah.OnAreaHit
+				countsPending := trackPending
+				if countsPending {
+					s.pendingChains++
+				}
+				ah.OnAreaHit = func(hitCount int) ActionResult {
+					inner := origHit(hitCount)
+					k.mu.Lock()
+					defer k.mu.Unlock()
+					if countsPending && s.pendingChains > 0 {
+						s.pendingChains--
+					}
+					return k.sanitizeBorrowedSessionLocked(actorID, s, inner, time.Now().UnixMilli(), countsPending)
+				}
+			}
+			if ah.OnAreaHitHPLoss != nil {
+				orig := ah.OnAreaHitHPLoss
+				ah.OnAreaHitHPLoss = func(hpHits int) ActionResult {
+					inner := orig(hpHits)
+					k.mu.Lock()
+					defer k.mu.Unlock()
+					return k.sanitizeBorrowedSessionLocked(actorID, s, inner, time.Now().UnixMilli(), false)
+				}
+			}
+			if ah.OnAreaHitTargets != nil {
+				orig := ah.OnAreaHitTargets
+				ah.OnAreaHitTargets = func(targets []uint32) ActionResult {
+					inner := orig(targets)
+					k.mu.Lock()
+					defer k.mu.Unlock()
+					return k.sanitizeBorrowedSessionLocked(actorID, s, inner, time.Now().UnixMilli(), false)
+				}
+			}
+			if ah.OnAreaHitMonsters != nil {
+				orig := ah.OnAreaHitMonsters
+				ah.OnAreaHitMonsters = func(monsters []uint32) ActionResult {
+					inner := orig(monsters)
+					k.mu.Lock()
+					defer k.mu.Unlock()
+					return k.sanitizeBorrowedSessionLocked(actorID, s, inner, time.Now().UnixMilli(), false)
+				}
+			}
+			if ah.OnTargetHitResult != nil {
+				orig := ah.OnTargetHitResult
+				ah.OnTargetHitResult = func(outcomes []AreaTargetOutcome) ActionResult {
+					inner := orig(outcomes)
+					k.mu.Lock()
+					defer k.mu.Unlock()
+					return k.sanitizeBorrowedSessionLocked(actorID, s, inner, time.Now().UnixMilli(), false)
+				}
+			}
+		}
+	}
+
+	if len(res.DashImpacts) > 0 {
+		for idx := range res.DashImpacts {
+			di := &res.DashImpacts[idx]
+			countsPending := !di.SkipOnMiss && trackPending
+			if di.OnImpact != nil {
+				orig := di.OnImpact
+				if countsPending {
+					s.pendingChains++
+				}
+				di.OnImpact = func(ix, iy, sx, sy int16) ActionResult {
+					inner := orig(ix, iy, sx, sy)
+					k.mu.Lock()
+					defer k.mu.Unlock()
+					if countsPending && s.pendingChains > 0 {
+						s.pendingChains--
+					}
+					return k.sanitizeBorrowedSessionLocked(actorID, s, inner, time.Now().UnixMilli(), countsPending)
+				}
+			}
+			if di.OnImpactTarget != nil {
+				orig := di.OnImpactTarget
+				if countsPending && di.OnImpact == nil {
+					s.pendingChains++
+				}
+				di.OnImpactTarget = func(tid uint32, ix, iy, sx, sy int16) ActionResult {
+					inner := orig(tid, ix, iy, sx, sy)
+					k.mu.Lock()
+					defer k.mu.Unlock()
+					if countsPending && di.OnImpact == nil && s.pendingChains > 0 {
+						s.pendingChains--
+					}
+					return k.sanitizeBorrowedSessionLocked(actorID, s, inner, time.Now().UnixMilli(), countsPending)
+				}
+			}
+		}
+	}
+
+	// Bullet-based E2 recast unlock (Deadpool E1 344201 -> OnBulletHit unlocks 344202):
+	// keep slotBorrow open until bullet hits or finishes flying.
+	if holdAsync && s.tankID == dpTankID && len(res.Fires) > 0 && !s.slotClosed && !s.hasFollowup && !hasReturnSwap {
+		for idx := range res.Fires {
+			fe := &res.Fires[idx]
+			if fe.Template != dpSkillE1 {
+				continue
+			}
+			origEnd := fe.OnEnd
+			origBlocked := fe.OnBlocked
+			s.pendingChains++
+			settled := false
+			settleOnce := func() ActionResult {
+				k.mu.Lock()
+				defer k.mu.Unlock()
+				if !settled {
+					settled = true
+					if s.pendingChains > 0 {
+						s.pendingChains--
+					}
+				}
+				return k.sanitizeBorrowedSessionLocked(actorID, s, ActionResult{}, time.Now().UnixMilli(), false)
+			}
+			fe.OnEnd = func(ex, ey int16) ActionResult {
+				var inner ActionResult
+				if origEnd != nil {
+					inner = origEnd(ex, ey)
+				}
+				resSettle := settleOnce()
+				mergeKakashiActionResult(&inner, &resSettle)
+				return inner
+			}
+			fe.OnBlocked = func() ActionResult {
+				var inner ActionResult
+				if origBlocked != nil {
+					inner = origBlocked()
+				}
+				resSettle := settleOnce()
+				mergeKakashiActionResult(&inner, &resSettle)
+				return inner
+			}
+		}
+	}
+
+	if hasReturnSwap {
+		k.finalizeBorrowSlotLocked(actorID, s, &res, now, false)
+	} else if !s.slotClosed && !s.hasFollowup && s.pendingChains == 0 {
+		// Top E1 cast (no followup/async chain like TimeHunter/IronMan) OR final async E1/E2 settlement with no followup.
+		k.finalizeBorrowSlotLocked(actorID, s, &res, now, true)
+	} else {
+		k.syncBorrowMirrorLocked()
+	}
+	return res
+}
+
+// finishThunderLocked executes the 50ms Thunder windup completion or CC cancel.
+func (k *KakashiBehavior) finishThunderLocked(actorID uint32, camp uint8, startX, startY, lx, ly int16, ep uint64, controlled bool) ActionResult {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.epoch != ep {
+		return ActionResult{}
+	}
+	k.readyUntilMS = 0
+	k.readySkill = 0
+	if controlled {
+		return ActionResult{
+			SkillStops: []SkillStopEvent{{CasterID: actorID, SkillID: kkSkillThunder}},
+		}
+	}
+	tNow := time.Now().UnixMilli()
+	k.vanishUntilMS = tNow + 500
+	k.thunderPending = true
+	k.thunderAtMS = tNow + 500
+	k.thunderX = lx
+	k.thunderY = ly
+	return ActionResult{
+		ImmuneMS: 500,
+		Moves: []MoveEvent{{
+			TargetID: 0,
+			DestX:    lx,
+			DestY:    ly,
+			Speed:    0,
+			MoveType: 5,
+		}},
+		Buffs: []BuffEvent{
+			{TargetID: actorID, TemplateID: kkBuffThVanish, InstID: kkBuffThVanish, Stacks: 1, DurationMS: 500},
+		},
+		Objects: []ObjectEvent{
+			{Template: kkObjThStart, PosX: startX, PosY: startY, Camp: camp, OwnerID: actorID, LifeMS: 700, DestroyOnExpire: true},
+			{Template: kkObjThEnd, PosX: lx, PosY: ly, Camp: camp, OwnerID: actorID, LifeMS: 500, DestroyOnExpire: true},
+		},
+		Skills: []SkillEvent{{
+			Template: kkSkillThunder,
+			TargetID: actorID,
+			StartX:   startX,
+			StartY:   startY,
+			DestX:    lx,
+			DestY:    ly,
+			Ready:    0,
+		}},
+	}
+}
+
 func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
 	now := time.Now().UnixMilli()
 	isEarlyClose := slotNo == 2 && k.kamuiActive
-	isBorrowedCast := slotNo == 1 && k.borrowedBeh != nil && !k.borrowedUsed
+	isBorrowedCast := slotNo == 1 && k.slotBorrow != nil && !k.slotBorrow.slotClosed
 	if ctx.SlotOnCD && !isEarlyClose && !isBorrowedCast {
 		return ActionResult{}
 	}
@@ -379,9 +866,18 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			k.readyUntilMS = now + 50
 			k.readySkill = kkSkillThunder
 
+			thunderFn := func(live *DelayedContext) ActionResult {
+				return k.finishThunderLocked(actorID, camp, startX, startY, lx, ly, ep, live != nil && live.Controlled)
+			}
 			res := ActionResult{
 				BypassMPCost: true,
-				SlotSwaps:    []SlotSwapEvent{{SlotNo: 0, SkillID: kkBasicDart}},
+				Cooldowns: []CooldownEvent{{
+					SlotNo:        0,
+					SkillID:       kkBasicDart,
+					CooldownMS:    BasicFireCooldownMS(ctx),
+					ExactCooldown: true,
+				}},
+				SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkBasicDart, PreserveCooldown: true}},
 				Moves: []MoveEvent{{
 					TargetID: 0,
 					DestX:    startX,
@@ -406,47 +902,8 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				}},
 				Delayed: []DelayedAction{{
 					DelayMS: 50,
-					Run: func() ActionResult {
-						k.mu.Lock()
-						defer k.mu.Unlock()
-						if k.epoch != ep {
-							return ActionResult{}
-						}
-						tNow := time.Now().UnixMilli()
-						k.readyUntilMS = 0
-						k.readySkill = 0
-						k.vanishUntilMS = tNow + 500
-						k.thunderPending = true
-						k.thunderAtMS = tNow + 500
-						k.thunderX = lx
-						k.thunderY = ly
-						return ActionResult{
-							ImmuneMS: 500,
-							Moves: []MoveEvent{{
-								TargetID: 0,
-								DestX:    lx,
-								DestY:    ly,
-								Speed:    0,
-								MoveType: 5,
-							}},
-							Buffs: []BuffEvent{
-								{TargetID: actorID, TemplateID: kkBuffThVanish, InstID: kkBuffThVanish, Stacks: 1, DurationMS: 500},
-							},
-							Objects: []ObjectEvent{
-								{Template: kkObjThStart, PosX: startX, PosY: startY, Camp: camp, OwnerID: actorID, LifeMS: 700, DestroyOnExpire: true},
-								{Template: kkObjThEnd, PosX: lx, PosY: ly, Camp: camp, OwnerID: actorID, LifeMS: 500, DestroyOnExpire: true},
-							},
-							Skills: []SkillEvent{{
-								Template: kkSkillThunder,
-								TargetID: actorID,
-								StartX:   startX,
-								StartY:   startY,
-								DestX:    lx,
-								DestY:    ly,
-								Ready:    0,
-							}},
-						}
-					},
+					Run:     func() ActionResult { return thunderFn(nil) },
+					RunEx:   thunderFn,
 				}},
 			}
 			k.appendBreakStealth(ctx, now, &res)
@@ -456,6 +913,12 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 408, false)
 		res := ActionResult{
 			BypassMPCost: true,
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       kkBasicDart,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   kkBasicDart,
 				StartX:     ctx.PosX,
@@ -472,68 +935,54 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		return res
 
 	case 1:
-		// Execute previously borrowed E skill (supports multi-stage E1 -> E2 swaps)
-		if k.borrowedBeh != nil && !k.borrowedUsed {
+		// Execute previously borrowed E skill (supports multi-stage E1 -> E2 swaps and lingering borrows)
+		if k.slotBorrow != nil && !k.slotBorrow.slotClosed {
+			sess := k.slotBorrow
+			// While E1 has been cast and async follow-up hasn't unlocked (e.g. Lu Bu 50ms windup), reject duplicate presses.
+			if sess.e1Cast && !sess.hasFollowup {
+				return ActionResult{}
+			}
+			wasE1 := !sess.e1Cast
+			hadFollowup := sess.hasFollowup
+
 			borrowedCtx := *ctx
-			borrowedCtx.TankID = k.borrowedTankID
+			borrowedCtx.TankID = sess.tankID
 			borrowedCtx.Config = ctx.Config // borrowed_e.py: retain Kakashi's stats
 			borrowedCtx.SlotOnCD = false
-			res := k.borrowedBeh.OnUseSkill(&borrowedCtx, 1, targetID, destX, destY)
+			borrowedCtx.IsBorrowed = true
+			res := sess.beh.OnUseSkill(&borrowedCtx, 1, targetID, destX, destY)
 			if !res.HasEffects() {
 				return ActionResult{}
 			}
-			k.borrowTickUntilMS = now + 4000
-			k.empoweredUntilMS = now + 2500
-			res.BypassMPCost = true
-			res.BypassCooldown = true
 
-			remCD := uint32(0)
-			if k.borrowCDUntilMS > now {
-				remCD = uint32(k.borrowCDUntilMS - now)
+			sess.e1Cast = true
+			if hadFollowup {
+				// Consuming E2 ends the follow-up readiness until/unless donor returns another follow-up swap.
+				sess.hasFollowup = false
 			}
-			filteredCD := make([]CooldownEvent, 0, len(res.Cooldowns))
-			for _, cd := range res.Cooldowns {
-				if cd.SlotNo != 1 {
-					filteredCD = append(filteredCD, cd)
-				}
+			sess.expiresAtMS = now + 6000
+			if sess.expiresAtMS > k.borrowTickUntilMS {
+				k.borrowTickUntilMS = sess.expiresAtMS
 			}
-			res.Cooldowns = filteredCD
-
-			hasFollowupSwap := false
-			for idx, sw := range res.SlotSwaps {
-				if sw.SlotNo == 1 {
-					if sw.SkillID != 0 && sw.SkillID != k.borrowedSkillID && sw.SkillID != kkSkillE {
-						hasFollowupSwap = true
-					} else {
-						res.SlotSwaps[idx].SkillID = kkSkillE
-						res.SlotSwaps[idx].CooldownMS = remCD
-					}
-				}
-			}
-
-			if !hasFollowupSwap {
-				k.borrowedUsed = true
-				hasReturnSwap := false
-				for _, sw := range res.SlotSwaps {
-					if sw.SlotNo == 1 {
-						hasReturnSwap = true
+			if wasE1 {
+				alreadyLive := false
+				for _, ls := range k.liveBorrows {
+					if ls == sess {
+						alreadyLive = true
 						break
 					}
 				}
-				if !hasReturnSwap {
-					res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
-						SlotNo:     1,
-						SkillID:    kkSkillE,
-						CooldownMS: remCD,
-					})
-					k.borrowedBeh = nil
-					k.borrowedTankID = 0
-					k.borrowedSkillID = 0
+				if !alreadyLive {
+					k.liveBorrows = append(k.liveBorrows, sess)
 				}
-				res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, InstID: kkBuffECopied})
 			}
 
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkSkillThunder})
+			k.empoweredUntilMS = now + 2500
+			res.BypassMPCost = true
+			res.BypassCooldown = true
+			res = k.sanitizeBorrowedSessionLocked(ctx.ActorID, sess, res, now, hadFollowup || (wasE1 && canAsyncFollowupTank(sess.tankID)))
+
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkSkillThunder, PreserveCooldown: true})
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500,
 			})
@@ -561,12 +1010,12 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		}
 
 		k.empoweredUntilMS = now + 2500
-		k.borrowCDUntilMS = now + 10000
+		k.borrowCDUntilMS = now + int64(ScaleCooldownMS(10000, ctx.CDRPct))
 		res := ActionResult{
 			Buffs: []BuffEvent{
 				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
 			},
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkSkillThunder}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkSkillThunder, PreserveCooldown: true}},
 			Skills: []SkillEvent{{
 				Template: kkSkillE,
 				TargetID: targetID,
@@ -592,14 +1041,24 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				spawnCtx := *ctx
 				spawnCtx.TankID = targetTankID
 				spawnCtx.Config = donorCfg
+				spawnCtx.IsBorrowed = true
 				beh.OnSpawn(&spawnCtx)
-				k.borrowedBeh = beh
-				k.borrowedTankID = targetTankID
-				k.borrowedSkillID = targetE
-				k.borrowedUsed = false
+
+				k.borrowSerial++
+				sess := &kkBorrowSession{
+					id:           k.borrowSerial,
+					beh:          beh,
+					tankID:       targetTankID,
+					donorSkillID: targetE,
+				}
+				k.slotBorrow = sess
+				k.syncBorrowMirrorLocked()
+
+				res.Cooldowns = []CooldownEvent{{SlotNo: 1, SkillID: kkSkillE, CooldownMS: 10000, ServerOnly: true}}
 				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
-					SlotNo:  1,
-					SkillID: targetE,
+					SlotNo:             1,
+					SkillID:            targetE,
+					KeepServerCooldown: true,
 				})
 				res.Buffs = append(res.Buffs, BuffEvent{
 					TargetID:   ctx.ActorID,
@@ -636,6 +1095,116 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		k.readySkill = kkSkillSpace
 		k.empoweredUntilMS = now + 2500
 
+		kamuiReadyFn := func(live *DelayedContext) ActionResult {
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			if k.epoch != ep {
+				return ActionResult{}
+			}
+			k.readyUntilMS = 0
+			k.readySkill = 0
+			k.kamuiPreObjID = 0
+			if live != nil && live.Controlled {
+				return ActionResult{
+					SkillStops: []SkillStopEvent{{CasterID: actorID, SkillID: kkSkillSpace}},
+				}
+			}
+			return ActionResult{
+				Skills: []SkillEvent{{
+					Template: kkSkillSpace,
+					TargetID: actorID,
+					StartX:   posX,
+					StartY:   posY,
+					DestX:    posX,
+					DestY:    posY,
+					Ready:    0,
+				}},
+				Objects: []ObjectEvent{{
+					Template:        kkSkillSpace,
+					PosX:            posX,
+					PosY:            posY,
+					Camp:            camp,
+					OwnerID:         actorID,
+					LifeMS:          250,
+					DestroyOnExpire: false,
+					OnSpawned: func(objID uint32) {
+						k.mu.Lock()
+						if k.epoch == ep {
+							k.kamuiPreObjID = objID
+						}
+						k.mu.Unlock()
+					},
+				}},
+				Delayed: []DelayedAction{{
+					DelayMS: 250,
+					Run: func() ActionResult {
+						k.mu.Lock()
+						defer k.mu.Unlock()
+						if k.epoch != ep {
+							return ActionResult{}
+						}
+						tNow := time.Now().UnixMilli()
+						k.kamuiActive = true
+						k.kamuiOpenMS = tNow
+						k.kamuiFieldNextMS = tNow
+						k.kamuiHealNextMS = tNow + 1000
+						k.kamuiEndMS = tNow + 3000
+						k.kamuiX = posX
+						k.kamuiY = posY
+						k.kamuiHeals = 0
+						k.kamuiObj1ID = 0
+						k.kamuiObj2ID = 0
+						k.kamuiTargets = make(map[uint32]bool)
+						var openObjs []ObjectEvent
+						if k.kamuiPreObjID != 0 {
+							openObjs = append(openObjs, ObjectEvent{Remove: true, ObjectID: k.kamuiPreObjID})
+							k.kamuiPreObjID = 0
+						}
+						openObjs = append(openObjs,
+							ObjectEvent{
+								Template:        kkObjKamui1,
+								PosX:            posX,
+								PosY:            posY,
+								Camp:            camp,
+								OwnerID:         actorID,
+								LifeMS:          3000,
+								DestroyOnExpire: true,
+								OnSpawned: func(objID uint32) {
+									k.mu.Lock()
+									k.kamuiObj1ID = objID
+									k.mu.Unlock()
+								},
+							},
+							ObjectEvent{
+								Template:        kkObjKamui2,
+								PosX:            posX,
+								PosY:            posY,
+								Camp:            camp,
+								OwnerID:         actorID,
+								LifeMS:          3000,
+								DestroyOnExpire: false,
+								OnSpawned: func(objID uint32) {
+									k.mu.Lock()
+									k.kamuiObj2ID = objID
+									k.mu.Unlock()
+								},
+							},
+						)
+						return ActionResult{
+							SlotSwaps: []SlotSwapEvent{
+								{SlotNo: 2, SkillID: kkSkillSpClose, CooldownMS: 1000, KeepServerCooldown: true},
+							},
+							Buffs: []BuffEvent{
+								{TargetID: actorID, TemplateID: kkBuffKmSwap, InstID: kkBuffKmSwap, Stacks: 1, DurationMS: 3000},
+								{TargetID: actorID, TemplateID: kkBuffKmLock, InstID: kkBuffKmLock, Stacks: 1, DurationMS: 1000},
+							},
+							Objects: openObjs,
+						}
+					},
+				}},
+			}
+		}
+
 		res := ActionResult{
 			Cooldowns: []CooldownEvent{{
 				SlotNo:     2,
@@ -643,7 +1212,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				CooldownMS: 30000,
 			}},
 			SlotSwaps: []SlotSwapEvent{
-				{SlotNo: 0, SkillID: kkSkillThunder},
+				{SlotNo: 0, SkillID: kkSkillThunder, PreserveCooldown: true},
 			},
 			Moves: []MoveEvent{{
 				TargetID: 0,
@@ -666,110 +1235,8 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			}},
 			Delayed: []DelayedAction{{
 				DelayMS: 50,
-				Run: func() ActionResult {
-					k.mu.Lock()
-					defer k.mu.Unlock()
-					if k.epoch != ep {
-						return ActionResult{}
-					}
-					k.readyUntilMS = 0
-					k.readySkill = 0
-					k.kamuiPreObjID = 0
-					return ActionResult{
-						Skills: []SkillEvent{{
-							Template: kkSkillSpace,
-							TargetID: actorID,
-							StartX:   posX,
-							StartY:   posY,
-							DestX:    posX,
-							DestY:    posY,
-							Ready:    0,
-						}},
-						Objects: []ObjectEvent{{
-							Template:        kkSkillSpace,
-							PosX:            posX,
-							PosY:            posY,
-							Camp:            camp,
-							OwnerID:         actorID,
-							LifeMS:          250,
-							DestroyOnExpire: false,
-							OnSpawned: func(objID uint32) {
-								k.mu.Lock()
-								if k.epoch == ep {
-									k.kamuiPreObjID = objID
-								}
-								k.mu.Unlock()
-							},
-						}},
-						Delayed: []DelayedAction{{
-							DelayMS: 250,
-							Run: func() ActionResult {
-								k.mu.Lock()
-								defer k.mu.Unlock()
-								if k.epoch != ep {
-									return ActionResult{}
-								}
-								tNow := time.Now().UnixMilli()
-								k.kamuiActive = true
-								k.kamuiOpenMS = tNow
-								k.kamuiFieldNextMS = tNow
-								k.kamuiHealNextMS = tNow + 1000
-								k.kamuiEndMS = tNow + 3000
-								k.kamuiX = posX
-								k.kamuiY = posY
-								k.kamuiHeals = 0
-								k.kamuiObj1ID = 0
-								k.kamuiObj2ID = 0
-								k.kamuiTargets = make(map[uint32]bool)
-								var openObjs []ObjectEvent
-								if k.kamuiPreObjID != 0 {
-									openObjs = append(openObjs, ObjectEvent{Remove: true, ObjectID: k.kamuiPreObjID})
-									k.kamuiPreObjID = 0
-								}
-								openObjs = append(openObjs,
-									ObjectEvent{
-										Template:        kkObjKamui1,
-										PosX:            posX,
-										PosY:            posY,
-										Camp:            camp,
-										OwnerID:         actorID,
-										LifeMS:          3000,
-										DestroyOnExpire: true,
-										OnSpawned: func(objID uint32) {
-											k.mu.Lock()
-											k.kamuiObj1ID = objID
-											k.mu.Unlock()
-										},
-									},
-									ObjectEvent{
-										Template:        kkObjKamui2,
-										PosX:            posX,
-										PosY:            posY,
-										Camp:            camp,
-										OwnerID:         actorID,
-										LifeMS:          3000,
-										DestroyOnExpire: false,
-										OnSpawned: func(objID uint32) {
-											k.mu.Lock()
-											k.kamuiObj2ID = objID
-											k.mu.Unlock()
-										},
-									},
-								)
-								return ActionResult{
-									SlotSwaps: []SlotSwapEvent{
-										{SlotNo: 2, SkillID: kkSkillSpClose, KeepServerCooldown: true},
-									},
-									Buffs: []BuffEvent{
-										{TargetID: actorID, TemplateID: kkBuffKmSwap, InstID: kkBuffKmSwap, Stacks: 1, DurationMS: 3000},
-										{TargetID: actorID, TemplateID: kkBuffKmLock, InstID: kkBuffKmLock, Stacks: 1, DurationMS: 1000},
-									},
-									Objects: openObjs,
-								}
-							},
-						}},
-					}
-				},
+				Run:     func() ActionResult { return kamuiReadyFn(nil) },
+				RunEx:   kamuiReadyFn,
 			}},
 		}
 		k.appendBreakStealth(ctx, now, &res)
@@ -781,38 +1248,19 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 480, false)
 		lx, ly := ClipTankMotion(ctx.Walls, ctx.PosX, ctx.PosY, tx, ty, ctx.Bounds)
 
-		hitEnemyID, hitX, hitY, foundContact := findFirstDashEnemy(ctx, ctx.PosX, ctx.PosY, lx, ly, 48)
+		hitEnemyID, hitX, hitY, foundContact := findImmediateDashEnemy(ctx, 48)
 		endX, endY := lx, ly
 		if foundContact {
-			endX, endY = hitX, hitY
-		}
-		dist := math.Hypot(float64(endX-ctx.PosX), float64(endY-ctx.PosY))
-		dashSpeed := float64(GetGamePace().ScaleDashSpeed(720))
-		if dashSpeed <= 0 {
-			dashSpeed = 720
-		}
-		dashDur := int64(math.Round(dist * 1000.0 / dashSpeed))
-		if dashDur < 50 {
-			dashDur = 50
-		}
-		if dashDur > 1000 {
-			dashDur = 1000
+			endX, endY = ctx.PosX, ctx.PosY
 		}
 
 		res := ActionResult{
 			Cooldowns: []CooldownEvent{{
-				SlotNo:     slotNo,
+				SlotNo:     10,
 				SkillID:    kkSkillR,
 				CooldownMS: 8000,
 			}},
-			Moves: []MoveEvent{{
-				TargetID: 0,
-				DestX:    endX,
-				DestY:    endY,
-				Speed:    720,
-				MoveType: 3,
-			}},
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkSkillThunder}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkSkillThunder, PreserveCooldown: true}},
 			Buffs: []BuffEvent{
 				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
 				{TargetID: ctx.ActorID, TemplateID: kkBuffRCounter, InstID: kkBuffRCounter, Stacks: 1, DurationMS: 2000},
@@ -827,40 +1275,67 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			}},
 		}
 		if foundContact {
-			exp := k.raikiriExplosion(ctx.ActorID, hitEnemyID, endX, endY)
+			res.Moves = []MoveEvent{{
+				TargetID: 0,
+				DestX:    endX,
+				DestY:    endY,
+				Speed:    0,
+				MoveType: 5,
+				SendStop: true,
+			}}
+			exp := k.raikiriExplosion(ctx.ActorID, hitEnemyID, endX, endY, hitX, hitY)
 			res.Skills = append(res.Skills, exp.Skills...)
 			res.AreaHits = append(res.AreaHits, exp.AreaHits...)
 		} else {
+			dist := math.Hypot(float64(endX-ctx.PosX), float64(endY-ctx.PosY))
+			unscaledDur := int64(math.Round(dist * 1000.0 / 720.0))
+			if unscaledDur < 1 {
+				unscaledDur = 1
+			}
+			scaledDur := GetGamePace().ScaleDashDuration(unscaledDur)
+			if scaledDur < 50 {
+				scaledDur = 50
+			}
+			res.Moves = []MoveEvent{{
+				TargetID: 0,
+				DestX:    endX,
+				DestY:    endY,
+				Speed:    720,
+				MoveType: 3,
+			}}
 			ep := k.epoch
 			actorID := ctx.ActorID
-			k.dashUntilMS = now + dashDur
+			k.dashUntilMS = now + scaledDur
 			res.Buffs = append(res.Buffs,
-				BuffEvent{TargetID: actorID, TemplateID: kkBuffRDash, InstID: kkBuffRDash, Stacks: 1, DurationMS: uint32(dashDur)},
-				BuffEvent{TargetID: actorID, TemplateID: kkBuffDashAuto, InstID: kkBuffDashAuto, Stacks: 1, DurationMS: uint32(dashDur)},
+				BuffEvent{TargetID: actorID, TemplateID: kkBuffRDash, InstID: kkBuffRDash, Stacks: 1, DurationMS: uint32(scaledDur + 100)},
+				BuffEvent{TargetID: actorID, TemplateID: kkBuffDashAuto, InstID: kkBuffDashAuto, Stacks: 1, DurationMS: uint32(scaledDur + 100)},
 			)
 			res.DashImpacts = []DashImpactEvent{{
-				Camp:        ctx.Camp,
-				StartX:      ctx.PosX,
-				StartY:      ctx.PosY,
-				DestX:       endX,
-				DestY:       endY,
-				Radius:      48,
-				DurationMS:  dashDur,
-				RequireBuff: kkBuffRDash,
-				OnImpact: func(impactX, impactY, _, _ int16) ActionResult {
+				Camp:            ctx.Camp,
+				StartX:          ctx.PosX,
+				StartY:          ctx.PosY,
+				DestX:           endX,
+				DestY:           endY,
+				Radius:          48,
+				DurationMS:      unscaledDur,
+				RequireBuff:     kkBuffRDash,
+				IncludeMonsters: true,
+				SkipOnMiss:      true,
+				OnImpactTarget: func(hitTargetID uint32, impactX, impactY, stopX, stopY int16) ActionResult {
 					k.mu.Lock()
 					defer k.mu.Unlock()
 					if k.epoch != ep || k.dashUntilMS == 0 {
 						return ActionResult{}
 					}
 					k.dashUntilMS = 0
-					out := k.raikiriExplosion(actorID, 0, impactX, impactY)
+					out := k.raikiriExplosion(actorID, hitTargetID, stopX, stopY, impactX, impactY)
 					out.Moves = []MoveEvent{{
 						TargetID: 0,
-						DestX:    impactX,
-						DestY:    impactY,
+						DestX:    stopX,
+						DestY:    stopY,
 						Speed:    0,
 						MoveType: 5,
+						SendStop: true,
 					}}
 					out.Buffs = []BuffEvent{
 						{Remove: true, TargetID: actorID, InstID: kkBuffRDash},
@@ -877,24 +1352,53 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 	return ActionResult{}
 }
 
+func (k *KakashiBehavior) forwardBorrowedTakeDamageLocked(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool, now int64) ActionResult {
+	var res ActionResult
+	sessions := k.activeBorrowSessionsLocked()
+	for _, s := range sessions {
+		bCtx := *ctx
+		bCtx.TankID = s.tankID
+		bCtx.IsBorrowed = true
+		if ctx.Rescued {
+			bCtx.Killed = false
+		}
+		bRes := s.beh.OnTakeDamage(&bCtx, attackerID, damage, isSkill)
+		if bRes.HasEffects() {
+			bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, s, bRes, now, false)
+			mergeKakashiActionResult(&res, &bRes)
+		}
+	}
+	return res
+}
+
 func (k *KakashiBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
 	now := time.Now().UnixMilli()
 	if (ctx.Killed || ctx.Rescued) && now >= k.passiveCDUntilMS {
-		return k.triggerSubstitute(ctx, now, true)
+		res := k.triggerSubstitute(ctx, now, true)
+		if ctx.Rescued && !ctx.Killed {
+			bRes := k.forwardBorrowedTakeDamageLocked(ctx, attackerID, damage, isSkill, now)
+			mergeKakashiActionResult(&res, &bRes)
+			return res
+		}
+		// Should only reach here if passive rescued with ctx.Killed already false, or fallback death rescue.
+		return res
 	}
 	if ctx.Killed {
 		wasEmp := k.empoweredUntilMS > 0
 		wasReady := k.readyUntilMS > now
 		readySk := k.readySkill
-		wasBorrowed := k.borrowedBeh != nil
-		remBorrowCD := uint32(0)
-		if k.borrowCDUntilMS > now {
-			remBorrowCD = uint32(k.borrowCDUntilMS - now)
-		}
+		wasOpenSlot := k.slotBorrow != nil && !k.slotBorrow.slotClosed
+
 		res := k.kamuiCleanupLocked(ctx.ActorID, false)
+		bRes := k.forwardBorrowedTakeDamageLocked(ctx, attackerID, damage, isSkill, now)
+		mergeKakashiActionResult(&res, &bRes)
+		if wasOpenSlot && k.slotBorrow != nil {
+			k.finalizeBorrowSlotLocked(ctx.ActorID, k.slotBorrow, &res, now, true)
+		}
+
 		k.epoch++
 		k.readyUntilMS = 0
 		k.readySkill = 0
@@ -904,24 +1408,29 @@ func (k *KakashiBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		k.counterUntilMS = 0
 		k.stealthUntilMS = 0
 		k.thunderPending = false
-		k.borrowedBeh = nil
-		k.borrowedTankID = 0
-		k.borrowedSkillID = 0
-		k.borrowedUsed = false
+		k.slotBorrow = nil
+		k.liveBorrows = nil
+		k.borrowTickUntilMS = 0
+		k.syncBorrowMirrorLocked()
+
 		if wasReady && readySk != 0 {
 			res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: readySk})
 		}
 		if wasEmp {
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkBasicDart})
-		}
-		if wasBorrowed {
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 1, SkillID: kkSkillE, CooldownMS: remBorrowCD})
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkBasicDart, PreserveCooldown: true})
 		}
 		return res
 	}
+
+	var res ActionResult
+	if damage > 0 {
+		bRes := k.forwardBorrowedTakeDamageLocked(ctx, attackerID, damage, isSkill, now)
+		mergeKakashiActionResult(&res, &bRes)
+	}
 	if isSkill && damage > 0 && k.counterUntilMS > now {
 		k.counterUntilMS = 0
-		res := k.triggerSubstitute(ctx, now, false)
+		subRes := k.triggerSubstitute(ctx, now, false)
+		mergeKakashiActionResult(&res, &subRes)
 		res.Buffs = append(res.Buffs, BuffEvent{
 			Remove:   true,
 			TargetID: ctx.ActorID,
@@ -930,11 +1439,76 @@ func (k *KakashiBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		return res
 	}
 	if damage > 0 && k.stealthUntilMS > now {
-		var res ActionResult
 		k.appendBreakStealth(ctx, now, &res)
-		return res
 	}
-	return ActionResult{}
+	return res
+}
+
+func (k *KakashiBehavior) OnControl(ctx *ActorContext, casterID uint32, templateID uint32) ActionResult {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if ctx == nil {
+		return ActionResult{}
+	}
+	now := time.Now().UnixMilli()
+	var res ActionResult
+	for _, s := range k.activeBorrowSessionsLocked() {
+		cb, ok := s.beh.(ControlBehavior)
+		if !ok {
+			continue
+		}
+		bCtx := *ctx
+		bCtx.TankID = s.tankID
+		bCtx.IsBorrowed = true
+		bRes := cb.OnControl(&bCtx, casterID, templateID)
+		if bRes.HasEffects() {
+			bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, s, bRes, now, false)
+			mergeKakashiActionResult(&res, &bRes)
+		}
+	}
+	return res
+}
+
+func (k *KakashiBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if ctx == nil || template == kkBasicDart || template == kkSkillThunder {
+		return ActionResult{}
+	}
+	now := time.Now().UnixMilli()
+	var res ActionResult
+	for _, s := range k.activeBorrowSessionsLocked() {
+		bCtx := *ctx
+		bCtx.TankID = s.tankID
+		bCtx.IsBorrowed = true
+		bRes := s.beh.OnBulletHit(&bCtx, template, targetID)
+		if bRes.HasEffects() {
+			bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, s, bRes, now, false)
+			mergeKakashiActionResult(&res, &bRes)
+		}
+	}
+	return res
+}
+
+func (k *KakashiBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if ctx == nil {
+		return ActionResult{}
+	}
+	now := time.Now().UnixMilli()
+	var res ActionResult
+	for _, s := range k.activeBorrowSessionsLocked() {
+		bCtx := *ctx
+		bCtx.TankID = s.tankID
+		bCtx.IsBorrowed = true
+		bRes := s.beh.OnKill(&bCtx, victimID)
+		if bRes.HasEffects() {
+			bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, s, bRes, now, false)
+			mergeKakashiActionResult(&res, &bRes)
+		}
+	}
+	return res
 }
 
 func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
@@ -967,7 +1541,7 @@ func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 
 	if k.empoweredUntilMS > 0 && nowMs >= k.empoweredUntilMS {
 		k.empoweredUntilMS = 0
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkBasicDart})
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkBasicDart, PreserveCooldown: true})
 	}
 
 	if k.thunderPending && nowMs >= k.thunderAtMS {
@@ -989,57 +1563,30 @@ func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 	}
 
-	if k.borrowedBeh != nil && (k.borrowedUsed || k.borrowTickUntilMS > nowMs) {
-		if k.borrowedUsed && nowMs >= k.borrowTickUntilMS {
-			remCD := uint32(0)
-			if k.borrowCDUntilMS > nowMs {
-				remCD = uint32(k.borrowCDUntilMS - nowMs)
+	if len(k.liveBorrows) > 0 {
+		kept := k.liveBorrows[:0]
+		for _, s := range k.liveBorrows {
+			if s == nil {
+				continue
 			}
-			k.borrowedBeh = nil
-			k.borrowedTankID = 0
-			k.borrowedSkillID = 0
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
-				SlotNo:     1,
-				SkillID:    kkSkillE,
-				CooldownMS: remCD,
-			})
-		} else {
-			bRes := k.borrowedBeh.OnTick(ctx, nowMs)
+			if nowMs >= s.expiresAtMS {
+				if !s.slotClosed {
+					k.finalizeBorrowSlotLocked(ctx.ActorID, s, &res, nowMs, true)
+				}
+				continue
+			}
+			bCtx := *ctx
+			bCtx.TankID = s.tankID
+			bCtx.IsBorrowed = true
+			bRes := s.beh.OnTick(&bCtx, nowMs)
 			if bRes.HasEffects() {
-				res.AreaHits = append(res.AreaHits, bRes.AreaHits...)
-				res.Fires = append(res.Fires, bRes.Fires...)
-				res.Skills = append(res.Skills, bRes.Skills...)
-				res.Buffs = append(res.Buffs, bRes.Buffs...)
-				res.Moves = append(res.Moves, bRes.Moves...)
-				res.Objects = append(res.Objects, bRes.Objects...)
-				res.Shields = append(res.Shields, bRes.Shields...)
-				res.AbsorbWaves = append(res.AbsorbWaves, bRes.AbsorbWaves...)
-				res.DashImpacts = append(res.DashImpacts, bRes.DashImpacts...)
-				res.SkillStops = append(res.SkillStops, bRes.SkillStops...)
-				res.Delayed = append(res.Delayed, bRes.Delayed...)
-				res.MPGain += bRes.MPGain
-				res.HealSelfMaxPct += bRes.HealSelfMaxPct
-				res.HealSelfMissingPct += bRes.HealSelfMissingPct
-				if bRes.ImmuneMS > res.ImmuneMS {
-					res.ImmuneMS = bRes.ImmuneMS
-				}
-				if bRes.DamageReduceMS > res.DamageReduceMS {
-					res.DamageReduceMS = bRes.DamageReduceMS
-					res.DamageReducePct = bRes.DamageReducePct
-				}
-				for _, sw := range bRes.SlotSwaps {
-					if sw.SlotNo == 1 {
-						remCD := uint32(0)
-						if k.borrowCDUntilMS > nowMs {
-							remCD = uint32(k.borrowCDUntilMS - nowMs)
-						}
-						sw.SkillID = kkSkillE
-						sw.CooldownMS = remCD
-					}
-					res.SlotSwaps = append(res.SlotSwaps, sw)
-				}
+				bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, s, bRes, nowMs, false)
+				mergeKakashiActionResult(&res, &bRes)
 			}
+			kept = append(kept, s)
 		}
+		k.liveBorrows = kept
+		k.syncBorrowMirrorLocked()
 	}
 
 	if k.kamuiActive {
@@ -1049,21 +1596,31 @@ func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 				k.kamuiTargets = make(map[uint32]bool)
 			}
 			for _, a := range ctx.Actors {
-				if a.Alive && math.Hypot(float64(a.X-k.kamuiX), float64(a.Y-k.kamuiY)) <= 228 {
+				if a.Alive && a.ID != ctx.ActorID && math.Hypot(float64(a.X-k.kamuiX), float64(a.Y-k.kamuiY)) <= 228 {
 					k.kamuiTargets[a.ID] = true
 				}
 			}
+			if math.Hypot(float64(ctx.PosX-k.kamuiX), float64(ctx.PosY-k.kamuiY)) <= 192 {
+				res.Buffs = append(res.Buffs, BuffEvent{
+					TargetID:   ctx.ActorID,
+					TemplateID: kkBuffKmDR,
+					InstID:     kkBuffKmDR,
+					Stacks:     1,
+					DurationMS: 300,
+				})
+			}
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
-				Shape:      "circle",
-				Template:   kkSkillSpace,
-				StartX:     k.kamuiX,
-				StartY:     k.kamuiY,
-				DestX:      k.kamuiX,
-				DestY:      k.kamuiY,
-				Radius:     192,
-				NoDamage:   true,
-				OnHitBuffs: []uint32{kkBuffKmStop, kkBuffKmDR},
-				AllyBuffs:  []uint32{kkBuffKmStop, kkBuffKmDR},
+				Shape:               "circle",
+				Template:            kkSkillSpace,
+				StartX:              k.kamuiX,
+				StartY:              k.kamuiY,
+				DestX:               k.kamuiX,
+				DestY:               k.kamuiY,
+				Radius:              192,
+				NoDamage:            true,
+				SkipCasterAllyBuffs: true,
+				OnHitBuffs:          []uint32{kkBuffKmStop, kkBuffKmDR},
+				AllyBuffs:           []uint32{kkBuffKmStop, kkBuffKmDR},
 			})
 		}
 		if nowMs >= k.kamuiHealNextMS && k.kamuiHeals < 3 {

@@ -130,6 +130,18 @@ func (c GamePaceConfig) ScaleDashSpeed(v int16) int16 {
 	return scaleSpeedInt16(v, c.DashSpeedScale)
 }
 
+// ScaleDashDuration scales unscaled dash duration (ms) to match ScaleDashSpeed.
+func (c GamePaceConfig) ScaleDashDuration(ms int64) int64 {
+	if ms <= 0 || c.DashSpeedScale == 1.0 || c.DashSpeedScale <= 0 {
+		return ms
+	}
+	scaled := int64(math.Round(float64(ms) / c.DashSpeedScale))
+	if scaled < 1 {
+		return 1
+	}
+	return scaled
+}
+
 // ScaleFireRateMS scales normal attack interval (higher FireRateScale = faster attacks = shorter interval).
 func (c GamePaceConfig) ScaleFireRateMS(ms uint32) uint32 {
 	return scaleDurationUint32(ms, c.FireRateScale)

@@ -73,14 +73,14 @@ func TestElsaDispatch_MarkAmp_OuterRingStun_And_15PctCap(t *testing.T) {
 	if !c.executeActorSkill(room, 101, 10000106, 2, 0, 600, 500, checkNow) {
 		t.Fatalf("expected Space cast")
 	}
-	if !el.IsMoveLocked(&game.ActorContext{ActorID: 101}, checkNow+50) {
+	if !el.IsMoveLocked(checkNow + 50) {
 		t.Fatalf("expected Elsa move-locked while channeling Space")
 	}
 	time.Sleep(1050 * time.Millisecond)
 	if !c.executeActorSkill(room, 101, 10000106, 2, 0, 600, 500, time.Now().UnixMilli()) {
 		t.Fatalf("expected Space cancel recast to succeed despite 25s cooldown")
 	}
-	if el.IsMoveLocked(&game.ActorContext{ActorID: 101}, time.Now().UnixMilli()) {
+	if el.IsMoveLocked(time.Now().UnixMilli()) {
 		t.Fatalf("expected Elsa move unlocked after Space cancel")
 	}
 }

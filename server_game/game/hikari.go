@@ -77,13 +77,31 @@ func (h *HikariBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 			{TargetID: ctx.ActorID, TemplateID: hkPassive2, Stacks: 1},
 		},
 		SlotSwaps: []SlotSwapEvent{{SlotNo: 2, SkillID: hkSkillSpace, PreserveCooldown: true}},
+		Cooldowns: []CooldownEvent{{
+			SlotNo:       1,
+			SkillID:      hkSkillE,
+			CooldownMS:   0,
+			HasCount:     true,
+			Count:        2,
+			NextChargeMS: 0,
+		}},
 	}
 }
 
-func (h *HikariBehavior) IsMoveLocked(ctx *ActorContext, nowMs int64) bool {
+func (h *HikariBehavior) IsMoveLocked(nowMs int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.readyActive && nowMs < h.readyUntil
+}
+
+func (h *HikariBehavior) interruptReadyLocked(actorID uint32) ActionResult {
+	h.readyActive = false
+	h.readyUntil = 0
+	return ActionResult{
+		SkillStops: []SkillStopEvent{{CasterID: actorID, SkillID: hkSkillSpace}},
+		Cooldowns:  []CooldownEvent{{SlotNo: 2, SkillID: hkSkillSpace, CooldownMS: 8000}},
+		Buffs:      []BuffEvent{{Remove: true, TargetID: actorID, TemplateID: hkBuffSpSelf}},
+	}
 }
 
 func (h *HikariBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage int32, isSkill bool) ActionResult {
@@ -94,11 +112,7 @@ func (h *HikariBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dama
 	}
 	var res ActionResult
 	if h.readyActive {
-		h.readyActive = false
-		h.readyUntil = 0
-		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: hkSkillSpace})
-		res.Cooldowns = append(res.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: hkSkillSpace, CooldownMS: 8000})
-		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: hkBuffSpSelf})
+		res = h.interruptReadyLocked(ctx.ActorID)
 	}
 	if ctx.Killed && h.templeActive {
 		h.templeActive = false
@@ -118,15 +132,31 @@ func (h *HikariBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if h.eCharges < 2 && h.eNextChargeAt > 0 && nowMs >= h.eNextChargeAt {
-		h.eCharges++
-		if h.eCharges < 2 {
-			h.eNextChargeAt = nowMs + 6000
-		} else {
-			h.eNextChargeAt = 0
-		}
+	var res ActionResult
+	if h.readyActive && (ctx.Controlled || ctx.Silenced || ctx.AttackerDead) {
+		res = h.interruptReadyLocked(ctx.ActorID)
 	}
-	return ActionResult{}
+
+	if h.eCharges < 2 && h.eNextChargeAt > 0 && nowMs >= h.eNextChargeAt {
+		chargeMS := int64(ScaleCooldownMS(6000, ctx.CDRPct))
+		for h.eCharges < 2 && nowMs >= h.eNextChargeAt {
+			h.eCharges++
+			if h.eCharges < 2 {
+				h.eNextChargeAt += chargeMS
+			} else {
+				h.eNextChargeAt = 0
+			}
+		}
+		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+			SlotNo:       1,
+			SkillID:      hkSkillE,
+			CooldownMS:   0,
+			HasCount:     true,
+			Count:        int8(h.eCharges),
+			NextChargeMS: uint64(h.eNextChargeAt),
+		})
+	}
+	return res
 }
 
 func hkMarkTargets(hitTargets []uint32) ActionResult {
@@ -264,7 +294,7 @@ func (h *HikariBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if h.readyActive {
+	if ctx.SlotOnCD || h.readyActive {
 		return ActionResult{}
 	}
 
@@ -276,6 +306,12 @@ func (h *HikariBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	case 0:
 		tx, ty := Aimed(startX, startY, destX, destY, 480, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{
+				SlotNo:        0,
+				SkillID:       hkBasicAttack,
+				CooldownMS:    BasicFireCooldownMS(ctx),
+				ExactCooldown: true,
+			}},
 			Fires: []FireEvent{{
 				Template:   hkBasicAttack,
 				StartX:     startX,
@@ -295,11 +331,18 @@ func (h *HikariBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 		h.eCharges--
 		if h.eNextChargeAt == 0 {
-			h.eNextChargeAt = now + 6000
+			h.eNextChargeAt = now + int64(ScaleCooldownMS(6000, ctx.CDRPct))
 		}
 		tx, ty := Aimed(startX, startY, destX, destY, 600, false)
 		return ActionResult{
-			Cooldowns: []CooldownEvent{{SlotNo: 1, SkillID: hkSkillE, CooldownMS: 3000}},
+			Cooldowns: []CooldownEvent{{
+				SlotNo:       1,
+				SkillID:      hkSkillE,
+				CooldownMS:   3000,
+				HasCount:     true,
+				Count:        int8(h.eCharges),
+				NextChargeMS: uint64(h.eNextChargeAt),
+			}},
 			Buffs:     h.inspireBuffs(ctx),
 			AreaHits:  []AreaHitEvent{h.inspireAllyArea(ctx)},
 			Fires: []FireEvent{{
@@ -394,13 +437,15 @@ func (h *HikariBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 						if cctx != nil {
 							cx, cy = cctx.PosX, cctx.PosY
 						}
-						return h.spacePulseAction(ctx.ActorID, cx, cy, 3)
+						out := h.spacePulseAction(ctx.ActorID, cx, cy, 3)
+						out.Cooldowns = append(out.Cooldowns, CooldownEvent{SlotNo: 2, SkillID: hkSkillSpace, CooldownMS: 30000})
+						return out
 					},
 				},
 			},
 		}
 
-	case 10:
+	case 3, 10:
 		rx, ry := destX, destY
 		if dist := math.Hypot(float64(destX-startX), float64(destY-startY)); dist > 600 {
 			rx, ry = Aimed(startX, startY, destX, destY, 600, true)

@@ -340,7 +340,7 @@ func chooseBotSupportAction(c *botKitCtx) (BotActionChoice, bool) {
 				return act, true
 			}
 		}
-		if c.bot.MP >= 30 {
+		if c.bot.MP >= 30 && !botHasBuff(c.bot, 347402, c.nowMS) {
 			if aid, ax, ay, _, ok := c.lowestAlly(336, 0.80, false); ok {
 				return c.tryOnActor(10, aid, ax, ay, false)
 			}
@@ -544,7 +544,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 		if a, ok := c.trySkill(10, 216, false, false); ok {
 			return a, true
 		}
-		if botHasBuff(c.bot, 332204, c.nowMS) {
+		if botHasBuff(c.bot, 331205, c.nowMS) { // Quan Vũ E2 unlock template (không dùng nhầm 332204 của Dracula)
 			if a, ok := c.trySkill(1, 480, true, true); ok {
 				return a, true
 			}
@@ -613,7 +613,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 				return a, true
 			}
 		}
-		return c.trySkill(1, 600, true, false)
+		return c.trySkill(1, 600, false, false)
 	case 10000063: // Thach Sanh
 		if botHasBuff(c.bot, 338106, c.nowMS) {
 			return BotActionChoice{}, false
@@ -673,7 +673,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 				return a, true
 			}
 		}
-		return c.trySkill(1, 600, true, false)
+		return c.trySkill(1, 600, false, false)
 	case 10000047: // Pikachu
 		if c.dist <= 230 {
 			if a, ok := c.trySelf(2, false); ok {
@@ -1168,7 +1168,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 			}
 		}
 		if (c.retreat && c.dist < 500) || (!c.retreat && c.dist > 260 && c.dist < 600) {
-			return c.tryMobility(1, 432, true, false, c.retreat)
+			return c.tryMobility(1, 432, true, botHasBuff(c.bot, 334232, c.nowMS), c.retreat)
 		}
 	case 10000070: // Deadpool
 		if !c.retreat && botHasBuff(c.bot, 344212, c.nowMS) && c.hasMark(344211) {
@@ -1202,14 +1202,35 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 			return a, true
 		}
 		return c.trySkill(10, 480, false, false)
-	case 10000042: // Songoku
-		if !c.retreat && c.dist > 144 && c.dist <= 432 {
-			if a, ok := c.trySkill(1, 432, false, false); ok {
-				return a, true
+	case 10000042: // Songoku (rework)
+		if botHasBuff(c.bot, 316311, c.nowMS) {
+			if !c.retreat && c.dist <= 432 {
+				if a, ok := c.trySkill(10, 432, false, false); ok {
+					return a, true
+				}
+				if a, ok := c.trySkill(1, 432, false, false); ok {
+					return a, true
+				}
 			}
-		}
-		if c.dist <= 432 {
-			return c.trySelf(2, false)
+			if c.targetHP < 0.55 || c.dist > 432 || !c.retreat {
+				if a, ok := c.trySkill(2, 1000, false, false); ok {
+					return a, true
+				}
+			}
+		} else {
+			if c.dist <= 300 || (c.hpRatio < 0.45 && c.incoming) {
+				if a, ok := c.trySelf(2, false); ok {
+					return a, true
+				}
+			}
+			if !c.retreat && c.dist <= 432 {
+				if a, ok := c.trySkill(10, 432, false, false); ok {
+					return a, true
+				}
+				if a, ok := c.trySkill(1, 432, false, false); ok {
+					return a, true
+				}
+			}
 		}
 	case 10000064: // Ichigo
 		if a, ok := empowered(339111); ok {
@@ -1232,15 +1253,15 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 			return c.trySelf(2, false)
 		}
 	case 10000062: // Optimus Prime
-		if c.bot.MP >= 100 && c.dist <= 216 {
+		if c.bot.MP >= 100 && !botHasBuff(c.bot, 8190311, c.nowMS) && c.dist <= 216 {
 			if a, ok := c.trySelf(2, false); ok {
 				return a, true
 			}
 		}
-		if a, ok := c.trySkill(1, 480, false, false); ok {
+		if a, ok := c.trySkill(10, 480, false, false); ok {
 			return a, true
 		}
-		return c.trySkill(10, 480, false, false)
+		return c.trySkill(1, 480, false, false)
 	case 10000082: // Nezha
 		if c.hpRatio < 0.65 || c.dist < 380 || c.cluster >= 2 {
 			if a, ok := c.tryMobility(2, 720, false, true, c.retreat); ok {
@@ -1583,7 +1604,7 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 
 	// --- AI17 ---
 	case 10000054: // Noel
-		if !c.targetIsObj && c.targetHP > 0.25 && !c.hasMark(329302) && (c.retreat || c.hpRatio < 0.55 || c.nearbySelf >= 2) {
+		if !c.targetIsObj && c.targetHP > 0.25 && !c.hasMark(329302) && !botHasBuff(c.bot, 329311, c.nowMS) && (c.retreat || c.hpRatio < 0.55 || c.nearbySelf >= 2) {
 			if a, ok := c.trySkill(2, 600, true, false); ok {
 				return a, true
 			}
@@ -1595,12 +1616,12 @@ func chooseBotCombatAction(c *botKitCtx) (BotActionChoice, bool) {
 			return c.trySkill(1, 720, true, false)
 		}
 	case 10000057: // Dracula
-		if !c.targetIsObj && c.hpRatio+0.20 < c.targetHP {
+		if !c.targetIsObj && !botHasBuff(c.bot, 332402, c.nowMS) && c.hpRatio+0.20 < c.targetHP {
 			if a, ok := c.trySkill(2, 264, false, false); ok {
 				return a, true
 			}
 		}
-		if c.dist <= 360 && !botHasBuff(c.bot, 331201, c.nowMS) {
+		if c.dist <= 360 && !botHasBuff(c.bot, 332204, c.nowMS) {
 			if a, ok := c.trySelf(1, false); ok {
 				return a, true
 			}

@@ -788,14 +788,15 @@ func (c *ChuDuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 	defer c.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if c.readyUntil > now {
+	isRCancel := (slotNo == 3 || slotNo == 10) && c.channelActive
+	if (ctx.SlotOnCD && !isRCancel) || c.readyUntil > now {
 		return ActionResult{}
 	}
 	epoch := c.epoch
 	readyEpoch := c.readyEpoch
 	startX, startY := ctx.PosX, ctx.PosY
 
-	if slotNo == 10 && c.channelActive {
+	if isRCancel {
 		return c.endChannelLocked(ctx)
 	}
 	if slotNo != 2 && startX == destX && startY == destY {
@@ -806,6 +807,7 @@ func (c *ChuDuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 	case 0:
 		tx, ty := Aimed(startX, startY, destX, destY, 480, false)
 		return ActionResult{
+			Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: cdBasicAttack, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true}},
 			Fires: []FireEvent{{
 				Template:   cdBasicAttack,
 				StartX:     startX,
@@ -982,7 +984,7 @@ func (c *ChuDuBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			}},
 		}
 
-	case 10:
+	case 3, 10:
 		curMP := c.mp
 		if ctx.HasMP {
 			curMP = ctx.MP

@@ -121,12 +121,29 @@ func TestKakashiRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("expected 3.39x energy + 0.50x true + PreserveCooldown on Kamui end, got hits=%+v swaps=%+v", spEnd.AreaHits, spEnd.SlotSwaps)
 	}
 
-	// R dash stops on first enemy contact + counter substitute on skill damage + stealth break
-	ctxWithEnemy := newKakashiTestCtx()
-	ctxWithEnemy.Actors = []ActorPosSnapshot{{ID: 205, TankID: 10000001, Camp: 2, X: 650, Y: 500, Alive: true}}
-	rRes := b.OnUseSkill(ctxWithEnemy, 10, 0, 950, 500)
-	if len(rRes.Moves) != 1 || rRes.Moves[0].DestX != 650 {
-		t.Fatalf("expected R dash to stop at first enemy X=650, got %+v", rRes.Moves)
+	// R dash: distant enemy (150px) registers MoveType:3 + DashImpact without t=0 phantom AOE;
+	// adjacent enemy (<=48px) stops immediately at caster pos with 330411 + radial 144px AOE + counter substitute.
+	ctxDistantEnemy := newKakashiTestCtx()
+	ctxDistantEnemy.Actors = []ActorPosSnapshot{{ID: 205, TankID: 10000001, Camp: 2, X: 650, Y: 500, Alive: true}}
+	rDash := b.OnUseSkill(ctxDistantEnemy, 10, 0, 950, 500)
+	if len(rDash.Moves) != 1 || rDash.Moves[0].MoveType != 3 || rDash.Moves[0].DestX != 950 || len(rDash.AreaHits) != 0 || len(rDash.DashImpacts) != 1 {
+		t.Fatalf("expected R with distant enemy to dash (MoveType 3) and register DashImpact without t=0 AOE, got moves=%+v areas=%+v impacts=%+v", rDash.Moves, rDash.AreaHits, rDash.DashImpacts)
+	}
+	b.OnSpawn(ctx)
+	ctxCloseEnemy := newKakashiTestCtx()
+	ctxCloseEnemy.Actors = []ActorPosSnapshot{{ID: 205, TankID: 10000001, Camp: 2, X: 530, Y: 500, Alive: true}}
+	rRes := b.OnUseSkill(ctxCloseEnemy, 10, 0, 950, 500)
+	if len(rRes.Moves) != 1 || rRes.Moves[0].MoveType != 5 || !rRes.Moves[0].SendStop || rRes.Moves[0].DestX != 500 {
+		t.Fatalf("expected R with <=48px contact to stop immediately at X=500 with SendStop, got %+v", rRes.Moves)
+	}
+	foundImpactVFX := false
+	for _, sk := range rRes.Skills {
+		if sk.Template == kkSkillRImpact && sk.TargetID == 205 {
+			foundImpactVFX = true
+		}
+	}
+	if !foundImpactVFX {
+		t.Fatalf("expected R contact to emit 330411 impact VFX targeting 205, got %+v", rRes.Skills)
 	}
 	if len(rRes.AreaHits) != 2 || rRes.AreaHits[0].DamageMult != 1.75 || rRes.AreaHits[1].DamageMult != 0.50 || rRes.AreaHits[1].School != "true" {
 		t.Fatalf("expected R 1.75x energy + 0.50x true AOE, got %+v", rRes.AreaHits)
@@ -229,12 +246,12 @@ func TestKakashiParityFixes_GuardsBorrowStage2DashImpactAndKamuiCleanup(t *testi
 	b.OnSpawn(ctx)
 	noEnemyCtx := newKakashiTestCtx()
 	rMiss := b.OnUseSkill(noEnemyCtx, 10, 0, 950, 500)
-	if len(rMiss.AreaHits) != 0 || len(rMiss.DashImpacts) != 1 || rMiss.DashImpacts[0].RequireBuff != kkBuffRDash {
+	if len(rMiss.AreaHits) != 0 || len(rMiss.DashImpacts) != 1 || rMiss.DashImpacts[0].RequireBuff != kkBuffRDash || !rMiss.DashImpacts[0].SkipOnMiss || !rMiss.DashImpacts[0].IncludeMonsters {
 		t.Fatalf("expected R with no t=0 contact to register DashImpact without t=0 AOE, got areas=%+v impacts=%+v", rMiss.AreaHits, rMiss.DashImpacts)
 	}
-	impactRes := rMiss.DashImpacts[0].OnImpact(720, 500, 720, 500)
-	if len(impactRes.AreaHits) != 2 || impactRes.AreaHits[0].PushDist != 72 || len(impactRes.Moves) != 1 || impactRes.Moves[0].MoveType != 5 {
-		t.Fatalf("expected R DashImpact OnImpact to stop dash + explode radially 72px push, got %+v", impactRes)
+	impactRes := rMiss.DashImpacts[0].OnImpactTarget(205, 720, 500, 720, 500)
+	if len(impactRes.AreaHits) != 2 || impactRes.AreaHits[0].PushDist != 72 || len(impactRes.Moves) != 1 || impactRes.Moves[0].MoveType != 5 || !impactRes.Moves[0].SendStop || len(impactRes.Skills) != 1 || impactRes.Skills[0].Template != kkSkillRImpact {
+		t.Fatalf("expected R DashImpact OnImpactTarget to stop dash + emit 330411 + explode radially 72px push, got %+v", impactRes)
 	}
 
 	// 5. Real death during Kamui cleans up Kamui objects + frozen targets + restores slot 2
@@ -261,5 +278,233 @@ func TestKakashiParityFixes_GuardsBorrowStage2DashImpactAndKamuiCleanup(t *testi
 	}
 	if !foundFreezeClear {
 		t.Fatalf("expected Kamui target freeze cleanup (330304 on 205) on Kakashi death, got %+v", deathRes.Buffs)
+	}
+
+	// 6. Borrowing Pegasus E1 without manual E2 -> auto-appear in OnTick forwards ClearImmune, marks borrowedUsed, removes kkBuffECopied, and skips Pegasus ward 309131
+	b.OnSpawn(ctx)
+	copyPeg2 := b.OnUseSkill(ctx, 1, 205, 700, 500)
+	if !copyPeg2.HasEffects() {
+		t.Fatalf("expected 2nd Pegasus E copy")
+	}
+	e1Auto := b.OnUseSkill(ctx, 1, 205, 800, 500)
+	for _, bf := range e1Auto.Buffs {
+		if bf.TemplateID == 309131 {
+			t.Fatalf("expected borrowed Pegasus E1 NOT to grant Pegasus passive ward 309131, got %+v", e1Auto.Buffs)
+		}
+	}
+	autoAppearTick := b.OnTick(ctx, time.Now().UnixMilli()+3100)
+	if !autoAppearTick.ClearImmune || !b.borrowedUsed {
+		t.Fatalf("expected OnTick auto-appear to forward ClearImmune and mark borrowedUsed=true, got ClearImmune=%v borrowedUsed=%v", autoAppearTick.ClearImmune, b.borrowedUsed)
+	}
+	foundCopiedClear, foundSwapBack := false, false
+	for _, bf := range autoAppearTick.Buffs {
+		if bf.TemplateID == 309131 {
+			t.Fatalf("expected borrowed Pegasus auto-appear NOT to grant 309131 ward")
+		}
+		if bf.Remove && bf.InstID == kkBuffECopied {
+			foundCopiedClear = true
+		}
+	}
+	for _, sw := range autoAppearTick.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE {
+			foundSwapBack = true
+		}
+	}
+	if !foundCopiedClear || !foundSwapBack {
+		t.Fatalf("expected OnTick auto-appear to remove kkBuffECopied & swap back kkSkillE, buffs=%+v swaps=%+v", autoAppearTick.Buffs, autoAppearTick.SlotSwaps)
+	}
+	b.OnTick(ctx, b.borrowTickUntilMS+50)
+	if b.borrowedBeh != nil {
+		t.Fatalf("expected borrowed Pegasus behavior cleared after borrowTickUntilMS, got %T", b.borrowedBeh)
+	}
+}
+
+func TestKakashiBugFixes_SpaceFreedomTimeHunterAndMultiStageBorrows(t *testing.T) {
+	// 1. Space Kamui skips caster freeze buff 330304 while granting 330305 DR
+	b := NewTankBehavior(10000055).(*KakashiBehavior)
+	ctx := newKakashiTestCtx()
+	b.OnSpawn(ctx)
+	sp := b.OnUseSkill(ctx, 2, 0, 500, 500)
+	pre := sp.Delayed[0].Run()
+	_ = pre.Delayed[0].Run()
+	fieldTick := b.OnTick(ctx, time.Now().UnixMilli()+50)
+	if len(fieldTick.AreaHits) != 1 || !fieldTick.AreaHits[0].SkipCasterAllyBuffs {
+		t.Fatalf("expected Kamui field AreaHit to set SkipCasterAllyBuffs=true, got %+v", fieldTick.AreaHits)
+	}
+	var gotSelfDR, gotSelfStun bool
+	for _, bf := range fieldTick.Buffs {
+		if bf.TargetID == ctx.ActorID && bf.TemplateID == kkBuffKmDR && !bf.Remove {
+			gotSelfDR = true
+		}
+		if bf.TargetID == ctx.ActorID && bf.TemplateID == kkBuffKmStop && !bf.Remove {
+			gotSelfStun = true
+		}
+	}
+	if !gotSelfDR || gotSelfStun {
+		t.Fatalf("expected Kamui field to grant 330305 DR without 330304 self-stun, got buffs=%+v", fieldTick.Buffs)
+	}
+
+	// 2. Time Hunter E (10000050): returns kkSkillE on slot 1, accumulates rewind damage, rewinds + heals at +3.5s, NO 325401 passive
+	b.OnSpawn(ctx)
+	ctx.Actors = []ActorPosSnapshot{
+		{ID: 105, TankID: 10000055, Camp: 1, X: 500, Y: 500, Alive: true},
+		{ID: 205, TankID: 10000050, Camp: 2, X: 700, Y: 500, Alive: true},
+	}
+	if cp := b.OnUseSkill(ctx, 1, 205, 700, 500); !cp.HasEffects() {
+		t.Fatalf("expected copy Time Hunter E to succeed")
+	}
+	thCast := b.OnUseSkill(ctx, 1, 0, 500, 500)
+	if !thCast.HasEffects() {
+		t.Fatalf("expected Time Hunter borrowed E cast to succeed")
+	}
+	foundSwapBack := false
+	for _, sw := range thCast.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE && sw.CooldownMS > 0 {
+			foundSwapBack = true
+		}
+	}
+	if !foundSwapBack {
+		t.Fatalf("expected Time Hunter E to return slot 1 to kkSkillE with copy CD, got %+v", thCast.SlotSwaps)
+	}
+	ctx.PosX = 820 // walk away from origin (500,500)
+	if td := b.OnTakeDamage(ctx, 205, 600, false); len(td.AreaHits) != 0 {
+		t.Fatalf("expected borrowed Time Hunter NOT to trigger passive 325401 counter AoE, got %+v", td)
+	}
+	rewindTick := b.OnTick(ctx, time.Now().UnixMilli()+3550)
+	if len(rewindTick.Moves) != 1 || rewindTick.Moves[0].DestX != 500 || rewindTick.Moves[0].DestY != 500 || rewindTick.HealSelfMaxPct <= 0 {
+		t.Fatalf("expected Time Hunter +3.5s rewind back to (500,500) with HP heal, got moves=%+v heal=%v", rewindTick.Moves, rewindTick.HealSelfMaxPct)
+	}
+
+	// 3. Thach Than (10000109): E1 -> E2 (384211) emergeDelayed -> kkSkillE + copyCD, and E1 timeout -> kkSkillE + copyCD
+	b.OnSpawn(ctx)
+	ctx.PosX = 500
+	ctx.Actors = []ActorPosSnapshot{{ID: 206, TankID: 10000109, Camp: 2, X: 700, Y: 500, Alive: true}}
+	b.OnUseSkill(ctx, 1, 206, 700, 500)
+	sgE1 := b.OnUseSkill(ctx, 1, 0, 500, 500)
+	for _, sh := range sgE1.Shields {
+		if sh.TemplateID == 384111 {
+			t.Fatalf("expected borrowed StoneGod E1 NOT to grant passive shield 384111")
+		}
+	}
+	if b.borrowedUsed {
+		t.Fatalf("expected StoneGod E1 burrow to keep slot open for E2")
+	}
+	time.Sleep(1050 * time.Millisecond)
+	sgE2 := b.OnUseSkill(ctx, 1, 0, 680, 500)
+	if len(sgE2.Delayed) != 1 || b.slotBorrow == nil || b.slotBorrow.slotClosed {
+		t.Fatalf("expected StoneGod E2 500ms emerge Delayed to keep slot open until emerge completes, got %+v", sgE2)
+	}
+	sgEmerge := sgE2.Delayed[0].Run()
+	if !b.borrowedUsed {
+		t.Fatalf("expected StoneGod E2 emerge to finalize borrow slot")
+	}
+	foundStoneReturn := false
+	for _, sw := range sgEmerge.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE && sw.CooldownMS > 0 {
+			foundStoneReturn = true
+		}
+	}
+	if !foundStoneReturn {
+		t.Fatalf("expected StoneGod E2 emerge to return kkSkillE + copy CD, got %+v", sgEmerge.SlotSwaps)
+	}
+
+	// Thach Than E1 timeout at +3s
+	b.OnSpawn(ctx)
+	b.OnUseSkill(ctx, 1, 206, 700, 500)
+	b.OnUseSkill(ctx, 1, 0, 500, 500)
+	sgTimeout := b.OnTick(ctx, time.Now().UnixMilli()+3050)
+	foundTimeoutReturn := false
+	for _, sw := range sgTimeout.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE && sw.CooldownMS > 0 {
+			foundTimeoutReturn = true
+		}
+	}
+	if !foundTimeoutReturn {
+		t.Fatalf("expected StoneGod E1 3s timeout to return kkSkillE + copy CD, got %+v", sgTimeout.SlotSwaps)
+	}
+
+	// 4. Lu Bu (10000075): E1 (50ms Delayed) hit -> E2 (349211) -> kkSkillE; E1 miss -> kkSkillE; no Lu Bu passive 349111/349112
+	b.OnSpawn(ctx)
+	ctx.Actors = []ActorPosSnapshot{{ID: 207, TankID: 10000075, Camp: 2, X: 680, Y: 500, Alive: true}}
+	b.OnUseSkill(ctx, 1, 207, 680, 500)
+	lbE1 := b.OnUseSkill(ctx, 1, 0, 680, 500)
+	for _, bf := range lbE1.Buffs {
+		if bf.TemplateID == 349111 || bf.TemplateID == 349112 {
+			t.Fatalf("expected borrowed LuBu E1 NOT to grant LuBu passive empower/shield, got %+v", lbE1.Buffs)
+		}
+	}
+	if len(lbE1.Delayed) != 1 || b.slotBorrow == nil || b.slotBorrow.slotClosed {
+		t.Fatalf("expected LuBu E1 50ms Delayed to hold slotBorrow before arrive, got %+v", lbE1)
+	}
+	time.Sleep(60 * time.Millisecond)
+	lbArrive := lbE1.Delayed[0].Run()
+	// Hit case -> unlocks 349211
+	lbHit := lbArrive.AreaHits[0].OnAreaHit(1)
+	if !b.slotBorrow.hasFollowup || len(lbHit.SlotSwaps) == 0 || lbHit.SlotSwaps[0].SkillID != 349211 {
+		t.Fatalf("expected LuBu E1 hit to unlock E2 (349211), got %+v", lbHit)
+	}
+	lbE2 := b.OnUseSkill(ctx, 1, 0, 750, 500)
+	if !b.borrowedUsed {
+		t.Fatalf("expected LuBu E2 cast to close borrow slot")
+	}
+	foundLuBuReturn := false
+	for _, sw := range lbE2.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE && sw.CooldownMS > 0 {
+			foundLuBuReturn = true
+		}
+	}
+	if !foundLuBuReturn {
+		t.Fatalf("expected LuBu E2 to return kkSkillE + copy CD, got %+v", lbE2.SlotSwaps)
+	}
+	// Miss case -> arrive OnAreaHit(0) immediately restores kkSkillE + copy CD
+	b.OnSpawn(ctx)
+	b.OnUseSkill(ctx, 1, 207, 680, 500)
+	lbMissE1 := b.OnUseSkill(ctx, 1, 0, 680, 500)
+	lbMissArrive := lbMissE1.Delayed[0].Run()
+	lbMissRes := lbMissArrive.AreaHits[0].OnAreaHit(0)
+	foundMissReturn := false
+	for _, sw := range lbMissRes.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE && sw.CooldownMS > 0 {
+			foundMissReturn = true
+		}
+	}
+	if !foundMissReturn || !b.borrowedUsed {
+		t.Fatalf("expected LuBu E1 miss to immediately restore kkSkillE + copy CD, got %+v", lbMissRes.SlotSwaps)
+	}
+
+	// 5. Quan Vu (10000056): E1 -> E2 -> kkSkillE + copy CD; E1 timeout -> kkSkillE + copy CD
+	b.OnSpawn(ctx)
+	ctx.Actors = []ActorPosSnapshot{{ID: 208, TankID: 10000056, Camp: 2, X: 620, Y: 500, Alive: true}}
+	b.OnUseSkill(ctx, 1, 208, 620, 500)
+	qvE1 := b.OnUseSkill(ctx, 1, 0, 620, 500)
+	if b.borrowedUsed || qvE1.SlotSwaps[0].SkillID != 331211 {
+		t.Fatalf("expected QuanVu E1 to swap to 331211 and keep slotBorrow open, got %+v", qvE1.SlotSwaps)
+	}
+	qvE2 := b.OnUseSkill(ctx, 1, 208, 620, 500)
+	if !b.borrowedUsed {
+		t.Fatalf("expected QuanVu E2 cast to close borrow slot")
+	}
+	foundQVReturn := false
+	for _, sw := range qvE2.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE && sw.CooldownMS > 0 {
+			foundQVReturn = true
+		}
+	}
+	if !foundQVReturn {
+		t.Fatalf("expected QuanVu E2 to return kkSkillE + copy CD, got %+v", qvE2.SlotSwaps)
+	}
+	// Timeout case
+	b.OnSpawn(ctx)
+	b.OnUseSkill(ctx, 1, 208, 620, 500)
+	b.OnUseSkill(ctx, 1, 0, 620, 500)
+	qvTimeout := b.OnTick(ctx, time.Now().UnixMilli()+3050)
+	foundQVTimeout := false
+	for _, sw := range qvTimeout.SlotSwaps {
+		if sw.SlotNo == 1 && sw.SkillID == kkSkillE && sw.CooldownMS > 0 {
+			foundQVTimeout = true
+		}
+	}
+	if !foundQVTimeout {
+		t.Fatalf("expected QuanVu E1 timeout to return kkSkillE + copy CD, got %+v", qvTimeout.SlotSwaps)
 	}
 }

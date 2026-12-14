@@ -121,6 +121,7 @@ const (
 	MsgNotifyAttrChange      int16 = 1560 // S→C: sync actor attribute (1=speed, 4=fireInterval)
 	MsgNotifySceneStat       int16 = 1561 // S→C: per-player battle stats (kills, deaths, assists, damage)
 	MsgNotifyAddObject       int16 = 1556 // S→C: add scene object (Wukong space visuals, etc.)
+	MsgNotifyObjThrow        int16 = 1578 // S→C: throw actor along airborne arc (m_nObj, m_iStartX/Y, m_iDestX/Y, m_nTime, m_bType)
 	MsgSyncSceneData         int16 = 1564 // S→C: battle sync scene data (movement, fire, hp)
 	MsgNotifySkillCoolTime   int16 = 1572 // S→C: skill/props cooldown update
 	MsgNotifySwapSkill       int16 = 1579 // S→C: replace skill slot (e.g. Wukong empowered slot 0)

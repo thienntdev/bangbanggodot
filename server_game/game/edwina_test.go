@@ -55,16 +55,23 @@ func TestEdwinaRegistrationAndSkills(t *testing.T) {
 		t.Fatalf("expected 5 MP gain on basic hit, got %+v", hit)
 	}
 
-	// E mobile aura toggle
+	// E mobile aura toggle (1000ms lockout enforced before cancel)
 	eOn := b.OnUseSkill(ctx, 1, 0, 500, 500)
-	if len(eOn.SlotSwaps) != 1 || eOn.SlotSwaps[0].SkillID != edSkillECancel {
-		t.Fatalf("expected E swap to %d, got %+v", edSkillECancel, eOn.SlotSwaps)
+	if len(eOn.SlotSwaps) != 1 || eOn.SlotSwaps[0].SkillID != edSkillECancel || !eOn.SlotSwaps[0].KeepServerCooldown || len(eOn.Cooldowns) != 1 || !eOn.Cooldowns[0].ServerOnly {
+		t.Fatalf("expected E swap to %d with KeepServerCooldown and ServerOnly 1s lockout, got %+v", edSkillECancel, eOn)
+	}
+	if early := b.OnUseSkill(ctx, 1, 0, 500, 500); early.HasEffects() {
+		t.Fatalf("expected early E cancel before 1000ms lockout to be rejected, got %+v", early)
 	}
 	_ = b.OnTick(ctx, now+550) // odd tick: MP drain only
 	ePulse := b.OnTick(ctx, now+1050)
 	if len(ePulse.AreaHits) != 1 || ePulse.AreaHits[0].DamageMult != 1.52 || ePulse.AreaHits[0].Lifesteal != 0.30 {
 		t.Fatalf("expected 1.52x 30%% lifesteal E pulse at 1000ms, got %+v", ePulse.AreaHits)
 	}
+	eb := b.(*EdwinaBehavior)
+	eb.mu.Lock()
+	eb.channelUnlockMS = 1
+	eb.mu.Unlock()
 	eOff := b.OnUseSkill(ctx, 1, 0, 500, 500)
 	if len(eOff.SlotSwaps) != 1 || eOff.SlotSwaps[0].SkillID != edSkillE {
 		t.Fatalf("expected E toggle off back to %d, got %+v", edSkillE, eOff.SlotSwaps)

@@ -77,8 +77,8 @@ func TestGiong3ShotPassiveEPierceSpaceHomingAndRCleanse(t *testing.T) {
 		t.Fatalf("expected Space >960px to be rejected, got %+v", spFar)
 	}
 	sp := beh.OnUseSkill(ctx, 2, 2002, 800, 500)
-	if !sp.BypassMPCost || len(sp.Skills) != 1 || sp.Skills[0].Ready != 1 || !beh.IsMoveLocked(time.Now().UnixMilli()) {
-		t.Fatalf("unexpected Space windup: %+v", sp)
+	if !sp.BypassMPCost || len(sp.Skills) != 1 || sp.Skills[0].Ready != 1 || len(sp.Moves) != 0 || beh.IsMoveLocked(time.Now().UnixMilli()) {
+		t.Fatalf("unexpected Space windup (must allow free movement): %+v", sp)
 	}
 	// Non-CC damage must not interrupt Space windup
 	if dmgNoCC := beh.OnTakeDamage(ctx, 2002, 50, false); len(dmgNoCC.SkillStops) != 0 {
@@ -107,5 +107,67 @@ func TestGiong3ShotPassiveEPierceSpaceHomingAndRCleanse(t *testing.T) {
 	rFire := beh.OnTick(ctx, rFireAt)
 	if len(rFire.Fires) != 1 || rFire.Fires[0].Template != giongSkillR || !rFire.Fires[0].ThroughWalls || !rFire.Fires[0].SkipDirectDamage {
 		t.Fatalf("expected ThroughWalls SkipDirectDamage R shot after 50ms, got %+v", rFire)
+	}
+}
+
+func TestGiongSpaceWindupMoveLaunchShot3ProjectDestAndNPCTarget(t *testing.T) {
+	beh := NewTankBehavior(10000043).(*GiongBehavior)
+	ctx := newGiongTestCtx()
+	beh.OnSpawn(ctx)
+
+	// 1. 3rd enhanced basic shot (317102) fires only 1 bullet, projects full 552px even on closer cursor, and sets BlowOnEnd=true.
+	beh.OnUseSkill(ctx, 0, 0, 620, 500)
+	beh.OnUseSkill(ctx, 0, 0, 620, 500)
+	b3 := beh.OnUseSkill(ctx, 0, 0, 620, 500)
+	if len(b3.Fires) != 1 {
+		t.Fatalf("expected exactly 1 fire on 3rd basic shot, got %d (%+v)", len(b3.Fires), b3.Fires)
+	}
+	if b3.Fires[0].Template != giongBasicBamboo || !b3.Fires[0].BlowOnEnd || b3.Fires[0].DestX != 1052 || b3.Fires[0].DestY != 500 {
+		t.Fatalf("unexpected 3rd basic shot (expected 317102, BlowOnEnd=true, Dest=(1052,500)), got %+v", b3.Fires[0])
+	}
+
+	// 2. Space (317301) supports combat NPC target (IsStructure=false) and rejects structure NPC (IsStructure=true).
+	npcStructCtx := newGiongTestCtx()
+	npcStructCtx.NPCs = []ActorPosSnapshot{{ID: 5<<26 | 1, Camp: 2, X: 750, Y: 500, Alive: true, IsStructure: true}}
+	if res := beh.OnUseSkill(npcStructCtx, 2, 5<<26|1, 750, 500); len(res.Skills) != 0 {
+		t.Fatalf("expected Space to reject structure NPC target, got %+v", res)
+	}
+
+	npcMonsterCtx := newGiongTestCtx()
+	npcID := uint32(5<<26 | 2)
+	npcMonsterCtx.NPCs = []ActorPosSnapshot{{ID: npcID, Camp: 2, X: 750, Y: 500, Alive: true, IsStructure: false}}
+	sp := beh.OnUseSkill(npcMonsterCtx, 2, npcID, 750, 500)
+	if len(sp.Skills) != 1 || beh.IsMoveLocked(time.Now().UnixMilli()) {
+		t.Fatalf("expected Space windup to lock combat NPC and keep movement unlocked, got %+v locked=%v", sp, beh.IsMoveLocked(0))
+	}
+
+	// Simulate Giong walking to (640, 620) and target moving to (820, 440) before 1s windup finishes.
+	beh.mu.Lock()
+	fireAt := beh.readyAtMS
+	beh.mu.Unlock()
+	movedCtx := newGiongTestCtx()
+	movedCtx.PosX, movedCtx.PosY = 640, 620
+	movedCtx.NPCs = []ActorPosSnapshot{{ID: npcID, Camp: 2, X: 820, Y: 440, Alive: true, IsStructure: false}}
+	spFire := beh.OnTick(movedCtx, fireAt)
+	if len(spFire.Fires) != 1 {
+		t.Fatalf("expected Space missile launch after 1s, got %+v", spFire)
+	}
+	f := spFire.Fires[0]
+	if f.StartX != 640 || f.StartY != 620 || f.DestX != 820 || f.DestY != 440 || f.LifeMS != 3000 || !f.KeepAliveFullLife {
+		t.Fatalf("expected Space launch from live moved pos (640,620) to live target (820,440) with LifeMS=3000, got %+v", f)
+	}
+
+	// 3. R (317401) brief 50ms windup still locks movement until OnTick fires it.
+	rCtx := newGiongTestCtx()
+	rRes := beh.OnUseSkill(rCtx, 10, 0, 800, 500)
+	if len(rRes.Skills) != 1 || !beh.IsMoveLocked(time.Now().UnixMilli()) {
+		t.Fatalf("expected R windup to keep IsMoveLocked=true, got %+v", rRes)
+	}
+	beh.mu.Lock()
+	rAt := beh.readyAtMS
+	beh.mu.Unlock()
+	beh.OnTick(rCtx, rAt)
+	if beh.IsMoveLocked(rAt) {
+		t.Fatalf("expected R OnTick to release IsMoveLocked")
 	}
 }

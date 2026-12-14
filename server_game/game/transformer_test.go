@@ -112,3 +112,65 @@ func TestTransformerBasicERReactionAndSpaceBeam(t *testing.T) {
 		t.Fatalf("unexpected Space beam AOE: %+v", spBeam)
 	}
 }
+
+func TestTransformerEAndRRangeAndExpiry(t *testing.T) {
+	ctx := newTransformerTestCtx()
+	beh := NewTankBehavior(10000049).(*TransformerBehavior)
+	beh.OnSpawn(ctx)
+	_ = beh.OnSpawnResult(ctx)
+
+	// 1. E cast beyond max range -> clamped 720px with ExplodeOnExpire/BlowOnEnd/OnlyCombatTargets.
+	_ = beh.OnUseSkill(ctx, 1, 0, 1600, 500)
+	beh.mu.Lock()
+	eAt := beh.readyAtMS
+	beh.mu.Unlock()
+	eFar := beh.OnTick(ctx, eAt)
+	if len(eFar.Fires) != 1 {
+		t.Fatalf("expected E fire event, got %+v", eFar)
+	}
+	ef := eFar.Fires[0]
+	if ef.DestX != 1220 || ef.DestY != 500 || !ef.ExplodeOnExpire || !ef.BlowOnEnd || !ef.OnlyCombatTargets || !ef.ThroughWalls {
+		t.Fatalf("unexpected max-range E fire config: %+v", ef)
+	}
+
+	// 2. E cast nearby (<720px) -> stops & explodes at exact designated cursor position (680, 500).
+	_ = beh.OnUseSkill(ctx, 1, 0, 680, 500)
+	beh.mu.Lock()
+	eNearAt := beh.readyAtMS
+	beh.mu.Unlock()
+	eNear := beh.OnTick(ctx, eNearAt)
+	if len(eNear.Fires) != 1 || eNear.Fires[0].DestX != 680 || eNear.Fires[0].DestY != 500 || !eNear.Fires[0].ExplodeOnExpire || !eNear.Fires[0].BlowOnEnd {
+		t.Fatalf("expected nearby E fire to target exact (680,500) with ExplodeOnExpire/BlowOnEnd, got %+v", eNear.Fires)
+	}
+	// Expiry OnBulletHit (targetID==0, TargetX/Y==680/500) must detonate 144px AOE at designated point.
+	expCtx := *ctx
+	expCtx.TargetX, expCtx.TargetY = 680, 500
+	eExpHit := beh.OnBulletHit(&expCtx, tfSkillE, 0)
+	if len(eExpHit.AreaHits) != 1 || eExpHit.AreaHits[0].StartX != 680 || eExpHit.AreaHits[0].StartY != 500 || eExpHit.AreaHits[0].Radius != 144 {
+		t.Fatalf("expected E expiry OnBulletHit to explode 144px at (680,500), got %+v", eExpHit)
+	}
+
+	// 3. E cast right on self (500, 500) also carries ExplodeOnExpire/BlowOnEnd so point-blank throws detonate cleanly.
+	_ = beh.OnUseSkill(ctx, 1, 0, 500, 500)
+	beh.mu.Lock()
+	eSelfAt := beh.readyAtMS
+	beh.mu.Unlock()
+	eSelf := beh.OnTick(ctx, eSelfAt)
+	if len(eSelf.Fires) != 1 || eSelf.Fires[0].DestX != 500 || eSelf.Fires[0].DestY != 500 || !eSelf.Fires[0].ExplodeOnExpire || !eSelf.Fires[0].BlowOnEnd {
+		t.Fatalf("expected self-point E fire at (500,500) with ExplodeOnExpire/BlowOnEnd, got %+v", eSelf.Fires)
+	}
+
+	// 4. R cast closer than 720px projects full 720px range along aim direction and expires cleanly without ExplodeOnExpire.
+	_ = beh.OnUseSkill(ctx, 10, 0, 680, 500)
+	beh.mu.Lock()
+	rAt := beh.readyAtMS
+	beh.mu.Unlock()
+	rFire := beh.OnTick(ctx, rAt)
+	if len(rFire.Fires) != 1 {
+		t.Fatalf("expected R fire event, got %+v", rFire)
+	}
+	rf := rFire.Fires[0]
+	if rf.DestX != 1220 || rf.DestY != 500 || rf.ExplodeOnExpire || rf.BlowOnEnd || !rf.Piercing || !rf.OnlyCombatTargets || !rf.ThroughWalls {
+		t.Fatalf("unexpected R fire config (must project 720px & expire cleanly without blow): %+v", rf)
+	}
+}

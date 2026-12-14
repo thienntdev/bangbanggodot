@@ -134,17 +134,47 @@ func TestSonTinhSpaceAndCurseLifecycle(t *testing.T) {
 		t.Fatalf("expected active form buffs and slot 0 swap to 326331 at +2600ms, got %+v", activeTick)
 	}
 
-	// Boulder basic attack has 100ms windup -> IgnoreArmor + PreMissingPct + 120px ExactCenter splash
-	boulderWindup := b.OnUseSkill(ctx, 0, 0, 800, 500)
+	// Boulder basic attack has 100ms windup -> lobs over actors/walls to cursor (<=552px) & always explodes 120px IgnoreArmor
+	boulderWindup := b.OnUseSkill(ctx, 0, 0, 680, 500) // cursor 180px away (<552px)
 	if len(boulderWindup.Skills) != 1 || boulderWindup.Skills[0].Ready != 1 || !b.IsMoveLocked(time.Now().UnixMilli()) {
 		t.Fatalf("expected 100ms boulder ready windup in active form, got %+v", boulderWindup)
+	}
+	if boulderWindup.Objects[0].PosX != 680 || boulderWindup.Objects[0].PosY != 500 {
+		t.Fatalf("expected boulder target object at cursor (680,500), got (%d,%d)", boulderWindup.Objects[0].PosX, boulderWindup.Objects[0].PosY)
 	}
 	b.mu.Lock()
 	boulderReadyAt := b.readyAtMS
 	b.mu.Unlock()
 	boulderFire := b.OnTick(ctx, boulderReadyAt)
-	if len(boulderFire.Fires) != 1 || boulderFire.Fires[0].Template != sonBasicBoulder || !boulderFire.Fires[0].IgnoreArmor || boulderFire.Fires[0].PreMissingPct != 0.03 {
-		t.Fatalf("expected IgnoreArmor boulder fire after 100ms windup, got %+v", boulderFire.Fires)
+	if len(boulderFire.Fires) != 1 || boulderFire.Fires[0].Template != sonBasicBoulder || boulderFire.Fires[0].DestX != 680 || boulderFire.Fires[0].DestY != 500 || !boulderFire.Fires[0].IgnoreActors || !boulderFire.Fires[0].ThroughWalls || !boulderFire.Fires[0].SkipDirectDamage || !boulderFire.Fires[0].BlowOnEnd || boulderFire.Fires[0].OnEnd == nil {
+		t.Fatalf("expected lobbed cursor-clamped IgnoreArmor boulder with OnEnd+BlowOnEnd, got %+v", boulderFire.Fires)
+	}
+	endExplode := boulderFire.Fires[0].OnEnd(680, 500)
+	if len(endExplode.AreaHits) != 1 || endExplode.AreaHits[0].Radius != 120 || !endExplode.AreaHits[0].IgnoreArmor || endExplode.AreaHits[0].Lifesteal != 0.25 {
+		t.Fatalf("expected 120px IgnoreArmor 25%% lifesteal boulder OnEnd splash, got %+v", endExplode.AreaHits)
+	}
+
+	// E + Stone form -> 3 boulders clamped to cursor dist, all 3 with BlowOnEnd + OnEnd sharing one HitSet and 50% lifesteal
+	b.OnUseSkill(ctx, 1, 0, 500, 500)
+	b.OnUseSkill(ctx, 0, 0, 300, 500) // 200px behind Son Tinh (<=552px)
+	b.mu.Lock()
+	eBoulderReadyAt := b.readyAtMS
+	b.mu.Unlock()
+	eBoulderFire := b.OnTick(ctx, eBoulderReadyAt)
+	if len(eBoulderFire.Fires) != 3 {
+		t.Fatalf("expected 3 boulders when E+Space active, got %d", len(eBoulderFire.Fires))
+	}
+	for i, f := range eBoulderFire.Fires {
+		if !f.IgnoreActors || !f.ThroughWalls || !f.BlowOnEnd || f.OnEnd == nil {
+			t.Fatalf("expected E boulder %d to have IgnoreActors+ThroughWalls+BlowOnEnd+OnEnd, got %+v", i, f)
+		}
+		if i == 0 && (f.DestX != 300 || f.DestY != 500) {
+			t.Fatalf("expected center E boulder at backward cursor (300,500), got (%d,%d)", f.DestX, f.DestY)
+		}
+		ex := f.OnEnd(f.DestX, f.DestY)
+		if len(ex.AreaHits) != 1 || ex.AreaHits[0].HitSet == nil || ex.AreaHits[0].Lifesteal != 0.50 {
+			t.Fatalf("expected E boulder %d OnEnd 120px splash with shared HitSet and 50%% lifesteal, got %+v", i, ex.AreaHits)
+		}
 	}
 
 	hitRes := b.OnBulletHit(ctx, sonBasicBoulder, 202)
@@ -162,8 +192,8 @@ func TestSonTinhSpaceAndCurseLifecycle(t *testing.T) {
 	}
 
 	rRes := b.OnUseSkill(ctx, 10, 0, 700, 500)
-	if len(rRes.Cooldowns) != 1 || rRes.Cooldowns[0].CooldownMS != 10000 {
-		t.Fatalf("expected 10000ms R cooldown, got %+v", rRes.Cooldowns)
+	if len(rRes.Cooldowns) != 1 || rRes.Cooldowns[0].CooldownMS != 10000 || len(rRes.Objects) != 1 || !rRes.Objects[0].DestroyOnExpire || rRes.Objects[0].ObjectKind != 4 {
+		t.Fatalf("expected 10000ms R cooldown and DestroyOnExpire=true SceneItem 326401 for remove/sceneItem_si_shanjing_r01 FX, got %+v", rRes)
 	}
 	now := time.Now().UnixMilli()
 	rTickMark := b.OnTick(ctx, now+1050)
