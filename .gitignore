@@ -14,6 +14,7 @@ server_game/*.exe~
 server_game/*.db
 server_game/*.db-journal
 server_game/*.sqlite*
+BangBang_Offline/server/*.sqlite*
 *.log
 *.tmp
 *.bak
