@@ -9,19 +9,19 @@ import (
 const (
 	sgTankID uint32 = 10000081
 
-	sgBasicAttack  uint32 = 355100
-	sgPassiveID    uint32 = 355101
-	sgBuffAuraSpd  uint32 = 355103
-	sgSkillE       uint32 = 355201
-	sgBuffEMark    uint32 = 355202
-	sgBuffERefund  uint32 = 355204
-	sgBuffECharge  uint32 = 355211
-	sgSkillSpace   uint32 = 355301
-	sgBuffSpLock   uint32 = 355301
-	sgBuffSpHitFX  uint32 = 355305
-	sgSkillR       uint32 = 355401
-	sgBuffRSpeed   uint32 = 355403
-	sgBuffRWeaken  uint32 = 355406
+	sgBasicAttack uint32 = 355100
+	sgPassiveID   uint32 = 355101
+	sgBuffAuraSpd uint32 = 355103
+	sgSkillE      uint32 = 355201
+	sgBuffEMark   uint32 = 355202
+	sgBuffERefund uint32 = 355204
+	sgBuffECharge uint32 = 355211
+	sgSkillSpace  uint32 = 355301
+	sgBuffSpLock  uint32 = 355301
+	sgBuffSpHitFX uint32 = 355305
+	sgSkillR      uint32 = 355401
+	sgBuffRSpeed  uint32 = 355403
+	sgBuffRWeaken uint32 = 355406
 )
 
 func init() {
@@ -181,8 +181,19 @@ func (s *SwordGodBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 		if s.eNextChargeMS == 0 {
 			s.eNextChargeMS = now + s.eRechargeMS
 		}
-		consumed := s.energy
-		delta := s.addEnergyLocked(-100, now)
+		var consumed int
+		var delta int32
+		if ctx.IsBorrowed {
+			if ctx.MP > 0 {
+				consumed = int(ctx.MP)
+				if consumed > 100 {
+					consumed = 100
+				}
+			}
+		} else {
+			consumed = s.energy
+			delta = s.addEnergyLocked(-100, now)
+		}
 		eMult := 1.0 + 0.50*float64(consumed)/100.0
 		castPower := physAtk * eMult
 		speed := int16(math.Round(764.0 * eMult))
@@ -429,7 +440,7 @@ func (s *SwordGodBehavior) OnBulletHit(ctx *ActorContext, template uint32, targe
 			IgnoreArmor: true,
 			RawOverride: raw,
 			OnAreaHitHPLoss: func(hpLossCount int) ActionResult {
-				if hpLossCount <= 0 || ctx.AttackerDead {
+				if hpLossCount <= 0 || ctx.AttackerDead || ctx.IsBorrowed {
 					return ActionResult{}
 				}
 				var refunds []DelayedAction
@@ -467,6 +478,9 @@ func (s *SwordGodBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, da
 }
 
 func (s *SwordGodBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
+	if ctx != nil && ctx.IsBorrowed {
+		return ActionResult{}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

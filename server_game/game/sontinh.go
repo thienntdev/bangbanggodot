@@ -147,16 +147,35 @@ func newSonBoulderAreaHit(cx, cy int16, excludeTargetID uint32, lifesteal float6
 	}
 }
 
+func (s *SonTinhBehavior) HasBorrowedBasicActive(nowMS int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rageEndPending && nowMS < s.rageEndMS
+}
+
+func (s *SonTinhBehavior) BorrowedBasicSlotSkillID(_ int64) uint32 {
+	return kkBasicDart
+}
+
 func (s *SonTinhBehavior) fireBasicVolleyLocked(ctx *ActorContext, now int64, isBoulder bool, destX, destY int16) ActionResult {
 	tpl := sonBasicSpear
 	rng := 580.0
 	dmgMult := 1.5
 	speed := int16(870)
+	school := "physical"
+	preMissing := 0.03
 	if isBoulder {
 		tpl = sonBasicBoulder
 		rng = 552.0
 		dmgMult = 1.0
 		speed = int16(828)
+	} else if ctx.IsBorrowed {
+		tpl = kkBasicDart
+		rng = 408.0
+		dmgMult = 1.0
+		speed = int16(583)
+		school = "energy"
+		preMissing = 0
 	}
 	lifesteal := 0.25
 	rage := s.rageEndPending && now < s.rageEndMS
@@ -221,10 +240,18 @@ func (s *SonTinhBehavior) fireBasicVolleyLocked(ctx *ActorContext, now int64, is
 	var res ActionResult
 	if rage {
 		atk := 100.0
-		if ctx.PhysAttack > 0 {
-			atk = ctx.PhysAttack
-		} else if ctx.Config != nil && ctx.Config.Combat.Attack > 0 {
-			atk = ctx.Config.Combat.Attack
+		if ctx.IsBorrowed {
+			if ctx.EnergyAttack > 0 {
+				atk = ctx.EnergyAttack
+			} else if ctx.Config != nil && ctx.Config.Combat.EnergyAtk > 0 {
+				atk = ctx.Config.Combat.EnergyAtk
+			}
+		} else {
+			if ctx.PhysAttack > 0 {
+				atk = ctx.PhysAttack
+			} else if ctx.Config != nil && ctx.Config.Combat.Attack > 0 {
+				atk = ctx.Config.Combat.Attack
+			}
 		}
 		budget := &VolleyBudget{
 			MaxRaw: atk * dmgMult,
@@ -244,10 +271,10 @@ func (s *SonTinhBehavior) fireBasicVolleyLocked(ctx *ActorContext, now int64, is
 				DestY:         dy,
 				Speed:         speed,
 				DamageMult:    dmgMult,
-				School:        "physical",
+				School:        school,
 				Basic:         true,
 				Lifesteal:     lifesteal,
-				PreMissingPct: 0.03,
+				PreMissingPct: preMissing,
 				StopAtWalls:   true,
 				Budget:        budget,
 			})
@@ -261,10 +288,10 @@ func (s *SonTinhBehavior) fireBasicVolleyLocked(ctx *ActorContext, now int64, is
 			DestY:         ty,
 			Speed:         speed,
 			DamageMult:    dmgMult,
-			School:        "physical",
+			School:        school,
 			Basic:         true,
 			Lifesteal:     lifesteal,
-			PreMissingPct: 0.03,
+			PreMissingPct: preMissing,
 			StopAtWalls:   true,
 		})
 	}
@@ -380,11 +407,18 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				}},
 			}
 		}
+		if ctx.IsBorrowed && !(s.rageEndPending && now < s.rageEndMS) {
+			return ActionResult{}
+		}
 		res := s.fireBasicVolleyLocked(ctx, now, false, destX, destY)
 		res.BypassMPCost = true
+		cdSkill := sonBasicSpear
+		if ctx.IsBorrowed {
+			cdSkill = kkBasicDart
+		}
 		res.Cooldowns = []CooldownEvent{{
 			SlotNo:        0,
-			SkillID:       sonBasicSpear,
+			SkillID:       cdSkill,
 			CooldownMS:    BasicFireCooldownMS(ctx),
 			ExactCooldown: true,
 		}}
@@ -482,7 +516,7 @@ func (s *SonTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 }
 
 func (s *SonTinhBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
-	if template != sonBasicSpear && template != sonBasicBoulder {
+	if ctx.IsBorrowed || (template != sonBasicSpear && template != sonBasicBoulder) {
 		return ActionResult{}
 	}
 	var res ActionResult
@@ -572,7 +606,7 @@ func (s *SonTinhBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer s.mu.Unlock()
 
 	var res ActionResult
-	if !s.spawnBuffSent {
+	if !s.spawnBuffSent && (ctx == nil || !ctx.IsBorrowed) {
 		s.spawnBuffSent = true
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID:   ctx.ActorID,

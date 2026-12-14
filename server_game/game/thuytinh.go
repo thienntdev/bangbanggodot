@@ -396,6 +396,9 @@ func (t *ThuyTinhBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			School:      "energy",
 			DamageMult:  2.21,
 			OnAreaHitTargets: func(hitIDs []uint32) ActionResult {
+				if ctx.IsBorrowed {
+					return ActionResult{}
+				}
 				t.mu.Lock()
 				defer t.mu.Unlock()
 				hitNow := time.Now().UnixMilli()
@@ -831,7 +834,7 @@ func (t *ThuyTinhBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		t.windupEpoch++
 		res.SkillStops = append(res.SkillStops, SkillStopEvent{CasterID: ctx.ActorID, SkillID: sk})
 	}
-	if !t.spawnBuffSent {
+	if !t.spawnBuffSent && (ctx == nil || !ctx.IsBorrowed) {
 		t.spawnBuffSent = true
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID:   ctx.ActorID,

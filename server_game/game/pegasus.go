@@ -434,7 +434,7 @@ func (p *PegasusBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 
 func (p *PegasusBehavior) resetEOnVictimDeathLocked(ctx *ActorContext, victimID uint32, now int64, grantWard bool) ActionResult {
 	var res ActionResult
-	if grantWard {
+	if grantWard && (ctx == nil || !ctx.IsBorrowed) {
 		res.Buffs = p.grantWardsLocked(ctx.ActorID, false, now)
 	}
 	if p.spaceAssists[victimID] > now {
@@ -481,7 +481,7 @@ func (p *PegasusBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		return res
 	}
 
-	if damage > 0 {
+	if damage > 0 && !ctx.IsBorrowed {
 		p.combatEndMS = now + 5000
 		if p.wardCount > 0 {
 			p.wardCount--
@@ -525,7 +525,7 @@ func (p *PegasusBehavior) OnTick(ctx *ActorContext, nowMS int64) ActionResult {
 	}
 
 	// 2. Out of combat 5000ms -> restore 3 wards
-	if p.combatEndMS > 0 && nowMS >= p.combatEndMS {
+	if (ctx == nil || !ctx.IsBorrowed) && p.combatEndMS > 0 && nowMS >= p.combatEndMS {
 		p.combatEndMS = 0
 		res.Buffs = append(res.Buffs, p.grantWardsLocked(ctx.ActorID, false, nowMS)...)
 	}

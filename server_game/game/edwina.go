@@ -140,6 +140,14 @@ func edIsPointInStrip(px, py, sx, sy, dx, dy int16, length, halfWidth float64) b
 	return along >= 0 && along <= length && perp <= halfWidth
 }
 
+// ShouldHoldBorrowedSession reports whether an active Edwina channel should extend Kakashi's borrow window.
+func (e *EdwinaBehavior) ShouldHoldBorrowedSession(_ int64) bool {
+	e.mu.Lock()
+	active := e.channelActive
+	e.mu.Unlock()
+	return active
+}
+
 // IsMoveLocked reports whether Edwina is stationary during her 500ms Space sword windup.
 func (e *EdwinaBehavior) IsMoveLocked(nowMS int64) bool {
 	e.mu.Lock()
@@ -437,7 +445,7 @@ func (e *EdwinaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer e.mu.Unlock()
 
 	var res ActionResult
-	if !e.spawnBuffSent {
+	if !e.spawnBuffSent && (ctx == nil || !ctx.IsBorrowed) {
 		e.spawnBuffSent = true
 		e.idleNextMS = nowMs + 1000
 		for _, bid := range edPassiveBuffs {
@@ -450,7 +458,7 @@ func (e *EdwinaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		}
 	}
 
-	if e.idleNextMS != 0 && nowMs >= e.idleNextMS {
+	if (ctx == nil || !ctx.IsBorrowed) && e.idleNextMS != 0 && nowMs >= e.idleNextMS {
 		e.idleNextMS += 1000
 		idle := !e.channelActive && !e.readyActive && e.guardTicks == 0 && nowMs >= e.combatUntilMS
 		if idle {

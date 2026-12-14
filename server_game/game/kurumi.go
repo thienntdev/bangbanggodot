@@ -267,6 +267,35 @@ func (k *KurumiBehavior) currentBasicLocked(now int64) uint32 {
 	return krBasicNormal
 }
 
+func (k *KurumiBehavior) HasBorrowedBasicActive(nowMS int64) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.enhUntil > nowMS || k.beamUntil > nowMS
+}
+
+func (k *KurumiBehavior) BorrowedBasicSlotSkillID(nowMS int64) uint32 {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.currentBasicLocked(nowMS)
+}
+
+func (k *KurumiBehavior) GetBorrowedCombo(nowMS int64) (int, int64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.comboUntil > 0 && nowMS >= k.comboUntil {
+		k.comboCount = 0
+		k.comboUntil = 0
+	}
+	return k.comboCount, k.comboUntil
+}
+
+func (k *KurumiBehavior) SetBorrowedCombo(count int, untilMS int64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.comboCount = count
+	k.comboUntil = untilMS
+}
+
 func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -281,6 +310,9 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	case 0:
 		tpl := k.currentBasicLocked(now)
 		if tpl == krBasicNormal {
+			if ctx.IsBorrowed {
+				return ActionResult{}
+			}
 			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 550, false)
 			return ActionResult{
 				Cooldowns: []CooldownEvent{{SlotNo: 0, SkillID: krBasicNormal, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true}},
@@ -341,11 +373,19 @@ func (k *KurumiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					k.mu.Lock()
 					defer k.mu.Unlock()
 					var res ActionResult
-					res.CooldownPcts = []CooldownPctEvent{{SlotNo: 1, SkillID: krSkillE, ReduceMS: uint32(500 * hitCount)}}
+					if !ctx.IsBorrowed {
+						res.CooldownPcts = []CooldownPctEvent{{SlotNo: 1, SkillID: krSkillE, ReduceMS: uint32(500 * hitCount)}}
+					}
 					if isEnh {
 						atk := ctx.PhysAttack
+						if atk <= 0 && ctx.IsBorrowed {
+							atk = ctx.EnergyAttack
+						}
 						if atk <= 0 && ctx.Config != nil {
 							atk = float64(ctx.Config.Combat.Attack)
+							if atk <= 0 && ctx.IsBorrowed {
+								atk = float64(ctx.Config.Combat.EnergyAtk)
+							}
 						}
 						if atk > 0 {
 							res.HealSelfFlat = int32(math.Round(atk * 2.09))

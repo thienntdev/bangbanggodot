@@ -312,6 +312,16 @@ func (s *ScorpionBehavior) makeSprayWaveLocked(
 	return skillEv, areaEv, delayed
 }
 
+func (s *ScorpionBehavior) HasBorrowedBasicActive(nowMS int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.eActive && nowMS < s.eUntilMS
+}
+
+func (s *ScorpionBehavior) BorrowedBasicSlotSkillID(_ int64) uint32 {
+	return scBasicPierce
+}
+
 func (s *ScorpionBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	if ctx.SlotOnCD || ctx.Controlled {
 		return ActionResult{}
@@ -327,6 +337,17 @@ func (s *ScorpionBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 			return ActionResult{}
 		}
 		enhanced := s.eActive && now < s.eUntilMS && (ctx.HasBuffFrom == nil || ctx.HasBuffFrom(ctx.ActorID, scSkillE, 0))
+		if ctx.IsBorrowed && !enhanced {
+			s.eActive = false
+			s.eUntilMS = 0
+			return ActionResult{
+				SlotSwaps: []SlotSwapEvent{{
+					SlotNo:           0,
+					SkillID:          scBasicSting,
+					PreserveCooldown: true,
+				}},
+			}
+		}
 		tpl := scBasicSting
 		rng := int16(510)
 		spd := int16(600)
@@ -571,7 +592,7 @@ func (s *ScorpionBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID 
 }
 
 func (s *ScorpionBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetID uint32) ActionResult {
-	if template != scBasicSting && template != scBasicPierce {
+	if ctx.IsBorrowed || (template != scBasicSting && template != scBasicPierce) {
 		return ActionResult{}
 	}
 	if ctx.NonTankTarget {
@@ -620,7 +641,7 @@ func (s *ScorpionBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer s.mu.Unlock()
 
 	var res ActionResult
-	if !s.spawnBuffSent {
+	if !s.spawnBuffSent && (ctx == nil || !ctx.IsBorrowed) {
 		s.spawnBuffSent = true
 		for _, bid := range scPassiveBuffs {
 			res.Buffs = append(res.Buffs, BuffEvent{

@@ -173,6 +173,22 @@ func (f *FalconBehavior) startReloadLocked(ctx *ActorContext, now int64) ActionR
 	}
 }
 
+func (f *FalconBehavior) HasBorrowedBasicActive(_ int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.enhanced > 0
+}
+
+func (f *FalconBehavior) BorrowedBasicSlotSkillID(_ int64) uint32 {
+	return flBasicEnh
+}
+
+func (f *FalconBehavior) ShouldHoldBorrowedSession(_ int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dashActive || f.enhanced > 0
+}
+
 func (f *FalconBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -188,19 +204,21 @@ func (f *FalconBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		)
 	}
 
-	if f.reloading && nowMs >= f.reloadEndAt {
-		f.reloading = false
-		f.reloadEndAt = 0
-		maxMP := int32(100)
-		if ctx.Config != nil && ctx.Config.MP > 0 {
-			maxMP = ctx.Config.MP
+	if ctx == nil || !ctx.IsBorrowed {
+		if f.reloading && nowMs >= f.reloadEndAt {
+			f.reloading = false
+			f.reloadEndAt = 0
+			maxMP := int32(100)
+			if ctx != nil && ctx.Config != nil && ctx.Config.MP > 0 {
+				maxMP = ctx.Config.MP
+			}
+			f.mp = maxMP
+			res.MPGain += maxMP
+			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffReload})
+		} else if !f.reloading && f.mp < 10 {
+			rel := f.startReloadLocked(ctx, nowMs)
+			res.Buffs = append(res.Buffs, rel.Buffs...)
 		}
-		f.mp = maxMP
-		res.MPGain += maxMP
-		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffReload})
-	} else if !f.reloading && f.mp < 10 {
-		rel := f.startReloadLocked(ctx, nowMs)
-		res.Buffs = append(res.Buffs, rel.Buffs...)
 	}
 
 	if len(f.radars) > 0 {
@@ -269,21 +287,23 @@ func (f *FalconBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 	}
 
 	// Precision stacks: 1 -> 2 -> 3 -> 4 (armor reversal buff 379113)
-	if now >= f.precisionExpAt {
-		f.precisionCount = 0
-	}
-	for _, b := range []uint32{flBuffPrec1, flBuffPrec2, flBuffPrec3} {
-		res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: b})
-	}
-	f.precisionCount++
-	if f.precisionCount >= 4 {
-		f.precisionCount = 0
-		f.precisionExpAt = 0
-		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: flBuffPrecMax, Stacks: 1, DurationMS: 2000})
-	} else {
-		f.precisionExpAt = now + 3000
-		precBuffs := []uint32{flBuffPrec1, flBuffPrec2, flBuffPrec3}
-		res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: precBuffs[f.precisionCount-1], Stacks: 1, DurationMS: 3000})
+	if !ctx.IsBorrowed {
+		if now >= f.precisionExpAt {
+			f.precisionCount = 0
+		}
+		for _, b := range []uint32{flBuffPrec1, flBuffPrec2, flBuffPrec3} {
+			res.Buffs = append(res.Buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: b})
+		}
+		f.precisionCount++
+		if f.precisionCount >= 4 {
+			f.precisionCount = 0
+			f.precisionExpAt = 0
+			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: flBuffPrecMax, Stacks: 1, DurationMS: 2000})
+		} else {
+			f.precisionExpAt = now + 3000
+			precBuffs := []uint32{flBuffPrec1, flBuffPrec2, flBuffPrec3}
+			res.Buffs = append(res.Buffs, BuffEvent{TargetID: ctx.ActorID, TemplateID: precBuffs[f.precisionCount-1], Stacks: 1, DurationMS: 3000})
+		}
 	}
 
 	// Enhanced basic 25% proc
@@ -364,11 +384,17 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 
 	switch slotNo {
 	case 0:
-		if f.mp < 10 {
-			return f.startReloadLocked(ctx, now)
-		}
-		f.mp -= 10
 		enh := f.enhanced > 0
+		if ctx.IsBorrowed {
+			if !enh {
+				return ActionResult{}
+			}
+		} else {
+			if f.mp < 10 {
+				return f.startReloadLocked(ctx, now)
+			}
+			f.mp -= 10
+		}
 		tpl := flBasicAttack
 		lifesteal := 0.0
 		shotRange := int16(550)
@@ -379,7 +405,7 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		}
 		tx, ty := Aimed(startX, startY, destX, destY, shotRange, false)
 		res := ActionResult{
-			MPGain: -10,
+			BypassMPCost: ctx.IsBorrowed,
 			Fires: []FireEvent{{
 				Template:   tpl,
 				StartX:     startX,
@@ -392,6 +418,9 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 				Basic:      true,
 				Lifesteal:  lifesteal,
 			}},
+		}
+		if !ctx.IsBorrowed {
+			res.MPGain = -10
 		}
 		if enh {
 			f.enhanced--
@@ -408,7 +437,7 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 			cdSkill = flBasicAttack
 		}
 		res.Cooldowns = []CooldownEvent{{SlotNo: 0, SkillID: cdSkill, CooldownMS: BasicFireCooldownMS(ctx), ExactCooldown: true}}
-		if f.mp < 10 {
+		if !ctx.IsBorrowed && f.mp < 10 {
 			rel := f.startReloadLocked(ctx, now)
 			res.Buffs = append(res.Buffs, rel.Buffs...)
 		}
@@ -442,22 +471,27 @@ func (f *FalconBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 					}
 					f.dashActive = false
 					f.dashForceUntil = 0
-					maxMP := int32(100)
-					if ctx.Config != nil && ctx.Config.MP > 0 {
-						maxMP = ctx.Config.MP
-					}
-					f.mp = maxMP
-					f.reloading = false
-					f.reloadEndAt = 0
 					f.enhanced = 5
+					buffs := []BuffEvent{
+						{TargetID: ctx.ActorID, TemplateID: flBuffEEnh1, Stacks: 1},
+						{TargetID: ctx.ActorID, TemplateID: flBuffEEnh2, Stacks: 1},
+						{TargetID: ctx.ActorID, TemplateID: flBuffEEnh3, Stacks: 1, DurationMS: 100},
+					}
+					var mpGain int32
+					if !ctx.IsBorrowed {
+						maxMP := int32(100)
+						if ctx.Config != nil && ctx.Config.MP > 0 {
+							maxMP = ctx.Config.MP
+						}
+						f.mp = maxMP
+						f.reloading = false
+						f.reloadEndAt = 0
+						mpGain = maxMP
+						buffs = append([]BuffEvent{{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffReload}}, buffs...)
+					}
 					return ActionResult{
-						MPGain: maxMP,
-						Buffs: []BuffEvent{
-							{Remove: true, TargetID: ctx.ActorID, TemplateID: flBuffReload},
-							{TargetID: ctx.ActorID, TemplateID: flBuffEEnh1, Stacks: 1},
-							{TargetID: ctx.ActorID, TemplateID: flBuffEEnh2, Stacks: 1},
-							{TargetID: ctx.ActorID, TemplateID: flBuffEEnh3, Stacks: 1, DurationMS: 100},
-						},
+						MPGain:    mpGain,
+						Buffs:     buffs,
 						SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: flBasicEnh, PreserveCooldown: true}},
 					}
 				},

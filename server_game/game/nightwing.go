@@ -143,6 +143,26 @@ func (n *NightWingBehavior) IsMoveLocked(nowMs int64) bool {
 	return n.readyUntil > 0 && nowMs < n.readyUntil
 }
 
+func (n *NightWingBehavior) HasBorrowedBasicActive(nowMS int64) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.enhanced && nowMS < n.enhancedUntil
+}
+
+func (n *NightWingBehavior) BorrowedBasicSlotSkillID(_ int64) uint32 {
+	return nwBasicEnh
+}
+
+func (n *NightWingBehavior) ShouldHoldBorrowedSession(nowMS int64) bool {
+	return n.HasBorrowedBasicActive(nowMS)
+}
+
+func (n *NightWingBehavior) BreakBorrowedStealth(actorID uint32) []BuffEvent {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.breakStealthLocked(actorID)
+}
+
 func (n *NightWingBehavior) breakStealthLocked(actorID uint32) []BuffEvent {
 	n.traceActive = false
 	return []BuffEvent{
@@ -185,7 +205,7 @@ func (n *NightWingBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult 
 
 	var res ActionResult
 
-	if !ctx.AttackerDead && n.nextEnergyAt > 0 && nowMs >= n.nextEnergyAt {
+	if !ctx.IsBorrowed && !ctx.AttackerDead && n.nextEnergyAt > 0 && nowMs >= n.nextEnergyAt {
 		n.nextEnergyAt = nowMs + 3000
 		maxMP := n.maxMP(ctx)
 		cur := n.currentMP(ctx)
@@ -199,7 +219,7 @@ func (n *NightWingBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult 
 		}
 	}
 
-	if n.rCharges < 2 && n.rNextChargeAt > 0 && nowMs >= n.rNextChargeAt {
+	if !ctx.IsBorrowed && n.rCharges < 2 && n.rNextChargeAt > 0 && nowMs >= n.rNextChargeAt {
 		step := n.rRechargeMS
 		if step <= 0 {
 			step = 8000
@@ -429,6 +449,13 @@ func (n *NightWingBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 		if enh && ctx.HasBuffFrom != nil && !ctx.HasBuffFrom(ctx.ActorID, nwBuffEEnh, ctx.ActorID) {
 			enh = false
 		}
+		if ctx.IsBorrowed && !enh {
+			n.enhanced = false
+			n.enhancedUntil = 0
+			return ActionResult{
+				SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: nwBasicAttack, PreserveCooldown: true}},
+			}
+		}
 		n.enhanced = false
 		n.enhancedUntil = 0
 
@@ -462,10 +489,12 @@ func (n *NightWingBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID
 		return res
 
 	case 1:
-		if curMP < 15 {
-			return ActionResult{}
+		if !ctx.IsBorrowed {
+			if curMP < 15 {
+				return ActionResult{}
+			}
+			n.mp = curMP - 15
 		}
-		n.mp = curMP - 15
 		n.enhanced = true
 		n.enhancedUntil = now + 6000
 		n.traceActive = true

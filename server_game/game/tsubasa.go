@@ -293,7 +293,7 @@ func (t *TsubasaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		t.reflections = t.reflections[1:]
 	}
 
-	if t.eCharges < 2 && t.eNextChargeAt > 0 && nowMs >= t.eNextChargeAt {
+	if (ctx == nil || !ctx.IsBorrowed) && t.eCharges < 2 && t.eNextChargeAt > 0 && nowMs >= t.eNextChargeAt {
 		t.eCharges++
 		if t.eCharges < 2 {
 			t.eNextChargeAt = nowMs + tsbScaledRechargeMS(ctx.CDRPct)
@@ -556,14 +556,16 @@ func (t *TsubasaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		if ctx.HasMP {
 			curMP = ctx.MP
 		}
-		if t.eCharges <= 0 || curMP < 50 {
+		if t.eCharges <= 0 || (!ctx.IsBorrowed && curMP < 50) {
 			return ActionResult{}
 		}
 		t.eCharges--
 		if t.eNextChargeAt == 0 {
 			t.eNextChargeAt = now + tsbScaledRechargeMS(ctx.CDRPct)
 		}
-		t.addMPLocked(ctx, -50)
+		if !ctx.IsBorrowed {
+			t.addMPLocked(ctx, -50)
+		}
 		t.reflectAvailable = true
 		tx, ty := Aimed(startX, startY, destX, destY, 300, true)
 		lx, ly := ClearTankLanding(ctx.Walls, startX, startY, tx, ty, ctx.Bounds)

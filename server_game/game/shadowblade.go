@@ -216,32 +216,44 @@ func (s *ShadowbladeBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32,
 	return res
 }
 
+func (s *ShadowbladeBehavior) HasBorrowedBasicActive(_ int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.enhanced
+}
+
+func (s *ShadowbladeBehavior) BorrowedBasicSlotSkillID(_ int64) uint32 {
+	return sbBasicEnh
+}
+
 func (s *ShadowbladeBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var res ActionResult
 
-	if s.nextEnergyAt > 0 && nowMs >= s.nextEnergyAt {
-		s.nextEnergyAt = nowMs + 1000
-		res.MPGain += s.addMPLocked(-5)
-	}
-
-	if s.eCharges < 2 && s.eNextChargeAt > 0 && nowMs >= s.eNextChargeAt {
-		stepCD := int64(ScaleCooldownMS(8000, ctx.CDRPct))
-		s.eCharges++
-		if s.eCharges < 2 {
-			s.eNextChargeAt = nowMs + stepCD
-		} else {
-			s.eNextChargeAt = 0
+	if ctx == nil || !ctx.IsBorrowed {
+		if s.nextEnergyAt > 0 && nowMs >= s.nextEnergyAt {
+			s.nextEnergyAt = nowMs + 1000
+			res.MPGain += s.addMPLocked(-5)
 		}
-		res.Cooldowns = append(res.Cooldowns, CooldownEvent{
-			SlotNo:       1,
-			SkillID:      sbSkillE,
-			HasCount:     true,
-			Count:        int8(s.eCharges),
-			NextChargeMS: uint64(s.eNextChargeAt),
-		})
+
+		if s.eCharges < 2 && s.eNextChargeAt > 0 && nowMs >= s.eNextChargeAt {
+			stepCD := int64(ScaleCooldownMS(8000, ctx.CDRPct))
+			s.eCharges++
+			if s.eCharges < 2 {
+				s.eNextChargeAt = nowMs + stepCD
+			} else {
+				s.eNextChargeAt = 0
+			}
+			res.Cooldowns = append(res.Cooldowns, CooldownEvent{
+				SlotNo:       1,
+				SkillID:      sbSkillE,
+				HasCount:     true,
+				Count:        int8(s.eCharges),
+				NextChargeMS: uint64(s.eNextChargeAt),
+			})
+		}
 	}
 
 	if s.fieldActive && nowMs >= s.fieldNextAt {
@@ -380,7 +392,7 @@ func (s *ShadowbladeBehavior) OnBulletHit(ctx *ActorContext, template uint32, ta
 	defer s.mu.Unlock()
 
 	if template == sbBasicAttack {
-		if ctx.AttackerDead {
+		if ctx.IsBorrowed || ctx.AttackerDead {
 			return ActionResult{}
 		}
 		return ActionResult{MPGain: s.addMPLocked(5)}
@@ -418,7 +430,7 @@ func (s *ShadowbladeBehavior) OnBulletHit(ctx *ActorContext, template uint32, ta
 				OnHitBuffs: []uint32{sbBuffESlow1, sbBuffESlow2},
 			}},
 		}
-		if !ctx.AttackerDead {
+		if !ctx.IsBorrowed && !ctx.AttackerDead {
 			res.MPGain = s.addMPLocked(10)
 		}
 		b.index++
@@ -521,7 +533,10 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 	}
 	epoch := s.epoch
 	startX, startY := ctx.PosX, ctx.PosY
-	factor := s.factorLocked()
+	factor := 1.0
+	if !ctx.IsBorrowed {
+		factor = s.factorLocked()
+	}
 
 	switch slotNo {
 	case 0:
@@ -529,6 +544,9 @@ func (s *ShadowbladeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, target
 			return ActionResult{}
 		}
 		fireCD := BasicFireCooldownMS(ctx)
+		if ctx.IsBorrowed && !s.enhanced {
+			return ActionResult{}
+		}
 		if s.enhanced {
 			s.enhanced = false
 			s.enhFactor = factor

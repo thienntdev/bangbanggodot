@@ -596,7 +596,10 @@ func (s *StrangeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				s.shadowActive = false
 				s.shadowObjID = 0
 				eRem := dsRemainingMS(s.eBaseEndMS, nowExec)
-				revealRes := s.activateRevealLocked(ctx.ActorID, destPtX, destPtY, nowExec)
+				var revealRes ActionResult
+				if !ctx.IsBorrowed {
+					revealRes = s.activateRevealLocked(ctx.ActorID, destPtX, destPtY, nowExec)
+				}
 				s.mu.Unlock()
 
 				res := ActionResult{
@@ -723,7 +726,10 @@ func (s *StrangeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			s.shadowBeginMS = now
 			s.shadowEndMS = now + 5000
 			curShadowBegin := s.shadowBeginMS
-			revealRes := s.activateRevealLocked(ctx.ActorID, lx, ly, nowCast)
+			var revealRes ActionResult
+			if !ctx.IsBorrowed {
+				revealRes = s.activateRevealLocked(ctx.ActorID, lx, ly, nowCast)
+			}
 			s.mu.Unlock()
 
 			// Schedule 4 orbital pulses relative to E1 execution (750, 1500, 2250, 3000ms)
@@ -765,7 +771,7 @@ func (s *StrangeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 							MarkRequireCaster:        true,
 							MarkBonusMult:            2.0,
 							OnAreaHit: func(hitCount int) ActionResult {
-								if hitCount <= 0 {
+								if hitCount <= 0 || ctx.IsBorrowed {
 									return ActionResult{}
 								}
 								s.mu.Lock()
@@ -874,7 +880,7 @@ func (s *StrangeBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 						School:                 "energy",
 						DamageMult:             1.63,
 						OnAreaHit: func(hitCount int) ActionResult {
-							if hitCount <= 0 {
+							if hitCount <= 0 || ctx.IsBorrowed {
 								return ActionResult{}
 							}
 							s.mu.Lock()

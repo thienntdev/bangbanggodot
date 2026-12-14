@@ -79,9 +79,12 @@ type PhoenixBehavior struct {
 
 	spawnBuffSent bool
 
-	dashEpoch  uint64
-	dashActive bool
-	dashEndMS  int64
+	dashEpoch          uint64
+	dashActive         bool
+	dashEndMS          int64
+	dashBorrowed       bool
+	dashSecond         bool
+	dashRecastUnlocked bool
 
 	e2Epoch        uint64
 	eSecondUntilMS int64
@@ -247,6 +250,9 @@ func (p *PhoenixBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		dEpoch := p.dashEpoch
 		p.dashActive = true
 		p.dashEndMS = now + actualDur
+		p.dashBorrowed = ctx.IsBorrowed
+		p.dashSecond = second
+		p.dashRecastUnlocked = false
 
 		state := &phDashRunState{
 			actorID:      ctx.ActorID,
@@ -259,6 +265,7 @@ func (p *PhoenixBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			prevY:        ctx.PosY,
 			skillID:      skillID,
 			second:       second,
+			borrowed:     ctx.IsBorrowed,
 			epoch:        dEpoch,
 			hitSet:       make(map[uint32]bool),
 			nextTrailIdx: 1,
@@ -488,7 +495,16 @@ func (p *PhoenixBehavior) OnControl(ctx *ActorContext, _ uint32, buffTemplate ui
 	if !p.dashActive {
 		return ActionResult{}
 	}
-	return p.endDashLocked(ctx.ActorID, ctx.PosX, ctx.PosY)
+	closeBorrowed := p.dashBorrowed && !p.dashSecond && !p.dashRecastUnlocked
+	res := p.endDashLocked(ctx.ActorID, ctx.PosX, ctx.PosY)
+	if closeBorrowed {
+		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+			SlotNo:           1,
+			SkillID:          phSkillE1,
+			PreserveCooldown: true,
+		})
+	}
+	return res
 }
 
 // OnTakeDamage handles Phoenix death cleanup and early Egg cancellation on shield 334304 break.
@@ -545,6 +561,7 @@ type phDashRunState struct {
 	prevY          int16
 	skillID        uint32
 	second         bool
+	borrowed       bool
 	recastUnlocked bool
 	epoch          uint64
 	hitSet         map[uint32]bool
@@ -569,11 +586,20 @@ func (p *PhoenixBehavior) nextDashStepActionLocked(st *phDashRunState, delayMS i
 				return ActionResult{}
 			}
 			if live.Stunned || live.SelfExiled {
+				closeBorrowed := st.borrowed && !st.second && !st.recastUnlocked
 				res := p.endDashLocked(st.actorID, live.PosX, live.PosY)
+				if closeBorrowed {
+					res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+						SlotNo:           1,
+						SkillID:          phSkillE1,
+						PreserveCooldown: true,
+					})
+				}
 				p.mu.Unlock()
 				return res
 			}
 
+			isFinalTick := tickNow >= st.dashEndMS
 			curX, curY := live.PosX, live.PosY
 			prevX, prevY := st.prevX, st.prevY
 			st.prevX, st.prevY = curX, curY
@@ -590,6 +616,7 @@ func (p *PhoenixBehavior) nextDashStepActionLocked(st *phDashRunState, delayMS i
 					return ActionResult{}
 				}
 				st.recastUnlocked = true
+				p.dashRecastUnlocked = true
 				p.eSecondUntilMS = hitNow + int64(phE2WindowMS)
 				p.e2Epoch++
 				e2Ep := p.e2Epoch
@@ -655,6 +682,23 @@ func (p *PhoenixBehavior) nextDashStepActionLocked(st *phDashRunState, delayMS i
 					OnAreaHit:              onDashHit,
 				})
 			}
+			onCircleHit := onDashHit
+			if isFinalTick && st.borrowed && !st.second {
+				onCircleHit = func(hitCount int) ActionResult {
+					hitRes := onDashHit(hitCount)
+					p.mu.Lock()
+					missedBorrow := !st.recastUnlocked && !p.dashActive
+					p.mu.Unlock()
+					if missedBorrow {
+						hitRes.SlotSwaps = append(hitRes.SlotSwaps, SlotSwapEvent{
+							SlotNo:           1,
+							SkillID:          phSkillE1,
+							PreserveCooldown: true,
+						})
+					}
+					return hitRes
+				}
+			}
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
 				Shape:                  "circle",
 				Template:               st.skillID,
@@ -669,7 +713,7 @@ func (p *PhoenixBehavior) nextDashStepActionLocked(st *phDashRunState, delayMS i
 				DamageMult:             1.38,
 				HitSet:                 st.hitSet,
 				OnHitBuffs:             []uint32{phBuffBurn, phBuffBurnAS},
-				OnAreaHit:              onDashHit,
+				OnAreaHit:              onCircleHit,
 			})
 
 			elapsed := tickNow - st.startMS
@@ -866,6 +910,9 @@ func (p *PhoenixBehavior) nextEggWaveActionLocked(actorID uint32, eggX, eggY int
 func (p *PhoenixBehavior) endDashLocked(actorID uint32, stopX, stopY int16) ActionResult {
 	p.dashActive = false
 	p.dashEndMS = 0
+	p.dashBorrowed = false
+	p.dashSecond = false
+	p.dashRecastUnlocked = false
 	p.dashEpoch++
 	res := ActionResult{
 		Moves: []MoveEvent{{

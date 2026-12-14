@@ -129,6 +129,16 @@ func (n *NarutoBehavior) OnSpawnResult(ctx *ActorContext) ActionResult {
 	}
 }
 
+func (n *NarutoBehavior) HasBorrowedBasicActive(nowMS int64) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.eShots > 0 && nowMS < n.eEndMS
+}
+
+func (n *NarutoBehavior) BorrowedBasicSlotSkillID(_ int64) uint32 {
+	return narutoBasicClone
+}
+
 func (n *NarutoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -142,7 +152,10 @@ func (n *NarutoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 	switch slotNo {
 	case 0:
 		enhanced := n.eShots > 0 && now < n.eEndMS
-		nine := now < n.nineTailsEndMS
+		if ctx.IsBorrowed && !enhanced {
+			return ActionResult{}
+		}
+		nine := !ctx.IsBorrowed && now < n.nineTailsEndMS
 		tmpl := narutoBasicNormal
 		rng := float64(408)
 		spd := int16(583)
@@ -200,7 +213,7 @@ func (n *NarutoBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID ui
 		return res
 
 	case 1:
-		if ctx.HasMP && ctx.MP < 25 {
+		if !ctx.IsBorrowed && ctx.HasMP && ctx.MP < 25 {
 			return ActionResult{}
 		}
 		n.eShots = 4
@@ -403,6 +416,9 @@ func (n *NarutoBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 		maxMP = ctx.Config.MP
 	}
 	passiveTrueRaw := float64(maxMP) * 0.05
+	if ctx.IsBorrowed {
+		passiveTrueRaw = 0
+	}
 
 	switch template {
 	case narutoBasicNormal:
@@ -435,28 +451,29 @@ func (n *NarutoBehavior) OnBulletHit(ctx *ActorContext, template uint32, targetI
 		return res
 
 	case narutoBasicClone:
-		res := ActionResult{
-			MPGain: 5,
-			CooldownPcts: []CooldownPctEvent{
+		var res ActionResult
+		if !ctx.IsBorrowed {
+			res.MPGain = 5
+			res.CooldownPcts = []CooldownPctEvent{
 				{SlotNo: 1, SkillID: narutoSkillE, ReduceMS: 250},
 				{SlotNo: 2, SkillID: narutoSkillSpace, ReduceMS: 1250},
 				{SlotNo: 10, SkillID: narutoSkillR, ReduceMS: 400},
-			},
-		}
-		if !ctx.NonTankTarget && targetID != 0 {
-			res.TargetMPs = []TargetMPEvent{{TargetID: targetID, Delta: -5}}
+			}
+			if !ctx.NonTankTarget && targetID != 0 {
+				res.TargetMPs = []TargetMPEvent{{TargetID: targetID, Delta: -5}}
+			}
 		}
 		if targetID != 0 {
 			dist := math.Hypot(float64(ctx.TargetX-ctx.PosX), float64(ctx.TargetY-ctx.PosY))
 			mult := 0.75 + math.Min(1.0, dist/480.0)
-			if now < n.nineTailsEndMS {
+			if !ctx.IsBorrowed && now < n.nineTailsEndMS {
 				mult *= 1.5
 			}
 			if ctx.HasBuffFrom != nil && ctx.HasBuffFrom(targetID, narutoBuffVorAmp, ctx.ActorID) {
 				mult *= 1.5
 			}
 			lifesteal := 0.0
-			if now < n.nineTailsEndMS {
+			if !ctx.IsBorrowed && now < n.nineTailsEndMS {
 				lifesteal = 0.5
 			}
 			res.AreaHits = append(res.AreaHits, AreaHitEvent{
@@ -579,7 +596,7 @@ func (n *NarutoBehavior) triggerNineTailsLocked(ctx *ActorContext, now int64) Ac
 }
 
 func (n *NarutoBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult {
-	if ctx == nil || ctx.NonTankTarget {
+	if ctx == nil || ctx.NonTankTarget || ctx.IsBorrowed {
 		return ActionResult{}
 	}
 	n.mu.Lock()
@@ -588,7 +605,7 @@ func (n *NarutoBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult
 }
 
 func (n *NarutoBehavior) OnAssist(ctx *ActorContext, victimID uint32) ActionResult {
-	if ctx == nil || ctx.NonTankTarget {
+	if ctx == nil || ctx.NonTankTarget || ctx.IsBorrowed {
 		return ActionResult{}
 	}
 	n.mu.Lock()
@@ -607,7 +624,7 @@ func (n *NarutoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer n.mu.Unlock()
 
 	var res ActionResult
-	if !ctx.AttackerDead && !n.spawnBuffSent {
+	if !ctx.IsBorrowed && !ctx.AttackerDead && !n.spawnBuffSent {
 		n.spawnBuffSent = true
 		for _, bid := range narutoPassiveBuffs {
 			res.Buffs = append(res.Buffs, BuffEvent{
@@ -637,7 +654,7 @@ func (n *NarutoBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		})
 	}
 
-	if n.mpNextMS > 0 && nowMs >= n.mpNextMS {
+	if !ctx.IsBorrowed && n.mpNextMS > 0 && nowMs >= n.mpNextMS {
 		n.mpNextMS += 3000
 		if !ctx.AttackerDead {
 			res.MPGain += 10

@@ -404,7 +404,11 @@ func (n *NezhaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 			if inForm {
 				restoreSkill = nzSkillEForm
 			}
-			buffs := append(nzProtectionBuffs(ctx.ActorID), BuffEvent{
+			var buffs []BuffEvent
+			if !ctx.IsBorrowed {
+				buffs = append(buffs, nzProtectionBuffs(ctx.ActorID)...)
+			}
+			buffs = append(buffs, BuffEvent{
 				Remove:     true,
 				TargetID:   ctx.ActorID,
 				TemplateID: nzBuffE2Ready,
@@ -446,7 +450,11 @@ func (n *NezhaBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uin
 		n.e2UntilMS = now + 3000
 		n.readyUntilMS = now + 50
 		sx, sy := ctx.PosX, ctx.PosY
-		buffs := append(nzProtectionBuffs(ctx.ActorID), BuffEvent{
+		var buffs []BuffEvent
+		if !ctx.IsBorrowed {
+			buffs = append(buffs, nzProtectionBuffs(ctx.ActorID)...)
+		}
+		buffs = append(buffs, BuffEvent{
 			TargetID:   ctx.ActorID,
 			TemplateID: nzBuffE2Ready,
 			Stacks:     1,
@@ -927,7 +935,7 @@ func (n *NezhaBehavior) OnControl(ctx *ActorContext, casterID uint32, templateID
 		}
 	}
 
-	if !nzTriggersControlPassive(templateID) {
+	if ctx.IsBorrowed || !nzTriggersControlPassive(templateID) {
 		return out
 	}
 
@@ -999,7 +1007,7 @@ func (n *NezhaBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damag
 		return killRes
 	}
 
-	if !isSkill || damage <= 0 || (ctx.HasHPLoss && ctx.HPLoss <= 0) {
+	if ctx.IsBorrowed || !isSkill || damage <= 0 || (ctx.HasHPLoss && ctx.HPLoss <= 0) {
 		return ActionResult{}
 	}
 

@@ -41,20 +41,41 @@ var kkPassiveBuffs = []uint32{330101, 330102, 330103}
 var kkSubBuffs = []uint32{330131, 330132, 330133, 330135}
 
 type kkBorrowSession struct {
-	id            uint64
-	beh           ActorBehavior
-	tankID        uint32
-	donorSkillID  uint32
-	e1Cast        bool
-	hasFollowup   bool
-	pendingChains int
-	slotClosed    bool
-	expiresAtMS   int64
+	id              uint64
+	beh             ActorBehavior
+	tankID          uint32
+	donorSkillID    uint32
+	e1Cast          bool
+	hasFollowup     bool
+	pendingChains   int
+	slotClosed      bool
+	basicSlotActive bool
+	expiresAtMS     int64
+}
+
+type borrowedBasicProvider interface {
+	HasBorrowedBasicActive(nowMS int64) bool
+	BorrowedBasicSlotSkillID(nowMS int64) uint32
+}
+
+type borrowedSessionHoldProvider interface {
+	ShouldHoldBorrowedSession(nowMS int64) bool
+}
+
+type borrowedStealthBreaker interface {
+	BreakBorrowedStealth(actorID uint32) []BuffEvent
+}
+
+type kurumiComboMemoryProvider interface {
+	GetBorrowedCombo(nowMS int64) (int, int64)
+	SetBorrowedCombo(count int, untilMS int64)
 }
 
 var (
-	_ ControlBehavior = (*KakashiBehavior)(nil)
-	_ MoveLockable    = (*KakashiBehavior)(nil)
+	_ ControlBehavior         = (*KakashiBehavior)(nil)
+	_ MoveLockable            = (*KakashiBehavior)(nil)
+	_ ProjectileBlockBehavior = (*KakashiBehavior)(nil)
+	_ ReflectReplyBehavior    = (*KakashiBehavior)(nil)
 )
 
 // KakashiBehavior implements TankID 10000055 (Kakashi / KakashiActions).
@@ -100,6 +121,8 @@ type KakashiBehavior struct {
 	borrowedUsed      bool
 	borrowCDUntilMS   int64
 	borrowTickUntilMS int64
+	kurumiComboCount  int
+	kurumiComboUntil  int64
 }
 
 func init() {
@@ -136,6 +159,8 @@ func (k *KakashiBehavior) OnSpawn(ctx *ActorContext) {
 	k.borrowedUsed = false
 	k.borrowCDUntilMS = 0
 	k.borrowTickUntilMS = 0
+	k.kurumiComboCount = 0
+	k.kurumiComboUntil = 0
 }
 
 func (k *KakashiBehavior) IsMoveLocked(nowMS int64) bool {
@@ -255,7 +280,68 @@ func (k *KakashiBehavior) triggerSubstitute(ctx *ActorContext, now int64, lethal
 	return res
 }
 
-func (k *KakashiBehavior) appendBreakStealth(ctx *ActorContext, now int64, res *ActionResult) {
+func (k *KakashiBehavior) activeBorrowedBasicSessionLocked(nowMS int64) *kkBorrowSession {
+	for i := len(k.liveBorrows) - 1; i >= 0; i-- {
+		s := k.liveBorrows[i]
+		if s == nil {
+			continue
+		}
+		held := false
+		if hp, ok := s.beh.(borrowedSessionHoldProvider); ok && hp.ShouldHoldBorrowedSession(nowMS) {
+			held = true
+		}
+		if nowMS >= s.expiresAtMS && !held {
+			continue
+		}
+		if bp, ok := s.beh.(borrowedBasicProvider); ok && bp.HasBorrowedBasicActive(nowMS) {
+			return s
+		}
+	}
+	return nil
+}
+
+func (k *KakashiBehavior) desiredSlot0SkillLocked(nowMS int64) uint32 {
+	if s := k.activeBorrowedBasicSessionLocked(nowMS); s != nil {
+		if bp, ok := s.beh.(borrowedBasicProvider); ok {
+			if sk := bp.BorrowedBasicSlotSkillID(nowMS); sk != 0 {
+				return sk
+			}
+		}
+		return kkBasicDart
+	}
+	if k.empoweredUntilMS > nowMS {
+		return kkSkillThunder
+	}
+	return kkBasicDart
+}
+
+func hasSlot0Swap(swaps []SlotSwapEvent) bool {
+	for _, sw := range swaps {
+		if sw.SlotNo == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (k *KakashiBehavior) syncKurumiFromBehaviorLocked(beh ActorBehavior, nowMS int64) {
+	if km, ok := beh.(kurumiComboMemoryProvider); ok {
+		k.kurumiComboCount, k.kurumiComboUntil = km.GetBorrowedCombo(nowMS)
+	}
+}
+
+func (k *KakashiBehavior) applyKurumiMemoryLocked(beh ActorBehavior, nowMS int64) {
+	if km, ok := beh.(kurumiComboMemoryProvider); ok {
+		if k.kurumiComboUntil > nowMS && k.kurumiComboCount > 0 {
+			km.SetBorrowedCombo(k.kurumiComboCount, k.kurumiComboUntil)
+		} else {
+			k.kurumiComboCount = 0
+			k.kurumiComboUntil = 0
+		}
+	}
+}
+
+func (k *KakashiBehavior) appendBreakStealth(ctx *ActorContext, now int64, res *ActionResult, skipSess *kkBorrowSession, includeBorrowed bool) {
 	if k.stealthUntilMS > now {
 		k.stealthUntilMS = 0
 		res.Buffs = append(res.Buffs, BuffEvent{
@@ -264,6 +350,17 @@ func (k *KakashiBehavior) appendBreakStealth(ctx *ActorContext, now int64, res *
 			TemplateID: kkBuffStealth,
 			InstID:     kkBuffStealth,
 		})
+	}
+	if !includeBorrowed {
+		return
+	}
+	for _, s := range k.activeBorrowSessionsLocked() {
+		if s == nil || s == skipSess {
+			continue
+		}
+		if sb, ok := s.beh.(borrowedStealthBreaker); ok {
+			res.Buffs = append(res.Buffs, sb.BreakBorrowedStealth(ctx.ActorID)...)
+		}
 	}
 }
 
@@ -552,7 +649,7 @@ func (k *KakashiBehavior) finalizeBorrowSlotLocked(actorID uint32, s *kkBorrowSe
 
 func canAsyncFollowupTank(tankID uint32) bool {
 	switch tankID {
-	case 10000070, 10000075: // Deadpool (bullet hit unlocks E2), Lu Bu (50ms Delayed -> AreaHit unlocks E2)
+	case 10000059, 10000070, 10000075, 10000083: // Phoenix (dash OnAreaHit), Deadpool (bullet hit), Lu Bu (50ms Delayed), Strange (50ms Delayed)
 		return true
 	}
 	return false
@@ -564,22 +661,39 @@ func (k *KakashiBehavior) sanitizeBorrowedSessionLocked(actorID uint32, s *kkBor
 	if s == nil {
 		return res
 	}
+	k.syncKurumiFromBehaviorLocked(s.beh, now)
+
 	remCD := uint32(0)
 	if k.borrowCDUntilMS > now {
 		remCD = uint32(k.borrowCDUntilMS - now)
 	}
 
-	filteredCD := make([]CooldownEvent, 0, len(res.Cooldowns))
-	for _, cd := range res.Cooldowns {
-		if cd.SlotNo != 1 && cd.SlotNo != 3 {
-			filteredCD = append(filteredCD, cd)
+	if len(res.CooldownPcts) > 0 {
+		filteredPcts := make([]CooldownPctEvent, 0, len(res.CooldownPcts))
+		for _, cp := range res.CooldownPcts {
+			if cp.SlotNo == 0 {
+				filteredPcts = append(filteredPcts, cp)
+			}
 		}
+		res.CooldownPcts = filteredPcts
 	}
-	res.Cooldowns = filteredCD
 
 	hasReturnSwap := false
 	outSwaps := make([]SlotSwapEvent, 0, len(res.SlotSwaps))
 	for _, sw := range res.SlotSwaps {
+		if sw.SlotNo == 0 {
+			if bp, ok := s.beh.(borrowedBasicProvider); ok && bp.HasBorrowedBasicActive(now) {
+				if sk := bp.BorrowedBasicSlotSkillID(now); sk != 0 {
+					sw.SkillID = sk
+				} else {
+					sw.SkillID = k.desiredSlot0SkillLocked(now)
+				}
+			} else {
+				sw.SkillID = k.desiredSlot0SkillLocked(now)
+			}
+			outSwaps = append(outSwaps, sw)
+			continue
+		}
 		if sw.SlotNo != 1 {
 			outSwaps = append(outSwaps, sw)
 			continue
@@ -603,7 +717,41 @@ func (k *KakashiBehavior) sanitizeBorrowedSessionLocked(actorID uint32, s *kkBor
 			outSwaps = append(outSwaps, sw)
 		}
 	}
+	if bp, ok := s.beh.(borrowedBasicProvider); ok {
+		nowBasic := bp.HasBorrowedBasicActive(now)
+		if nowBasic != s.basicSlotActive {
+			s.basicSlotActive = nowBasic
+			if !hasSlot0Swap(outSwaps) {
+				outSwaps = append(outSwaps, SlotSwapEvent{
+					SlotNo:           0,
+					SkillID:          k.desiredSlot0SkillLocked(now),
+					PreserveCooldown: true,
+				})
+			}
+		}
+	}
 	res.SlotSwaps = outSwaps
+
+	filteredCD := make([]CooldownEvent, 0, len(res.Cooldowns))
+	wantSlot0 := k.desiredSlot0SkillLocked(now)
+	for _, cd := range res.Cooldowns {
+		if cd.SlotNo == 0 {
+			if wantSlot0 != 0 {
+				cd.SkillID = wantSlot0
+			}
+			filteredCD = append(filteredCD, cd)
+		}
+	}
+	res.Cooldowns = filteredCD
+
+	if !s.slotClosed && !hasReturnSwap && !s.hasFollowup && s.pendingChains > 0 {
+		for _, ss := range res.SkillStops {
+			if ss.SkillID != 0 && ss.SkillID != s.donorSkillID && ss.SkillID != kkSkillE {
+				s.hasFollowup = true
+				break
+			}
+		}
+	}
 
 	trackPending := !s.slotClosed && !hasReturnSwap && (s.hasFollowup || holdAsync || canAsyncFollowupTank(s.tankID))
 	if len(res.Delayed) > 0 {
@@ -855,6 +1003,20 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 
 	switch slotNo {
 	case 0:
+		if basicSess := k.activeBorrowedBasicSessionLocked(now); basicSess != nil {
+			borrowedCtx := *ctx
+			borrowedCtx.TankID = basicSess.tankID
+			borrowedCtx.Config = ctx.Config
+			borrowedCtx.SlotOnCD = false
+			borrowedCtx.IsBorrowed = true
+			bRes := basicSess.beh.OnUseSkill(&borrowedCtx, 0, targetID, destX, destY)
+			if bRes.HasEffects() {
+				bRes.BypassMPCost = true
+				bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, basicSess, bRes, now, false)
+				k.appendBreakStealth(ctx, now, &bRes, basicSess, true)
+				return bRes
+			}
+		}
 		if k.empoweredUntilMS > now {
 			k.empoweredUntilMS = 0
 			tx, ty := Aimed(ctx.PosX, ctx.PosY, destX, destY, 300, false)
@@ -906,7 +1068,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 					RunEx:   thunderFn,
 				}},
 			}
-			k.appendBreakStealth(ctx, now, &res)
+			k.appendBreakStealth(ctx, now, &res, nil, true)
 			return res
 		}
 
@@ -931,7 +1093,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				Basic:      true,
 			}},
 		}
-		k.appendBreakStealth(ctx, now, &res)
+		k.appendBreakStealth(ctx, now, &res, nil, true)
 		return res
 
 	case 1:
@@ -982,11 +1144,17 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			res.BypassCooldown = true
 			res = k.sanitizeBorrowedSessionLocked(ctx.ActorID, sess, res, now, hadFollowup || (wasE1 && canAsyncFollowupTank(sess.tankID)))
 
-			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkSkillThunder, PreserveCooldown: true})
+			if !hasSlot0Swap(res.SlotSwaps) {
+				res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{
+					SlotNo:           0,
+					SkillID:          k.desiredSlot0SkillLocked(now),
+					PreserveCooldown: true,
+				})
+			}
 			res.Buffs = append(res.Buffs, BuffEvent{
 				TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500,
 			})
-			k.appendBreakStealth(ctx, now, &res)
+			k.appendBreakStealth(ctx, now, &res, sess, true)
 			return res
 		}
 
@@ -1015,7 +1183,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 			Buffs: []BuffEvent{
 				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
 			},
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkSkillThunder, PreserveCooldown: true}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: k.desiredSlot0SkillLocked(now), PreserveCooldown: true}},
 			Skills: []SkillEvent{{
 				Template: kkSkillE,
 				TargetID: targetID,
@@ -1043,6 +1211,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				spawnCtx.Config = donorCfg
 				spawnCtx.IsBorrowed = true
 				beh.OnSpawn(&spawnCtx)
+				k.applyKurumiMemoryLocked(beh, now)
 
 				k.borrowSerial++
 				sess := &kkBorrowSession{
@@ -1073,7 +1242,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 		} else {
 			res.Cooldowns = []CooldownEvent{{SlotNo: 1, SkillID: kkSkillE, CooldownMS: 10000}}
 		}
-		k.appendBreakStealth(ctx, now, &res)
+		k.appendBreakStealth(ctx, now, &res, nil, true)
 		return res
 
 	case 2:
@@ -1212,7 +1381,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				CooldownMS: 30000,
 			}},
 			SlotSwaps: []SlotSwapEvent{
-				{SlotNo: 0, SkillID: kkSkillThunder, PreserveCooldown: true},
+				{SlotNo: 0, SkillID: k.desiredSlot0SkillLocked(now), PreserveCooldown: true},
 			},
 			Moves: []MoveEvent{{
 				TargetID: 0,
@@ -1239,7 +1408,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				RunEx:   kamuiReadyFn,
 			}},
 		}
-		k.appendBreakStealth(ctx, now, &res)
+		k.appendBreakStealth(ctx, now, &res, nil, true)
 		return res
 
 	case 3, 10:
@@ -1260,7 +1429,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				SkillID:    kkSkillR,
 				CooldownMS: 8000,
 			}},
-			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: kkSkillThunder, PreserveCooldown: true}},
+			SlotSwaps: []SlotSwapEvent{{SlotNo: 0, SkillID: k.desiredSlot0SkillLocked(now), PreserveCooldown: true}},
 			Buffs: []BuffEvent{
 				{TargetID: ctx.ActorID, TemplateID: kkBuffEmpower, InstID: kkBuffEmpower, Stacks: 1, DurationMS: 2500},
 				{TargetID: ctx.ActorID, TemplateID: kkBuffRCounter, InstID: kkBuffRCounter, Stacks: 1, DurationMS: 2000},
@@ -1345,7 +1514,7 @@ func (k *KakashiBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID u
 				},
 			}}
 		}
-		k.appendBreakStealth(ctx, now, &res)
+		k.appendBreakStealth(ctx, now, &res, nil, true)
 		return res
 	}
 
@@ -1439,7 +1608,57 @@ func (k *KakashiBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, dam
 		return res
 	}
 	if damage > 0 && k.stealthUntilMS > now {
-		k.appendBreakStealth(ctx, now, &res)
+		k.appendBreakStealth(ctx, now, &res, nil, false)
+	}
+	return res
+}
+
+func (k *KakashiBehavior) OnProjectileBlocked(ctx *ActorContext, attackerID uint32, alreadyReflected bool) ActionResult {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if ctx == nil {
+		return ActionResult{}
+	}
+	now := time.Now().UnixMilli()
+	var res ActionResult
+	for _, s := range k.activeBorrowSessionsLocked() {
+		pb, ok := s.beh.(ProjectileBlockBehavior)
+		if !ok {
+			continue
+		}
+		bCtx := *ctx
+		bCtx.TankID = s.tankID
+		bCtx.IsBorrowed = true
+		bRes := pb.OnProjectileBlocked(&bCtx, attackerID, alreadyReflected)
+		if bRes.HasEffects() {
+			bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, s, bRes, now, false)
+			mergeKakashiActionResult(&res, &bRes)
+		}
+	}
+	return res
+}
+
+func (k *KakashiBehavior) OnReflectReply(ctx *ActorContext, destX, destY int16) ActionResult {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if ctx == nil {
+		return ActionResult{}
+	}
+	now := time.Now().UnixMilli()
+	var res ActionResult
+	for _, s := range k.activeBorrowSessionsLocked() {
+		rr, ok := s.beh.(ReflectReplyBehavior)
+		if !ok {
+			continue
+		}
+		bCtx := *ctx
+		bCtx.TankID = s.tankID
+		bCtx.IsBorrowed = true
+		bRes := rr.OnReflectReply(&bCtx, destX, destY)
+		if bRes.HasEffects() {
+			bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, s, bRes, now, false)
+			mergeKakashiActionResult(&res, &bRes)
+		}
 	}
 	return res
 }
@@ -1485,6 +1704,12 @@ func (k *KakashiBehavior) OnBulletHit(ctx *ActorContext, template uint32, target
 		if bRes.HasEffects() {
 			bRes = k.sanitizeBorrowedSessionLocked(ctx.ActorID, s, bRes, now, false)
 			mergeKakashiActionResult(&res, &bRes)
+		}
+		if s.tankID == dpTankID && template == dpSkillE1 && targetID != 0 && s.hasFollowup && s.expiresAtMS < now+6500 {
+			s.expiresAtMS = now + 6500
+			if s.expiresAtMS > k.borrowTickUntilMS {
+				k.borrowTickUntilMS = s.expiresAtMS
+			}
 		}
 	}
 	return res
@@ -1541,7 +1766,9 @@ func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 
 	if k.empoweredUntilMS > 0 && nowMs >= k.empoweredUntilMS {
 		k.empoweredUntilMS = 0
-		res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkBasicDart, PreserveCooldown: true})
+		if k.activeBorrowedBasicSessionLocked(nowMs) == nil {
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: kkBasicDart, PreserveCooldown: true})
+		}
 	}
 
 	if k.thunderPending && nowMs >= k.thunderAtMS {
@@ -1568,6 +1795,20 @@ func (k *KakashiBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 		for _, s := range k.liveBorrows {
 			if s == nil {
 				continue
+			}
+			holdSession := false
+			if hp, ok := s.beh.(borrowedSessionHoldProvider); ok && hp.ShouldHoldBorrowedSession(nowMs) {
+				holdSession = true
+			} else if bp, ok := s.beh.(borrowedBasicProvider); ok && bp.HasBorrowedBasicActive(nowMs) {
+				holdSession = true
+			}
+			if holdSession {
+				if s.expiresAtMS < nowMs+1500 {
+					s.expiresAtMS = nowMs + 1500
+				}
+				if s.expiresAtMS > k.borrowTickUntilMS {
+					k.borrowTickUntilMS = s.expiresAtMS
+				}
 			}
 			if nowMs >= s.expiresAtMS {
 				if !s.slotClosed {

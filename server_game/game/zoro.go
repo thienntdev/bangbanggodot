@@ -187,6 +187,16 @@ func (z *ZoroBehavior) counterFireEvent(ctx *ActorContext, destX, destY int16, s
 	return ev
 }
 
+func (z *ZoroBehavior) HasBorrowedBasicActive(nowMS int64) bool {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	return z.scatterCount > 0 && nowMS < z.scatterUntilMS
+}
+
+func (z *ZoroBehavior) BorrowedBasicSlotSkillID(_ int64) uint32 {
+	return kkBasicDart
+}
+
 func (z *ZoroBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint32, destX, destY int16) ActionResult {
 	if ctx == nil {
 		return ActionResult{}
@@ -226,12 +236,37 @@ func (z *ZoroBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 			}
 		}
 		scatter := z.scatterCount > 0 && now < z.scatterUntilMS
+		if ctx.IsBorrowed && !scatter {
+			return ActionResult{}
+		}
 		var buffs []BuffEvent
+		var swaps []SlotSwapEvent
 		if scatter {
 			z.scatterCount--
 			if z.scatterCount == 0 {
 				z.scatterUntilMS = 0
 				buffs = append(buffs, BuffEvent{Remove: true, TargetID: ctx.ActorID, TemplateID: zrBuffScatter, InstID: zrBuffScatter})
+				if ctx.IsBorrowed {
+					swaps = append(swaps, SlotSwapEvent{SlotNo: 0, SkillID: zrBasicAttack, PreserveCooldown: true})
+				}
+			}
+		}
+		tpl := zrBasicAttack
+		cdSkill := zrBasicAttack
+		school := "physical"
+		shotRange := 336.0
+		spd := int16(560)
+		maxRaw := power
+		if ctx.IsBorrowed {
+			tpl = kkBasicDart
+			cdSkill = kkBasicDart
+			school = "energy"
+			shotRange = 408.0
+			spd = 583
+			if ctx.EnergyAttack > 0 {
+				maxRaw = ctx.EnergyAttack
+			} else if ctx.Config != nil && ctx.Config.Combat.EnergyAtk > 0 {
+				maxRaw = ctx.Config.Combat.EnergyAtk
 			}
 		}
 		baseAngle := math.Atan2(float64(destY-ctx.PosY), float64(destX-ctx.PosX))
@@ -240,34 +275,36 @@ func (z *ZoroBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 		if scatter {
 			offsets = []float64{-15, 0, 15}
 			budget = &VolleyBudget{
-				MaxRaw:     power,
+				MaxRaw:     maxRaw,
 				SharedHits: make(map[uint32]bool),
 			}
 		}
 		var fires []FireEvent
 		for _, deg := range offsets {
 			rad := baseAngle + deg*math.Pi/180.0
-			ax := ctx.PosX + int16(math.Round(336*math.Cos(rad)))
-			ay := ctx.PosY + int16(math.Round(336*math.Sin(rad)))
+			ax := ctx.PosX + int16(math.Round(shotRange*math.Cos(rad)))
+			ay := ctx.PosY + int16(math.Round(shotRange*math.Sin(rad)))
 			fires = append(fires, FireEvent{
-				Template:   zrBasicAttack,
+				Template:   tpl,
 				StartX:     ctx.PosX,
 				StartY:     ctx.PosY,
 				DestX:      ax,
 				DestY:      ay,
-				Speed:      560,
+				Speed:      spd,
 				DamageMult: 1.0,
-				School:     "physical",
+				School:     school,
 				Basic:      true,
 				Budget:     budget,
 			})
 		}
 		return ActionResult{
-			Buffs: buffs,
-			Fires: fires,
+			BypassMPCost: ctx.IsBorrowed,
+			Buffs:        buffs,
+			SlotSwaps:    swaps,
+			Fires:        fires,
 			Cooldowns: []CooldownEvent{{
 				SlotNo:        0,
-				SkillID:       zrBasicAttack,
+				SkillID:       cdSkill,
 				CooldownMS:    fireMS,
 				ExactCooldown: true,
 			}},
@@ -312,7 +349,7 @@ func (z *ZoroBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 			}
 			var areaHits []AreaHitEvent
 			if blinkX != startX || blinkY != startY {
-				areaHits = []AreaHitEvent{{
+				ev := AreaHitEvent{
 					Shape:       "rect",
 					Template:    zrSkillE,
 					StartX:      startX,
@@ -324,9 +361,11 @@ func (z *ZoroBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 					ExactCenter: true,
 					School:      "physical",
 					DamageMult:  2.07,
-					PreHitBuffs: zrMarkBuffs,
 					OnHitBuffs:  []uint32{zrBuffEHitFX},
-					OnAreaHitTargets: func(hitTargets []uint32) ActionResult {
+				}
+				if !ctx.IsBorrowed {
+					ev.PreHitBuffs = zrMarkBuffs
+					ev.OnAreaHitTargets = func(hitTargets []uint32) ActionResult {
 						z.mu.Lock()
 						defer z.mu.Unlock()
 						markNow := time.Now().UnixMilli()
@@ -337,8 +376,9 @@ func (z *ZoroBehavior) OnUseSkill(ctx *ActorContext, slotNo uint8, targetID uint
 							z.marks[tid] = markNow + 3000
 						}
 						return ActionResult{}
-					},
-				}}
+					}
+				}
+				areaHits = []AreaHitEvent{ev}
 			}
 			return ActionResult{
 				Moves: []MoveEvent{{
@@ -627,7 +667,7 @@ func (z *ZoroBehavior) OnTakeDamage(ctx *ActorContext, attackerID uint32, damage
 }
 
 func (z *ZoroBehavior) OnKill(ctx *ActorContext, victimID uint32) ActionResult {
-	if ctx == nil {
+	if ctx == nil || ctx.IsBorrowed {
 		return ActionResult{}
 	}
 	z.mu.Lock()
@@ -669,7 +709,7 @@ func (z *ZoroBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer z.mu.Unlock()
 
 	var res ActionResult
-	if ctx != nil && !z.spawnBuffSent {
+	if ctx != nil && !ctx.IsBorrowed && !z.spawnBuffSent {
 		z.spawnBuffSent = true
 		res.Buffs = append(res.Buffs, BuffEvent{
 			TargetID:   ctx.ActorID,
@@ -679,22 +719,31 @@ func (z *ZoroBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 			DurationMS: 0,
 		})
 	}
+	if z.scatterCount > 0 && z.scatterUntilMS > 0 && nowMs >= z.scatterUntilMS {
+		z.scatterCount = 0
+		z.scatterUntilMS = 0
+		if ctx != nil && ctx.IsBorrowed {
+			res.SlotSwaps = append(res.SlotSwaps, SlotSwapEvent{SlotNo: 0, SkillID: zrBasicAttack, PreserveCooldown: true})
+		}
+	}
 	if ctx != nil && ctx.Controlled {
 		intRes := z.interruptLocked(ctx.ActorID, nowMs)
 		res.SkillStops = append(res.SkillStops, intRes.SkillStops...)
 		res.Buffs = append(res.Buffs, intRes.Buffs...)
 	}
 	spChanged := false
-	rechargeMS := zoroSpaceRechargeMS(ctx)
-	for z.spaceNextChargeMS != 0 && nowMs >= z.spaceNextChargeMS {
-		if z.spaceCharges < 3 {
-			z.spaceCharges++
-			spChanged = true
-		}
-		if z.spaceCharges < 3 {
-			z.spaceNextChargeMS += rechargeMS
-		} else {
-			z.spaceNextChargeMS = 0
+	if ctx == nil || !ctx.IsBorrowed {
+		rechargeMS := zoroSpaceRechargeMS(ctx)
+		for z.spaceNextChargeMS != 0 && nowMs >= z.spaceNextChargeMS {
+			if z.spaceCharges < 3 {
+				z.spaceCharges++
+				spChanged = true
+			}
+			if z.spaceCharges < 3 {
+				z.spaceNextChargeMS += rechargeMS
+			} else {
+				z.spaceNextChargeMS = 0
+			}
 		}
 	}
 	if spChanged {

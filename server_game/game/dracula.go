@@ -1320,7 +1320,7 @@ func (d *DraculaBehavior) OnTick(ctx *ActorContext, nowMs int64) ActionResult {
 	defer d.mu.Unlock()
 
 	var res ActionResult
-	if !d.spawnBuffSent {
+	if !d.spawnBuffSent && (ctx == nil || !ctx.IsBorrowed) {
 		d.spawnBuffSent = true
 		for _, bid := range drPassiveBuffs {
 			res.Buffs = append(res.Buffs, BuffEvent{
